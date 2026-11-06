@@ -2145,6 +2145,121 @@ def declared_local_patch(root: Path) -> None:
 
 
 @case
+def unledgered_version_is_lenient(root: Path) -> None:
+    """A version no release row claims is NOT corruption — and that leniency is a DECISION, pinned here.
+
+    The trust model has two directions. A copy that claims a version the ledger RECORDS,
+    but does not carry that release's bytes, is corruption: the bytes are provably wrong
+    and the operator has to look. A copy stamped with a version the ledger does NOT record
+    is something else: an unreleased build the operator is iterating on, or a fork's own
+    stamp. Failing it would red every machine mid-development, which is exactly how a
+    gate gets switched off.
+
+    The asymmetry is defensible. What was missing is a case that says the leniency is
+    INTENDED rather than accidental, because `_matches_ledger` was named in no test at
+    all: a future change making it return False for an unknown version would break every
+    developer mid-release and nothing in the suite would notice. This case is the
+    statement that the leniency is the intended reading.
+
+    It is also the branch that can WIDEN. A copy that is missing, unreadable, or not a
+    file at all returns True for the same reason, and each of those is reported by a
+    DIFFERENT mechanism (the registry's own `missing`), so the leniency never hides a
+    broken install — it only declines to call an unrecorded stamp corruption.
+    """
+    import importlib.machinery
+    import types
+    loader = importlib.machinery.SourceFileLoader("genome_uut", G)
+    mod = types.ModuleType(loader.name)
+    mod.__file__ = str(Path(G).resolve())
+    loader.exec_module(mod)
+
+    # The ledger is read from HOME, so the cases below need HOME pointed at a
+    # throwaway tree. It is passed to each SUBPROCESS through `env=`, the way every
+    # other case in this suite isolates, and it is NOT left written into
+    # os.environ: the runner executes every case in ONE process, so a case that
+    # rewrites the process's HOME leaks it into every case that runs after it.
+    # Measured on 2026-11-06: that leak failed `redteam6` and
+    # `unpushed_vendored_cli`, which pass in isolation and fail in the full run.
+    # An isolation that reaches beyond the thing it isolates is not an isolation.
+    sk = root / ".agents/skills/project-genome"
+    (sk / "scripts").mkdir(parents=True)
+    shutil.copyfile(G, sk / "scripts" / "genome")
+    shutil.copyfile(Path(G).with_name("releases.txt"), sk / "scripts" / "releases.txt")
+    ledger_text = (sk / "scripts" / "releases.txt").read_text()
+
+    # A copy stamped with a version NO ledger row claims, whose bytes differ from the
+    # release it claims to be near. This is the shape the leniency governs.
+    d = root / "repos" / "unledgered"
+    (d / "scripts").mkdir(parents=True)
+    # The ledger's rows are `VERSION sha256`, one per line. The version the copy
+    # CLAIMS is the one the built kernel declares; the version the ledger RECORDS
+    # is the newest row. Both are read, not assumed.
+    release_version = re.search(r'^VERSION = "([^"]+)"', Path(G).read_text(), re.M)
+    assert release_version, "the built kernel must declare a VERSION"
+    recorded_version = re.findall(r"^(\S+)\s+[0-9a-f]{64}\s*$", ledger_text, re.M)
+    assert recorded_version, "the ledger must record at least one release"
+    unledgered_version = "2026.11.05-999"
+    assert unledgered_version not in ledger_text, "the fixture's version must be unrecorded"
+    txt = (sk / "scripts" / "genome").read_text()
+    txt = txt.replace(f'VERSION = "{release_version.group(1)}"', f'VERSION = "{unledgered_version}"')
+    (d / "scripts" / "genome").write_text(txt)
+    (d / "genome.toml").write_text('[genome]\nmodules = ["core"]\n')
+
+    # THE OTHER LENIENT STATES, each reported by a DIFFERENT mechanism, so the leniency
+    # is not the only thing standing between a broken install and a clean report.
+    missing = root / "repos" / "missing"
+    (missing / "scripts").mkdir(parents=True)
+    (missing / "genome.toml").write_text('[genome]\nmodules = ["core"]\n')
+
+    # THE IN-PROCESS CALLS. `_matches_ledger` and `_release_ledger` read HOME to find
+    # the ledger, so HOME is set for the duration of these calls and RESTORED after —
+    # in a `finally`, so a failed assertion cannot leave it changed either.
+    prior_home = os.environ.get("HOME")
+    os.environ["HOME"] = str(root)
+    try:
+        # The fixture is what it claims to be: the bytes differ from the release, and
+        # the version is one nothing records. Without both, this case would pass
+        # vacuously.
+        assert (d / "scripts" / "genome").read_bytes() != (sk / "scripts" / "genome").read_bytes(), \
+            "the fixture must carry bytes that differ from the release"
+        assert not mod._release_ledger().get(unledgered_version), \
+            "the fixture's version must have no ledger row, or the case proves nothing"
+
+        # THE LENIENCY, STATED: an unrecorded version is not corruption.
+        assert mod._matches_ledger(d, unledgered_version) is True, \
+            "a version no ledger row claims must not be reported as corruption"
+
+        # AND THE OTHER DIRECTION, IN THE SAME CASE: a version the ledger DOES record,
+        # with bytes that differ, IS corruption. Without this half the case would only
+        # pin the lenient direction, and a change that made everything lenient would
+        # pass it. The version used is one the ledger HAS a row for — the newest
+        # recorded release, whose sha the copy's differing bytes cannot match.
+        recorded = recorded_version[-1]
+        assert mod._matches_ledger(d, recorded) is False, \
+            "a recorded version whose bytes differ must be reported as corruption"
+
+        assert mod._matches_ledger(missing, recorded) is True, \
+            "a path with no script is not corruption; `missing` reports it"
+    finally:
+        if prior_home is None:
+            os.environ.pop("HOME", None)
+        else:
+            os.environ["HOME"] = prior_home
+
+    # AND THE WHOLE THING END TO END, through the command an operator runs: the unledgered
+    # copy is NOT called CORRUPTED, and the check does not fail on it.
+    man = root / "installs.json"
+    env = {"GENOME_INSTALLS": str(man), "HOME": str(root)}
+    run(root, "installs", "register", "skill", str(sk), env=env)
+    run(root, "installs", "register", "vendored", str(d), env=env)
+    v = run(root, "installs", "verify", "--against-shipped", env=env)
+    assert v.returncode == 0, f"an unledgered version must not fail the check: {v.stdout}\n{v.stderr}"
+    assert "CORRUPTED" not in v.stdout, \
+        f"an unledgered version must not be called corruption: {v.stdout}"
+    assert str(d) not in v.stdout or "CORRUPTED" not in v.stdout, v.stdout
+
+
+@case
 def p1_dialect(base: Path) -> None:
     """One glob dialect: schema 2 is root-relative everywhere; schema 1 keeps basename-anywhere for membership
     patterns; `genome migrate` writes `**/` so the rewritten config means what it meant before."""
