@@ -42,6 +42,91 @@ def strip_comment(line: str) -> str:
     return "".join(out)
 
 
+def _span(text: str, start: str, end: str) -> str | None:
+    """The text from `start` up to (not including) `end`, or None if either is absent."""
+    i = text.find(start)
+    if i < 0:
+        return None
+    j = text.find(end, i)
+    if j < 0:
+        return None
+    return text[i:j]
+
+
+def check_guard_shape(sh: str, ps1: str) -> list[str]:
+    """Assert the SHAPE of the canonical-destination guard in both installers.
+
+    The parity list below checks that a needle appears in each file. That is necessary
+    and not sufficient: all three defects fixed on 2026-11-21 had the string
+    `"not resetting it"` present in BOTH installers while one of them printed it and
+    then reset anyway. A text-presence check cannot see a statement that is present and
+    unreachable, or one that runs after the guard it appears to obey.
+
+    So these three assertions are about ORDER and SCOPE, which is what actually decides
+    the behaviour. No PowerShell is needed to check them: they are properties of the
+    source, and each one was chosen because a measured defect violated it.
+    """
+    problems: list[str] = []
+    pairs = [
+        ("bash", sh, 'CANON_DEST="$SKILL_CANON_ROOT/$TARGET_NAME"',
+         '[ -n "$GENOME_BIN" ]', 'if [ -L "$CANON_DEST" ]; then',
+         'elif [ -d "$CANON_DEST/.git" ]; then',
+         '$(git -C "$CANON_DEST" status --porcelain', 'git -C "$CANON_DEST" reset --hard'),
+        ("PowerShell", ps1, '$canonDest = Join-Path $script:SkillCanonRoot $TargetName',
+         'if ($genomeCmd) { reg_install \'skill\' $canonDest',
+         'if ($canonIsLink) {', "elseif (Test-Path (Join-Path $canonDest '.git'))",
+         '$dirty = & git -C $canonDest status --porcelain', 'git -C $canonDest reset --hard'),
+    ]
+    for platform, text, start, end, link_branch, git_test, dirty_probe, reset in pairs:
+        block = _span(text, start, end)
+        if block is None:
+            problems.append(f"guard shape ({platform}): could not find the canonical-destination "
+                            f"block between {start[:40]!r} and {end[:40]!r}")
+            continue
+
+        # 1. the link branch must come FIRST. Test-Path follows a link, so a `.git`
+        #    test placed above the link branch cannot tell a link from a clone and will
+        #    reset --hard a linked canonical destination - the developer's own tree.
+        li, gi = block.find(link_branch), block.find(git_test)
+        if li < 0:
+            problems.append(f"guard shape ({platform}): no link branch at the canonical "
+                            f"destination ({link_branch!r})")
+        elif gi < 0:
+            problems.append(f"guard shape ({platform}): no .git test found ({git_test!r})")
+        elif li > gi:
+            problems.append(f"guard shape ({platform}): the link branch is tested AFTER the "
+                            f".git test, so Test-Path follows the link and the reset runs "
+                            f"against the linked tree")
+
+        # 2. the dirty check must cover the WHOLE tree. A single-path diff on
+        #    scripts/genome leaves src/, SKILL.md and references/ unprotected while the
+        #    one file it checks is clean.
+        if dirty_probe not in block:
+            problems.append(f"guard shape ({platform}): the dirty check does not use "
+                            f"{dirty_probe!r} - a single-path diff guards one file while "
+                            f"another takes the damage")
+
+        # 3. the reset must be REACHABLE ONLY THROUGH the dirty branch. Textually: the
+        #    span from the dirty probe to the reset (inclusive) must contain a branch
+        #    keyword. The broken shape puts the warn inside `if (...) { ... }` and the
+        #    reset on the next line at the same level - present, and unconditional.
+        di, ri = block.find(dirty_probe), block.find(reset)
+        if di < 0:
+            problems.append(f"guard shape ({platform}): no dirty probe found ({dirty_probe!r})")
+        elif ri < 0:
+            problems.append(f"guard shape ({platform}): no reset found ({reset!r})")
+        elif ri < di:
+            problems.append(f"guard shape ({platform}): the reset precedes the dirty check")
+        else:
+            between = block[di:ri + len(reset)]
+            if not re.search(r"\b(else|elif)\b", between):
+                problems.append(
+                    f"guard shape ({platform}): the reset is not inside a branch - it runs "
+                    f"after the warning rather than in place of it, so the guard reports a "
+                    f"refusal the tree has already ignored")
+    return problems
+
+
 def check(path: Path) -> int:
     text = path.read_text()
     lines = text.splitlines()
@@ -86,6 +171,8 @@ def check(path: Path) -> int:
     pair = path.parent / "install.sh"
     if pair.is_file():
         sh = pair.read_text()
+        # ... and the shape, not only the presence. See check_guard_shape.
+        problems += check_guard_shape(sh, text)
         # needle, the file it must appear in, the human-readable name.
         # 'both' means the guard must appear in BOTH installers, and the loop below
         # checks both directions - a pair that lives on only one platform is a real

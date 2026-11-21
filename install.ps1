@@ -334,20 +334,40 @@ if ($Skill) {
     }
     $canonDest = Join-Path $script:SkillCanonRoot $TargetName
     New-Item -ItemType Directory -Force -Path $script:SkillCanonRoot | Out-Null
-    if (Test-Path (Join-Path $canonDest '.git')) {
-        # A checkout of this repo: fetch+reset is right for the canonical copy, and
-        # destructive inside a repo whose tree carries an uncommitted vendored
-        # scripts/genome — the same guard install.sh has, after the reset in
-        # operant's tree discarded a working-tree copy. Refuse rather than
-        # overwrite, and name the command that upgrades that copy properly.
-        $vendored = Join-Path $canonDest 'scripts\genome'
-        if ((Test-Path $vendored) -and (& git -C $canonDest diff --quiet -- scripts/genome; $LASTEXITCODE -ne 0)) {
-            Warn "$canonDest has its own uncommitted scripts/genome — not resetting it"
-            Warn "  inspect it with: git -C $canonDest diff -- scripts/genome"
+
+    # A LINK AT THE CANONICAL DESTINATION IS A DELIBERATE UNIFICATION, NOT A BROKEN
+    # INSTALL. It points at the repository this machine develops, and that repository is
+    # the source of truth - so a link is reported and left alone.
+    #
+    # This branch MUST come before the `.git` test below, because Test-Path FOLLOWS the
+    # link: with a linked canonical root the old ordering could not tell a link from a
+    # clone, so the fetch/reset --hard ran against the DEVELOPER'S OWN WORKING TREE - the
+    # one place uncommitted work lives. install.sh had the same defect and was fixed on
+    # 2026-11-21; this is the Windows twin of that fix.
+    $canonIsLink = $false
+    if (Test-Path $canonDest) { $canonIsLink = (New-Object System.IO.FileInfo($canonDest)).LinkType -ne $null }
+    if ($canonIsLink) {
+        $canonTarget = (New-Object System.IO.FileInfo($canonDest)).Target
+        if ($canonTarget) { $canonTarget = $canonTarget[0] }
+        Info "skill: $canonDest -> $canonTarget - a link, left alone"
+        Info "  update it by updating that repository: git -C $canonTarget pull"
+    }
+    elseif (Test-Path (Join-Path $canonDest '.git')) {
+        # ANY uncommitted file blocks the reset, not only scripts/genome. The old guard
+        # tested scripts/genome alone and then reset UNCONDITIONALLY on the next line -
+        # so it printed "not resetting it" while doing exactly that, and a clone holding
+        # uncommitted src/, SKILL.md or references/ was wiped with the one file it
+        # checked clean. Same defect class as install.sh, fixed the same day.
+        $dirty = & git -C $canonDest status --porcelain 2>$null
+        if ($dirty) {
+            Warn "$canonDest has uncommitted changes - not resetting it"
+            Warn "  inspect it with: git -C $canonDest status --porcelain"
             Warn "  upgrade that copy with: genome installs upgrade --apply (from inside $canonDest)"
         }
-        git -C $canonDest fetch origin $Branch --quiet; git -C $canonDest reset --hard "origin/$Branch" --quiet
-        if ($LASTEXITCODE -eq 0) { Info "updated skill: $canonDest" } else { Warn "could not update $canonDest" }
+        else {
+            git -C $canonDest fetch origin $Branch --quiet; git -C $canonDest reset --hard "origin/$Branch" --quiet
+            if ($LASTEXITCODE -eq 0) { Info "updated skill: $canonDest" } else { Warn "could not update $canonDest" }
+        }
     }
     else {
         if (Test-Path $canonDest) { Remove-Item $canonDest -Recurse -Force }
