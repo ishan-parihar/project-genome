@@ -24,3 +24,6 @@ research/audits/context-pack-2026-11-21-project-genome/MECHANISM.md
 
 [G-LENSES] The instruments the reviewer must satisfy, one finding each
 research/audits/context-pack-2026-11-21-project-genome/LENSES.md
+
+[H-MEASURE] The producer of every figure above, packed so a figure can be checked
+research/audits/context-pack-2026-11-21-project-genome/measure_round.py

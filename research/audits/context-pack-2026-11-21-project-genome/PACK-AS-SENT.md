@@ -192,7 +192,7 @@ derived structural zone gated against drift). A small app needs `core`; the rest
 ## Gate
 
 ```
-python3 scripts/test_genome.py     # 59/59 suites: the CLI, against a scratch copy
+python3 scripts/test_genome.py     # 70/70 suites: the CLI, against a scratch copy
 ```
 
 The `[core] gate` here is `pytest -q`, but **`pytest` has nothing to collect** — the
@@ -202,7 +202,7 @@ the vendored `scripts/genome`.
 
 | suite | what it proves | last measured |
 |---|---|---|
-| `scripts/test_genome.py` | 59/59 cases: the CLI against a scratch copy, never your project | 2026-11-06 |
+| `scripts/test_genome.py` | 70/70 cases: the CLI against a scratch copy, never your project | 2026-11-21 |
 | `scripts/test_package.py` | 10/10: the wheel installs, the console script and `-m` both run, byte parity, the installed-mode cases read no live machine state, and the sdist ships the files its own suites need | 2026-11-05 |
 | `scripts/test_package_modes.py` | 8/8: the sdist path, the whole command surface in installed mode, the exit codes a CI job chains on, and the Python floor | 2026-11-05 |
 | `scripts/check_docs_lint.py` | 11/11: the docs gate — a failing check fails the gate, `--staged` reports on the commit, `--json` stdout is one document | 2026-11-05 |
@@ -425,74 +425,95 @@ should treat it as context, not as an open item.
 
 # SECTION E-MEASURED
 
-# FILE: research/audits/context-pack-2026-11-21-project-genome/E-MEASURED.md (lines 1,42)
+# FILE: research/audits/context-pack-2026-11-21-project-genome/E-MEASURED.md (lines 1,43)
 
 # E-MEASURED — the figures this round packs, and how each is re-derived
 
-Generated 2026-11-21 07:26 IST by `measure_round.py --fast` in this directory. Every line names the
+Generated 2026-11-21 21:09 IST by `measure_round.py --fast` in this directory. Every line names the
 command that produced it. `--fast` skips `genome installs verify`, which walks the whole
-estate (~2 min); the full run's figures are quoted separately below and are marked as such.
+estate (~2 min); the full run's figures are quoted separately below.
+
+The script's own source is packed as section **H-MEASURE** — a figure whose producer is
+not in the pack is a claim, not a measurement.
 
 | figure | value | how it is produced |
 |---|---|---|
-| distinct inodes across all entry points | `1` | os.stat(<target>/scripts/genome).st_ino for each of 7 paths |
+| distinct inodes across all entry points | `1` | CLI file per path: a directory target -> <target>/scripts/genome, a file target -> itself; os.stat(...).st_ino, over 7 paths |
 | inode 614509052 held by 7 path(s) | `.agents/skills/project-genome, .zcode/skills/project-genome, .codegpt/skills/project-genome, .claude/skills/project-genome, .codex/skills/project-genome, .config/opencode/skills/project-genome, .local/bin/genome` | same file |
-| VERSION: src/ vs scripts/genome | `2026.11.21-1` | grep '^VERSION' in src/01_constants.py and scripts/genome |
+| VERSION: src/ vs scripts/genome | `2026.11.21-2` | grep '^VERSION' in src/01_constants.py and scripts/genome |
 | build.py on a same-version change | `exit 1` | python3 scripts/build.py in a copy with VERSION forced back |
-|   refusal message | `refusing: 2026.11.18-4 was released as 9b3310aae5cd9e9f4fe4cc76b003181` | its first line |
+|   refusal message | `refusing: <VERSION> was released as <64-hex sha256> (see H-MEASURE)` | its first line |
 |   artifact unchanged after refusal | `YES` | md5(scripts/genome) before vs after the refused build |
 | command map | `check_command_map: 53 registered, 53 documented, 0 phantom, 0 undocumented` | python3 scripts/check_command_map.py |
 | registry rows naming project-genome | `7` | /home/ishanp/.config/genome/installs.json |
-|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
-|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
-|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
-|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
-|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
-|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
-|   row kind=dev project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-1` | installs.json vs the file on disk |
+|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
+|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
+|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
+|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
+|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
+|   row kind=skill project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
+|   row kind=dev project-genome | `claimed 2026.11.21-1 / measured 2026.11.21-2` | installs.json vs the file on disk |
 
 ## The load-bearing figure
 
-**One inode, seven paths.** That is the whole claim of the unification: the six harness
-skill roots and the executable on `PATH` are the same file, so they cannot be at
-different versions. The row above counts distinct `st_ino` values over the CLI file each
-path resolves to — `1`, held by all 7.
+**One inode, seven paths.** Six harness skill roots and the executable on `PATH` are the
+same file, so they cannot be at different versions. The script counts distinct `st_ino`
+over the CLI file each path resolves to.
 
-The script's first version printed `2`, because it compared the *directory* six skill roots
-link to against the *file* `~/.local/bin/genome` links to. That is wrong in the direction
-that would have made the central claim look false, and it is the kind of error a reviewer
-cannot see from the markdown alone — which is why the script ships beside it.
+The first version of the script printed `2`: it compared the *directory* six roots link to
+against the *file* `~/.local/bin/genome` links to. Wrong in the direction that would have
+made the central claim look false. The corrected rule is in the table above and in H-MEASURE.
 
 ## Estate-wide, full run only (`--fast` omits this)
 
-`genome installs verify --against-shipped`, measured 2026-11-21 on this machine: **78 BEHIND**,
-**58 UNPUSHED**, **0 rows naming project-genome**. The zero is the point — before the
-unification the same command named three published copies as BEHIND. Re-derive by running
-the script without `--fast`.
+`genome installs verify --against-shipped`: **78 BEHIND**, **58 UNPUSHED**, **0 rows
+naming project-genome**. The zero is the point — before the unification it named three
+published copies as BEHIND. Re-derive by running the script without `--fast`.
+
 
 # SECTION F-ANALYSIS
 
-# FILE: research/audits/context-pack-2026-11-21-project-genome/MECHANISM.md (lines 1,80)
+# FILE: research/audits/context-pack-2026-11-21-project-genome/MECHANISM.md (lines 1,114)
 
 # F-ANALYSIS — the mechanism, verbatim from the tree
 
-Three artefacts under review. Each is quoted from the working tree at the commit this round
+Three artefacts under review, quoted from the working tree at the commit this round
+
 was built from, so the reviewer reads what runs rather than a description of it.
 
+Extracted by `measure_round.py`-adjacent slicing at build time, not hand-copied, so
+
+the quoted bytes cannot drift from the tree.
+
+
 ## F1 — the kind taxonomy and what each kind permits (`src/16b_installs.py`)
+
 ```python
 KINDS = ("skill", "bin", "vendored", "kb", "dev")
 
 # Kinds whose WORKING TREE this registry watches for uncommitted and unpushed work.
-# `skill` stays out: install.sh owns its bytes and resets it from origin. `dev` is in,
-# because uncommitted work is not a defect there — it is the normal state of a tree
-# being developed in, and the point is that it is REPORTED rather than invisible.
-WATCHED_KINDS = ("vendored", "bin", "dev")
-WATCHED_KINDS = ("vendored", "bin", "dev")
-
+# `dev` is in, because uncommitted work is not a defect there — it is the normal state
+# of a tree being developed in, and the point is that it is REPORTED rather than invisible.
+#
+# `skill` is in TOO, and that is a correction. It was out, on the invariant that
+# "install.sh owns its bytes and resets it from origin". The same change that gave the
+# kernel a `dev` row also made `install.sh` leave a linked canonical destination alone —
+# so for any symlinked skill root that invariant is now FALSE, and the exemption was
+# covering rows that hold exactly the uncommitted work this check exists to report.
+#
+# Measured 2026-11-21, after the unification: a `skill` row whose tree held a modified
+# file was registered and `installs verify --against-shipped` printed nothing. The
+# kernel escaped only because it ALSO carries a `dev` row. Verified again as a
+# `/tmp/sk-root` experiment before this change.
+#
+# A kind added later lands here or it lands in a red test; the alternative is a new
+# kind defaulting to exempt, which is the silent-forew class this whole module exists
+# to prevent.
+WATCHED_KINDS = ("skill", "bin", "vendored", "dev")
 ```
 
-## F2 — the two checks that read the kind, and the comment that decides who may act
+## F2 — the check that reads the kind, and the comment that decides who may act
+
 ```python
     uncommitted = []
     for r in rows:
@@ -501,40 +522,40 @@ WATCHED_KINDS = ("vendored", "bin", "dev")
         p = Path(r["path"])
         found = _uncommitted_cli(p)
         if found:
-            uncommitted.append((r, found))
 ```
 
 ## F3 — the guard that now refuses before it writes (`scripts/build.py`)
+
 ```python
-ledger = os.environ.get("GENOME_NO_LEDGER") != "1"
-if ledger:
-    lines = rel.read_text().splitlines() if rel.exists() else []
-    # A released version's checksum is a promise: `genome upgrade` compares a vendored copy against it to
-    # tell a release from a hand-patched one. Rewriting that line after the fleet has vendored the build
-    # makes every copy look patched. So a build that changes the bytes but not the version is refused,
-    # and the fix is a version bump, not a new checksum for the same version.
-    #
-    # THIS REFUSAL MUST PRECEDE THE WRITE. It used to sit after `out.write_text(built)`,
-    # so a refused build still overwrote scripts/genome: the tree was left holding bytes
-    # that matched no release, and `build.py --check` then passed against them because
-    # it compares the file to src/. A guard that fires after the damage reports a
-    # refusal the working tree has already ignored. Measured 2026-11-21.
-    prior = next((ln.split()[1] for ln in lines if ln.startswith(ver + " ") and len(ln.split()) >= 2), None)
-    if prior and prior != sha:
-        sys.exit(f"refusing: {ver} was released as {prior} and this build is {sha}.\n"
-                 "A released version's checksum must not change: the fleet's vendored copies are compared\n"
-                 "against it by sha, and a new checksum makes every one of them look hand-patched.\n"
-                 "Bump VERSION in src/01_constants.py instead.")
+
+ver = re.search(r'^VERSION = "([^"]+)"', built, re.M).group(1)
+sha = hashlib.sha256(built.encode()).hexdigest()
+rel = root / "scripts" / "releases.txt"
+lines = rel.read_text().splitlines() if rel.exists() else []
+prior = next((ln.split()[1] for ln in lines if ln.startswith(ver + " ") and len(ln.split()) >= 2), None)
+if prior and prior != sha:
+    sys.exit(f"refusing: {ver} was released as {prior} and this build is {sha}.\n"
+             "A released version's checksum must not change: the fleet's vendored copies are compared\n"
+             "against it by sha, and a new checksum makes every one of them look hand-patched.\n"
+             "Bump VERSION in src/01_constants.py instead.")
 out.write_text(built)
 out.chmod(0o755)
-if ledger:
+if os.environ.get("GENOME_NO_LEDGER") != "1":
+    # GENOME_NO_LEDGER=1 marks a TRANSIENT build: the artifact is built and used, but the
+    # ledger must not learn its checksum, because a test build's row is a trust record for
+    # bytes nobody released. Measured pollution: the live ledger carried 2026.11.05-5/-6
+    # rows from harness runs that bumped VERSION on the way to a real release, and a
+    # poisoned ledger is worse than an empty one — `installs verify` compares copies
+    # against exactly these rows.
     lines = [ln for ln in lines if not ln.startswith(ver + " ")]
     rel.write_text("\n".join(lines + [f"{ver} {sha}"]) + "\n")
 ```
 
 ## F4 — install.sh: the link branch that must precede the clone branch
+
 ```bash
-  if [ -L "$CANON_DEST" ]; then
+
+if [ -L "$CANON_DEST" ]; then
     # A LINK AT THE CANONICAL DESTINATION IS A DELIBERATE UNIFICATION, NOT A BROKEN
     # INSTALL. It points at the repository this machine develops, and that repository
     # is the source of truth — so a link is reported and left alone.
@@ -553,6 +574,20 @@ if ledger:
     info "skill: $CANON_DEST -> $(readlink -f "$CANON_DEST") — a link, left alone"
     info "  update it by updating that repository: git -C $(readlink -f "$CANON_DEST") pull"
   elif [ -d "$CANON_DEST/.git" ]; then
+    if [ -e "$CANON_DEST/scripts/genome" ] && ! git -C "$CANON_DEST" diff --quiet -- scripts/genome 2>/dev/null; then
+      warn "$CANON_DEST has its own uncommitted scripts/genome — not resetting it"
+      warn "  inspect it with: git -C $CANON_DEST diff -- scripts/genome"
+      warn "  upgrade that copy with: genome installs upgrade --apply (from inside $CANON_DEST)"
+    elif git -C "$CANON_DEST" fetch origin "$BRANCH" --quiet && git -C "$CANON_DEST" reset --hard "origin/$BRANCH" --quiet; then
+      info "updated skill: $CANON_DEST"
+    else
+      warn "could not update $CANON_DEST — is another process holding it?"
+    fi
+  elif git clone --depth 1 --branch "$BRANCH" "$REPO" "$CANON_DEST" --quiet 2>/dev/null; then
+    info "installed skill: $CANON_DEST"
+  else
+    warn "could not clone the skill into $CANON_DEST"
+  fi
 ```
 
 # SECTION G-LENSES
@@ -610,3 +645,154 @@ implementation — a structural consequence.
 
 If your answer is that there is none, say so and name the property of the design that
 rules the class out. That is a stronger answer than a manufactured finding.
+
+# SECTION H-MEASURE
+
+# FILE: research/audits/context-pack-2026-11-21-project-genome/measure_round.py (lines 1,146)
+
+#!/usr/bin/env python3
+"""Re-derive every figure this round packs, from the live machine.
+
+The round's subject is a unification: seven entry points that used to be seven
+independent copies now resolve to one inode. A reviewer with no session history can
+only check a number against an artefact, so each figure below is printed with the
+command that produced it and nothing is quoted from memory.
+
+Run from anywhere:  python3 measure_round.py [--fast]
+  --fast  skip `genome installs verify`, which walks the whole estate (~2 min)
+
+Every line is `figure <tab> value <tab> how`, so the markdown emitter and a reader
+can agree on what was measured.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+HOME = Path(os.path.expanduser("~"))
+DEV = HOME / "Documents/github/my-projects/project-genome"
+CONSUMERS = [
+    ".agents/skills/project-genome",
+    ".zcode/skills/project-genome",
+    ".codegpt/skills/project-genome",
+    ".claude/skills/project-genome",
+    ".codex/skills/project-genome",
+    ".config/opencode/skills/project-genome",
+    ".local/bin/genome",
+]
+REGISTRY = HOME / ".config/genome/installs.json"
+
+
+def sh(*cmd: str, cwd: Path | None = None, timeout: int = 300) -> str:
+    r = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    return r.stdout + r.stderr
+
+
+def version_of(path: Path) -> str:
+    m = re.search(r'^VERSION = "([^"]+)"', path.read_text(errors="replace"), re.M)
+    return m.group(1) if m else "?"
+
+
+def main() -> None:
+    fast = "--fast" in sys.argv
+    out: list[tuple[str, str, str]] = []
+
+    # 1. the unification: one inode or seven
+    #
+    # Compare the CLI FILE, not the path's own target. The six skill roots are links to
+    # a DIRECTORY and `~/.local/bin/genome` is a link to a FILE, so `realpath()` returns
+    # a directory for six of them and a file for one — comparing those directly reports
+    # two inodes for what is one file. The first version of this script did exactly
+    # that and printed "2", which is wrong in the direction that would have made the
+    # round's central claim look false.
+    inodes: dict[str, list[str]] = {}
+    for rel in CONSUMERS:
+        p = HOME / rel
+        if not p.exists():
+            out.append((f"consumer {rel}", "ABSENT", "test -e"))
+            continue
+        target = Path(os.path.realpath(p))
+        cli = target / "scripts/genome" if target.is_dir() else target
+        if not cli.exists():
+            out.append((f"consumer {rel}", "NO CLI AT TARGET", f"{cli}"))
+            continue
+        inodes.setdefault(str(os.stat(cli).st_ino), []).append(rel)
+    out.append(("distinct inodes across all entry points", str(len(inodes)),
+                f"CLI file per path: a directory target -> <target>/scripts/genome, "
+                f"a file target -> itself; os.stat(...).st_ino, over {len(CONSUMERS)} paths"))
+    for ino, rels in inodes.items():
+        out.append((f"inode {ino} held by {len(rels)} path(s)", ", ".join(rels), "same file"))
+
+    # 2. version consistency
+    vers = {version_of(DEV / "src/01_constants.py"), version_of(DEV / "scripts/genome")}
+    out.append(("VERSION: src/ vs scripts/genome", " | ".join(sorted(vers)),
+                "grep '^VERSION' in src/01_constants.py and scripts/genome"))
+
+    # 3. the build guard: does a same-version change refuse WITHOUT writing?
+    #
+    # Run against a THROWAWAY COPY of the tree, so the test can put an already-released
+    # VERSION back without touching the real one. Testing it in place no longer works:
+    # once VERSION is bumped the build is a legitimate no-op and the refusal path is
+    # unreachable — the first version of this script printed "0 (no refusal)" and
+    # proved nothing.
+    import shutil
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        sandbox = Path(td) / "pg"
+        shutil.copytree(DEV, sandbox, symlinks=True, ignore=shutil.ignore_patterns(
+            ".git", "dist", "__pycache__", ".pytest_cache", "research"))
+        const = sandbox / "src/01_constants.py"
+        released = (DEV / "scripts/releases.txt").read_text().splitlines()[-2].split()[0]
+        const.write_text(re.sub(r'^VERSION = "[^"]+"$', f'VERSION = "{released}"',
+                                const.read_text(), count=1, flags=re.M))
+        before = hashlib.md5((sandbox / "scripts/genome").read_bytes()).hexdigest()
+        r = subprocess.run([sys.executable, "scripts/build.py"], cwd=sandbox,
+                           capture_output=True, text=True, timeout=180)
+        after = hashlib.md5((sandbox / "scripts/genome").read_bytes()).hexdigest()
+        first = (r.stdout + r.stderr).strip().splitlines()
+        out.append(("build.py on a same-version change", f"exit {r.returncode}",
+                    "python3 scripts/build.py in a copy with VERSION forced back"))
+        out.append(("  refusal message", first[0][:70] if first else "(none)", "its first line"))
+        out.append(("  artifact unchanged after refusal", "YES" if before == after else "NO",
+                    "md5(scripts/genome) before vs after the refused build"))
+
+    # 4. the command map
+    cm = sh(sys.executable, "scripts/check_command_map.py", cwd=DEV, timeout=120)
+    out.append(("command map", cm.strip().splitlines()[-1] if cm.strip() else "?",
+                "python3 scripts/check_command_map.py"))
+
+    # 5. the registry's view of this subject
+    if REGISTRY.exists():
+        data = json.loads(REGISTRY.read_text())
+        rows = [r for r in data.get("installs", []) if "project-genome" in r.get("path", "")]
+        out.append(("registry rows naming project-genome", str(len(rows)), str(REGISTRY)))
+        for r in rows:
+            p = Path(r["path"])
+            measured = version_of(p / "src/01_constants.py") if (p / "src/01_constants.py").exists() else (
+                version_of(p) if p.is_file() else "missing")
+            out.append((f"  row kind={r['kind']} {p.name}", f"claimed {r.get('version')} / measured {measured}",
+                        "installs.json vs the file on disk"))
+
+    # 6. the estate check
+    if not fast:
+        v = sh(str(DEV / "scripts/genome"), "installs", "verify", "--against-shipped", cwd=DEV, timeout=400)
+        first = v.splitlines()[0] if v else "(no output)"
+        out.append(("installs verify --against-shipped", first.strip(), "genome installs verify --against-shipped"))
+        behind = sum(1 for ln in v.splitlines() if ln.startswith("BEHIND"))
+        unpushed = sum(1 for ln in v.splitlines() if ln.startswith("UNPUSHED"))
+        named = [ln for ln in v.splitlines() if "project-genome" in ln]
+        out.append(("  BEHIND rows", str(behind), "counted from the same output"))
+        out.append(("  UNPUSHED rows", str(unpushed), "counted from the same output"))
+        out.append(("  rows naming project-genome", str(len(named)), "grep project-genome over the same output"))
+
+    for name, value, how in out:
+        print(f"{name}\t{value}\t{how}")
+
+
+if __name__ == "__main__":
+    main()

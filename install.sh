@@ -556,9 +556,14 @@ if [ "$SKIP_SKILL" = "0" ]; then
     info "skill: $CANON_DEST -> $(readlink -f "$CANON_DEST") — a link, left alone"
     info "  update it by updating that repository: git -C $(readlink -f "$CANON_DEST") pull"
   elif [ -d "$CANON_DEST/.git" ]; then
-    if [ -e "$CANON_DEST/scripts/genome" ] && ! git -C "$CANON_DEST" diff --quiet -- scripts/genome 2>/dev/null; then
-      warn "$CANON_DEST has its own uncommitted scripts/genome — not resetting it"
-      warn "  inspect it with: git -C $CANON_DEST diff -- scripts/genome"
+    # ANY uncommitted file blocks the reset, not only scripts/genome. This guard used to
+    # test scripts/genome alone, so a clone holding uncommitted src/, SKILL.md or
+    # references/ was reset --hard and lost all of it — while the one file it did check was
+    # clean. That is the same shape as the build.py defect this round fixed: a guard
+    # watching one path while another path takes the damage.
+    if [ -n "$(git -C "$CANON_DEST" status --porcelain 2>/dev/null)" ]; then
+      warn "$CANON_DEST has uncommitted changes — not resetting it"
+      warn "  inspect it with: git -C $CANON_DEST status --porcelain"
       warn "  upgrade that copy with: genome installs upgrade --apply (from inside $CANON_DEST)"
     elif git -C "$CANON_DEST" fetch origin "$BRANCH" --quiet && git -C "$CANON_DEST" reset --hard "origin/$BRANCH" --quiet; then
       info "updated skill: $CANON_DEST"

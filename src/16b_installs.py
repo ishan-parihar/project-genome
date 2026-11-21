@@ -25,10 +25,24 @@
 KINDS = ("skill", "bin", "vendored", "kb", "dev")
 
 # Kinds whose WORKING TREE this registry watches for uncommitted and unpushed work.
-# `skill` stays out: install.sh owns its bytes and resets it from origin. `dev` is in,
-# because uncommitted work is not a defect there — it is the normal state of a tree
-# being developed in, and the point is that it is REPORTED rather than invisible.
-WATCHED_KINDS = ("vendored", "bin", "dev")
+# `dev` is in, because uncommitted work is not a defect there — it is the normal state
+# of a tree being developed in, and the point is that it is REPORTED rather than invisible.
+#
+# `skill` is in TOO, and that is a correction. It was out, on the invariant that
+# "install.sh owns its bytes and resets it from origin". The same change that gave the
+# kernel a `dev` row also made `install.sh` leave a linked canonical destination alone —
+# so for any symlinked skill root that invariant is now FALSE, and the exemption was
+# covering rows that hold exactly the uncommitted work this check exists to report.
+#
+# Measured 2026-11-21, after the unification: a `skill` row whose tree held a modified
+# file was registered and `installs verify --against-shipped` printed nothing. The
+# kernel escaped only because it ALSO carries a `dev` row. Verified again as a
+# `/tmp/sk-root` experiment before this change.
+#
+# A kind added later lands here or it lands in a red test; the alternative is a new
+# kind defaulting to exempt, which is the silent-forew class this whole module exists
+# to prevent.
+WATCHED_KINDS = ("skill", "bin", "vendored", "dev")
 
 # The fleet problem this module solves: `genome` is installed in several places
 # per machine (skills roots, ~/.local/bin, sometimes /usr/local/bin, plus every

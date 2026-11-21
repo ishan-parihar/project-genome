@@ -71,7 +71,8 @@ def main() -> None:
             continue
         inodes.setdefault(str(os.stat(cli).st_ino), []).append(rel)
     out.append(("distinct inodes across all entry points", str(len(inodes)),
-                f"os.stat(<target>/scripts/genome).st_ino for each of {len(CONSUMERS)} paths"))
+                f"CLI file per path: a directory target -> <target>/scripts/genome, "
+                f"a file target -> itself; os.stat(...).st_ino, over {len(CONSUMERS)} paths"))
     for ino, rels in inodes.items():
         out.append((f"inode {ino} held by {len(rels)} path(s)", ", ".join(rels), "same file"))
 

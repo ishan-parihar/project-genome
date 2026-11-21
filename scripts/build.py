@@ -20,36 +20,41 @@ built = "".join((embedded if p.name.startswith("19_") else "") + p.read_text() f
 if "--check" in sys.argv:
     sys.exit(0 if out.read_text() == built else "scripts/genome is out of date: run scripts/build.py")
 import hashlib, os, re  # record the release checksum
-# GENOME_NO_LEDGER=1 marks a TRANSIENT build: the artifact is built and used, but the
-# ledger must not learn its checksum, because a test build's row is a trust record for
-# bytes nobody released. Measured pollution: the live ledger carried 2026.11.05-5/-6
-# rows from harness runs that bumped VERSION on the way to a real release, and a
-# poisoned ledger is worse than an empty one — `installs verify` compares copies
-# against exactly these rows.
+# A released version's checksum is a promise: `genome upgrade` compares a vendored copy
+# against it to tell a release from a hand-patched one. Rewriting that line after the
+# fleet has vendored the build makes every copy look patched. So a build that changes the
+# bytes but not the version is refused, and the fix is a version bump, not a new checksum
+# for the old version.
+#
+# THIS REFUSAL MUST PRECEDE THE WRITE. It used to sit after `out.write_text(built)`, so a
+# refused build still overwrote scripts/genome: the tree was left holding bytes that
+# matched no release, and `build.py --check` then passed against them because it compares
+# the file to src/. A guard that fires after the damage reports a refusal the working tree
+# has already ignored. Measured 2026-11-21.
+#
+# The refusal is NOT gated on GENOME_NO_LEDGER. That flag means "do not record this in
+# the ledger", not "do not enforce the ledger's promises" — and a transient build is
+# precisely when a stale checksum is most likely to be overwritten, since nobody is
+# watching. Gating the refusal on it made the flag a way to skip the one check that
+# protects a released version. It now suppresses only the ledger WRITE below.
 ver = re.search(r'^VERSION = "([^"]+)"', built, re.M).group(1)
 sha = hashlib.sha256(built.encode()).hexdigest()
 rel = root / "scripts" / "releases.txt"
-ledger = os.environ.get("GENOME_NO_LEDGER") != "1"
-if ledger:
-    lines = rel.read_text().splitlines() if rel.exists() else []
-    # A released version's checksum is a promise: `genome upgrade` compares a vendored copy against it to
-    # tell a release from a hand-patched one. Rewriting that line after the fleet has vendored the build
-    # makes every copy look patched. So a build that changes the bytes but not the version is refused,
-    # and the fix is a version bump, not a new checksum for the same version.
-    #
-    # THIS REFUSAL MUST PRECEDE THE WRITE. It used to sit after `out.write_text(built)`,
-    # so a refused build still overwrote scripts/genome: the tree was left holding bytes
-    # that matched no release, and `build.py --check` then passed against them because
-    # it compares the file to src/. A guard that fires after the damage reports a
-    # refusal the working tree has already ignored. Measured 2026-11-21.
-    prior = next((ln.split()[1] for ln in lines if ln.startswith(ver + " ") and len(ln.split()) >= 2), None)
-    if prior and prior != sha:
-        sys.exit(f"refusing: {ver} was released as {prior} and this build is {sha}.\n"
-                 "A released version's checksum must not change: the fleet's vendored copies are compared\n"
-                 "against it by sha, and a new checksum makes every one of them look hand-patched.\n"
-                 "Bump VERSION in src/01_constants.py instead.")
+lines = rel.read_text().splitlines() if rel.exists() else []
+prior = next((ln.split()[1] for ln in lines if ln.startswith(ver + " ") and len(ln.split()) >= 2), None)
+if prior and prior != sha:
+    sys.exit(f"refusing: {ver} was released as {prior} and this build is {sha}.\n"
+             "A released version's checksum must not change: the fleet's vendored copies are compared\n"
+             "against it by sha, and a new checksum makes every one of them look hand-patched.\n"
+             "Bump VERSION in src/01_constants.py instead.")
 out.write_text(built)
 out.chmod(0o755)
-if ledger:
+if os.environ.get("GENOME_NO_LEDGER") != "1":
+    # GENOME_NO_LEDGER=1 marks a TRANSIENT build: the artifact is built and used, but the
+    # ledger must not learn its checksum, because a test build's row is a trust record for
+    # bytes nobody released. Measured pollution: the live ledger carried 2026.11.05-5/-6
+    # rows from harness runs that bumped VERSION on the way to a real release, and a
+    # poisoned ledger is worse than an empty one — `installs verify` compares copies
+    # against exactly these rows.
     lines = [ln for ln in lines if not ln.startswith(ver + " ")]
     rel.write_text("\n".join(lines + [f"{ver} {sha}"]) + "\n")

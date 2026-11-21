@@ -41,8 +41,9 @@ that bounds it, or **not in evidence**.
 **2. Does the `dev` kind close the hole or relocate it?** The hole was that
 `installs verify` exempted `skill` rows from the uncommitted check, and the kernel was
 registered as `skill`. It is now `dev`, which the check watches. Read `F-ANALYSIS` sections `F1` (the kind taxonomy) and `F2` (the checks that read it), and answer: is there a row kind, present or future, that is still
-exempt and still able to hold uncommitted work? The pack lists every kind and what each
-one means.
+exempt and still able to hold uncommitted work? `F1` names the kinds and the invariant
+each rests on; `kb` appears only in that tuple and is NOT explained anywhere in this
+pack, so treat it as not in evidence rather than inferring its rule.
 
 **3. Which of the pack's own numbers do not hold?** Every figure in `E-MEASURED` is
 re-derivable by `measure_round.py`, which is in this directory. Pick at least two,
