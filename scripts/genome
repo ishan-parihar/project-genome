@@ -3660,7 +3660,12 @@ def cmd_q(args) -> None:
             if args.q_cmd == "rule":
                 r[2], r[4] = "ruled", " ".join(args.text)
             if args.q_cmd == "withdraw":
-                r[2] = "withdrawn"
+                # Store WHY as well as the status. The plugin's `genome_q withdraw` takes a
+                # `reason` and the whole point of closing a question from the repository is
+                # the evidence for the answer: flipping the status alone leaves the row
+                # reading `withdrawn | <the old question> | — | —`, so nothing downstream can
+                # tell a question that was ANSWERED from one that was abandoned.
+                r[2], r[4] = "withdrawn", " ".join(args.text)
             for a in args.applied or []:
                 if not (cfg.root / a).exists():
                     die(f"applied-to path does not exist: {a}")
