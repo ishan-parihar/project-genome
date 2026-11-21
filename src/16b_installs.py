@@ -1,5 +1,35 @@
 # ---------------------------------------------------------------- installation registry
 
+# The five kinds a registered install can be, and what each one MEANS for who owns
+# its bytes. The distinction is load-bearing: `installs verify` decides what it may
+# conclude from a row by its kind, so a kind that describes the wrong relationship
+# silently removes a row from a check.
+#
+#   skill     a checkout of the publisher (install.sh clones and refreshes it).
+#   bin       a single executable on PATH, usually a symlink to a skill root.
+#   vendored  a copy of scripts/genome committed INSIDE another repository.
+#   kb        a knowledge base: the genome's data, with no CLI of its own.
+#   dev       the repository this machine DEVELOPS genome in. Not a copy of a
+#             release — the thing releases are made FROM.
+#
+# `dev` exists because the publisher's own tree was wearing `skill`, and `skill` is
+# exempt from the uncommitted check on the sound argument that a checkout of the
+# publisher is not a vendored copy. That argument is correct and it is also why the
+# kernel could not see itself: measured 2026-11-21, the dev tree held 12 modified
+# files, 1,376 uncommitted insertions and 3 commits the remote did not have, and
+# `installs verify --against-shipped` named three published copies as BEHIND while
+# the tree they are published FROM was absent from every verdict. The check added on
+# 2026-11-02 after UNCOMMITTED-COPY-AUDIT.md — "a guard that checks a write landed,
+# and nothing that checks it stayed landed, is a guard that certifies a
+# regression-in-waiting as healthy" — was written in that repo and could not run on it.
+KINDS = ("skill", "bin", "vendored", "kb", "dev")
+
+# Kinds whose WORKING TREE this registry watches for uncommitted and unpushed work.
+# `skill` stays out: install.sh owns its bytes and resets it from origin. `dev` is in,
+# because uncommitted work is not a defect there — it is the normal state of a tree
+# being developed in, and the point is that it is REPORTED rather than invisible.
+WATCHED_KINDS = ("vendored", "bin", "dev")
+
 # The fleet problem this module solves: `genome` is installed in several places
 # per machine (skills roots, ~/.local/bin, sometimes /usr/local/bin, plus every
 # repo that vendors scripts/genome), and an upgrade that touches only the
@@ -144,8 +174,8 @@ def _verify_against_shipped(rows: list, refresh: bool = False) -> None:
     # 68 owners hold and this seat does not.
     uncommitted = []
     for r in rows:
-        if r.get("kind") not in ("vendored", "bin"):
-            continue    # a skills root is a checkout of the publisher, not a vendored copy
+        if r.get("kind") not in WATCHED_KINDS:
+            continue    # a skills root is a checkout of the publisher, not a working tree
         p = Path(r["path"])
         found = _uncommitted_cli(p)
         if found:
@@ -184,7 +214,7 @@ def _verify_against_shipped(rows: list, refresh: bool = False) -> None:
     # session has been about.
     refresh_failures = []
     for r in rows:
-        if r.get("kind") not in ("vendored", "bin"):
+        if r.get("kind") not in WATCHED_KINDS:
             continue
         p = Path(r["path"])
         if refresh:
@@ -991,8 +1021,8 @@ def cmd_installs(args) -> None:
         # operator manages, and resolving it would point the registry inside a skills
         # root that install.sh updates separately. _version_of reads through the link.
         path = str(raw) if raw.is_absolute() else str(raw.resolve())
-        if kind not in ("skill", "bin", "vendored", "kb"):
-            die(f"kind must be skill | bin | vendored | kb (got {kind})", ERR)
+        if kind not in KINDS:
+            die(f"kind must be {' | '.join(KINDS)} (got {kind})", ERR)
         data = load_installs()
         rows = [r for r in data["installs"] if r["path"] != path]
         rows.append({"kind": kind, "path": path,
@@ -1015,7 +1045,7 @@ def cmd_installs(args) -> None:
         # `kind` and leaves `path` None. Accept either: the four real kinds are
         # refused so a typo like `unregister kb` says so instead of hunting for a
         # repo called "kb".
-        if not args.path and cand and cand not in ("skill", "bin", "vendored", "kb"):
+        if not args.path and cand and cand not in KINDS:
             args.path, cand = cand, None
         if not args.path:
             die("unregister needs the path: `genome installs unregister <path>` "

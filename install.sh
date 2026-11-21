@@ -537,7 +537,25 @@ if [ "$SKIP_SKILL" = "0" ]; then
   # installers converges on one copy instead of accumulating four.
   CANON_DEST="$SKILL_CANON_ROOT/$TARGET_NAME"
   mkdir -p "$SKILL_CANON_ROOT"
-  if [ -d "$CANON_DEST/.git" ]; then
+  if [ -L "$CANON_DEST" ]; then
+    # A LINK AT THE CANONICAL DESTINATION IS A DELIBERATE UNIFICATION, NOT A BROKEN
+    # INSTALL. It points at the repository this machine develops, and that repository
+    # is the source of truth — so a link is reported and left alone.
+    #
+    # This branch MUST come before the `-d .git` test below, because `-d` FOLLOWS
+    # LINKS: with a linked canonical root the old ordering could not tell a link from
+    # a clone, and the fetch/reset --hard then ran against the DEVELOPER'S OWN WORKING
+    # TREE — the one place uncommitted work lives, and a reset there destroys it. The
+    # only guard in that path checked `scripts/genome` alone, so every other uncommitted
+    # file was unprotected.
+    #
+    # Measured 2026-11-21: six consumer roots linked at the dev repo. The branch this
+    # replaces ("is a symlink, not a clone — replacing it with a real copy") would have
+    # deleted the unification and re-cloned a second divergent copy on the next run,
+    # which is the exact failure the unification exists to end.
+    info "skill: $CANON_DEST -> $(readlink -f "$CANON_DEST") — a link, left alone"
+    info "  update it by updating that repository: git -C $(readlink -f "$CANON_DEST") pull"
+  elif [ -d "$CANON_DEST/.git" ]; then
     if [ -e "$CANON_DEST/scripts/genome" ] && ! git -C "$CANON_DEST" diff --quiet -- scripts/genome 2>/dev/null; then
       warn "$CANON_DEST has its own uncommitted scripts/genome — not resetting it"
       warn "  inspect it with: git -C $CANON_DEST diff -- scripts/genome"
@@ -546,14 +564,6 @@ if [ "$SKIP_SKILL" = "0" ]; then
       info "updated skill: $CANON_DEST"
     else
       warn "could not update $CANON_DEST — is another process holding it?"
-    fi
-  elif [ -L "$CANON_DEST" ]; then
-    warn "$CANON_DEST is a symlink, not a clone — replacing it with a real copy"
-    rm -f "$CANON_DEST"
-    if git clone --depth 1 --branch "$BRANCH" "$REPO" "$CANON_DEST" --quiet 2>/dev/null; then
-      info "installed skill: $CANON_DEST"
-    else
-      warn "could not clone the skill into $CANON_DEST"
     fi
   elif git clone --depth 1 --branch "$BRANCH" "$REPO" "$CANON_DEST" --quiet 2>/dev/null; then
     info "installed skill: $CANON_DEST"

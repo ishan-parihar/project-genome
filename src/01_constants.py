@@ -99,7 +99,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.11.18-4"
+VERSION = "2026.11.21-1"
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide

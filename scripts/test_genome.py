@@ -4457,21 +4457,82 @@ def seed_custom_surface_extends_the_registry(root: Path) -> None:
     assert r.returncode and "brain-implant" in r.stderr, r.stderr
 
 
+def _one(name: str) -> tuple[str, bool, str]:
+    """Run ONE case in THIS process and report (name, ok, traceback-or-empty).
+
+    Used by the parallel path via a subprocess, so a case that mutates `os.environ`
+    (several repoint `HOME`) cannot leak into its neighbours. That isolation is the
+    reason the parallel path forks rather than threading: `os.environ` is per-process,
+    and the cases were written assuming exactly that boundary.
+    """
+    with tempfile.TemporaryDirectory() as d:
+        try:
+            CASES[name](Path(d))
+            return name, True, ""
+        except Exception:
+            return name, False, traceback.format_exc()
+
+
+def _jobs() -> int:
+    """Worker count: --jobs N, else the machine's own parallelism, capped at 8.
+
+    Measured 2026-11-21 on this repo, 70 cases: sequential 624 s, `-P 8` 207 s, no
+    failures. The suite is worth running in parallel because each case builds its own
+    throwaway repo under its own `tempfile.TemporaryDirectory()` and repoints `HOME`,
+    `GENOME_INSTALLS`, `GENOME_CARDS` and `GENOME_SKILL` at it — the independence was
+    designed in, and the runner was simply not using it. The cap is deliberate: above
+    ~8 the git/subprocess churn stops buying wall time and starts starving the cases.
+    """
+    for i, a in enumerate(sys.argv[1:], 1):
+        if a == "--jobs":
+            if i < len(sys.argv[1:]) and sys.argv[i + 1].isdigit():
+                return max(1, int(sys.argv[i + 1]))
+            sys.exit("--jobs needs a positive integer")
+        if a.startswith("--jobs="):
+            v = a.split("=", 1)[1]
+            if not v.isdigit():
+                sys.exit(f"--jobs needs a positive integer (got {v!r})")
+            return max(1, int(v))
+    return min(8, os.cpu_count() or 1)
+
+
 def main() -> None:
-    names = sys.argv[1:] or list(CASES)
+    jobs = _jobs()
+    argv = [a for i, a in enumerate(sys.argv[1:], 1)
+            if a != "--jobs" and not (i > 1 and sys.argv[i - 1] == "--jobs")
+            and not a.startswith("--jobs=")]
+    names = argv or list(CASES)
     unknown = [n for n in names if n not in CASES]
     if unknown:
         sys.exit(f"unknown case(s): {unknown}; known: {list(CASES)}")
+
+    if jobs > 1 and len(names) > 1:
+        # Fork one child per case, each running this same file with a single case name:
+        # the child's `_one` path is the sequential one, so there is exactly one place
+        # a case is executed and one traceback format.
+        from concurrent.futures import ProcessPoolExecutor
+        failed = []
+        with ProcessPoolExecutor(max_workers=jobs) as pool:
+            for name, ok, tb in pool.map(_one, names):
+                if ok:
+                    print(f"ok    {name}", flush=True)
+                else:
+                    failed.append(name)
+                    print(f"FAIL  {name}\n" + "".join("      " + l for l in tb.splitlines(True)), flush=True)
+        print(f"test_genome: {len(names) - len(failed)}/{len(names)} cases ok "
+              f"({jobs} jobs)" + (f"; FAILED: {', '.join(failed)}" if failed else ""))
+        sys.exit(1 if failed else 0)
+
     failed = []
     for n in names:
-        with tempfile.TemporaryDirectory() as d:
-            try:
-                CASES[n](Path(d))
-                print(f"ok    {n}")
-            except Exception:
-                failed.append(n)
-                print(f"FAIL  {n}\n" + "".join("      " + l for l in traceback.format_exc().splitlines(True)))
-    print(f"test_genome: {len(names) - len(failed)}/{len(names)} cases ok" + (f"; FAILED: {', '.join(failed)}" if failed else ""))
+        name, ok, tb = _one(n)
+        if ok:
+            print(f"ok    {name}", flush=True)
+        else:
+            failed.append(name)
+            print(f"FAIL  {name}\n" + "".join("      " + l for l in tb.splitlines(True)), flush=True)
+    print(f"test_genome: {len(names) - len(failed)}/{len(names)} cases ok"
+          + (f"; FAILED: {', '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)
 
 

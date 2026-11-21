@@ -26,7 +26,7 @@ The CLI is `scripts/genome`: one file, stdlib only, Python ≥ 3.11. It finds th
 
 | Module | Turn it on when | Adds |
 |---|---|---|
-| **core** (always) | any project that outlives one session | agent contract, state, entry, register, plans/audits, worklog, archive, runbook, operator questions and rulings (`q`), generated zones, byte budgets, `wake` / `ask` / `close` / `doctor` |
+| **core** (always) | any project that outlives one session | agent contract, state, entry, register, plans/audits, worklog, archive, runbook, operator questions and rulings (`q`), the project contract (`seed`), generated zones, byte budgets, `wake` / `ask` / `close` / `doctor` |
 | **records** | decisions or paid-for lessons must be citable forever | AD / RG records: `rec recon` → `rec new` (prior art first), `rec amend` (dated amendment sections), `rec supersede/merge/retire` with an emitted ID map |
 | **research** | numbers are produced by experiments and quoted in docs | evidence classes on every figure, quarantine register, hypotheses with verdicts and re-open conditions, frozen pre-registrations, `figure` (propagation check) |
 | **ops** | the repo is big enough to rot quietly | ownership map completeness, dead links across docs, unreachable code, tracked bulk, secret scan of diffs, running-job edit guard, jobs in `wake` |
@@ -70,7 +70,7 @@ re-derived) pointed at a reader:
 
 | Surface | What you are asked for | Read |
 |---|---|---|
-| **Docs** — `README.md` + `docs/` | "write/rewrite the README", "audit my docs", "scaffold contributing", "split my docs", "which docs framework" | `references/docs.md` |
+| **Docs** — `README.md` + `docs/` | "write/rewrite the README", "audit my docs", "scaffold contributing", "split my README", "which docs framework" | `references/docs.md` |
 | **Installer** — `install.sh`, `install.ps1`, harness wiring | "make it installable", "one-line install", "setup/bootstrap script", "wire this MCP server into my harnesses" | `references/installer.md` |
 | **Repo surface** — About, topics, `FUNDING.yml`, `LICENSE` | "fix my repo descriptions/topics", "add sponsorship", or any new repo | `references/surface.md` |
 
@@ -108,6 +108,22 @@ before authoring one, and a blueprint's own playbook (`docs/playbooks/<name>.md`
    | rows-update-verdicts-append | register, hypotheses, asks |
    | amendable law or immutable law | records |
    | generated | zones, which are never hand-edited |
+
+   Do not read a human/agent/generated authorship trichotomy into this table:
+   genome declares none, and the only human gate (`human_only`) binds entity
+   states, not documents. Before asserting that a person must author a doc, or
+   that one is stale because a machine wrote it, grep the source, README and
+   validation rules for the vocabulary you are relying on and answer from the
+   declaration's own words. Then resolve the two questions that assumption was
+   standing in for, from the tree: who actually wrote this file, and what
+   schedules the writer that should produce it. A documented writer skill with
+   no cron, timer or unit invoking it is inert, and the gap to file is the
+   missing trigger rather than the document's contents. Why: an authorship rule
+   imported from outside the system raises a constraint no declared class
+   supports, so the fix it implies — have a human rewrite it — never reaches
+   what actually holds the document, and the inert writer is missed entirely
+   because the hypothesis already named an author.
+
 3. **Nothing is deleted.** `genome archive <path> --reason`, or `--section "<heading>"` for one stale part of a
    living plan. History stays findable, and live docs stay small.
 4. **Every verdict names its evidence, and every figure its class.** A terminal row without an evidence path is
@@ -122,6 +138,17 @@ before authoring one, and a blueprint's own playbook (`docs/playbooks/<name>.md`
 7. **Cheap to read.** Entry surfaces carry byte budgets. Big docs are reached by section through `ask`, never
    read whole. History moves out of state into the worklog and archive. Every file an agent opens costs context
    and can mislead it.
+8. **A recorded decision is citable; an articulated rule is enforceable — the record is not enough.** When the
+   operator asks that every architectural decision be documented so it can be retrieved later as its own
+   justification, mint each one as a record (`rec recon <kw>` then `rec new ad "<statement>"`) instead of
+   hand-writing pages, and then put the discriminating test onto the surface the classifier reads at the moment
+   it chooses — the schema property's description, each select option's description, the validator's message.
+   Run `rec recon` again before each further `rec new` in the same batch, because the token authorises the record
+   it was taken for, and confirm the record file exists at the path its id implies (`ls docs/decisions/AD-00N*`)
+   rather than trusting the command's output. Why: a record read afterwards justifies a choice, it does not stop
+   the next row being filed in the wrong class, so a corpus of well-formed records can sit beside a
+   classification that keeps drifting — the operator's complaint about divergence is about the moment of
+   classification, not about the archive.
 
 ## The agent loop
 
@@ -147,25 +174,115 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 
 | Module | Commands |
 |---|---|
-| core | `init` `modules` `lint [--only M] [--code C…] [--all]` `doctor` `emit` `wake` `ask` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
+| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake` `ask` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
 | records | `rec recon <kw…>` `rec new ad\|rg "<title>" --recon T --orthogonal "<why>"` `rec amend ID --title --reason --body` `rec supersede ID --by ID` `rec merge IDs --into ID` `rec retire ID` `rec list [--all]` `rec show ID` `rec emit` |
 | research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` |
 | ops | `secrets` (plus the ops lint gates) |
 | integrity | (no commands: it adds the app/docs/dir lint checks under `--only integrity`) |
 | agents | `wf new\|add\|list` `claim` `done` `claim-register` `post` `feed` |
 | kinds | `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
-| blueprints | `init --blueprint N` `blueprint list\|show N [--playbook]\|new N [--from B]\|check [N]` |
+| blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
 | index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `place "<text>"` |
 | federation | `card` `federate` `ask --all` `resolve repo:<n>#<class>` `verify <doc> --reviewed` `upgrade [--apply]` `migrate` |
+| outline | `outline` `outline-check` |
+| estate | `installs list\|verify\|register\|unregister\|scan\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
 
-`--json` is on `ask`, `lint`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place` and `card`: one compact document, ids and line ranges, for piping.
+`--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place` and `card`: one compact document, ids and line ranges, for piping.
 
 Lint prints at most 5 lines per code, with a count of the rest, because the output is read by agents. Every code
 and its fix is in `references/lint-rules.md`.
 
 A `--code` filter that matches nothing prints one note, because a typo'd or retired code in a gate makes the gate
 weaker in silence — the one failure a gate must not have. This repo's own `core.gate` carried eight stale codes
-that way until the note existed to catch them.
+that way until the note existed to catch it.
+
+## Remediation classes: what an agent may do about a finding
+
+`remediate` joins the live findings to a class per emitted code and prints the action that class permits,
+grouped with counts and each group's standing instruction — read-only, it changes nothing. The classes split
+into the ones an agent may act on (archive the document, which deletes nothing and is reversible; repair the
+pointer and re-lint; add the missing text) and `X`, propose only, because the action would create an assertion
+no artefact backs.
+
+Three rules make that table safe to grow:
+
+- **An unclassified code classifies as `X`.** A check added later without a classification cannot acquire write
+  authority by being forgotten — the worst it can do is ask. Default the other way and every new lint code is
+  silently armed.
+- **Keep the table in the CLI, beside the code that emits the finding.** The class is a property of the code,
+  and the codes are defined where the checks emit them; a copy in an agent prompt or a skill drifts silently and
+  grants permission the table never gave.
+- **Guard every surface the command prints, not just the machine-readable one.** A command that renders both a
+  human-readable table and a `--json` document has two gates to enforce and two places to enforce them; the text
+  renderer is the one a person reads and the one usually left without a test. Find both renderers before adding
+  a rule, and assert the text output's markers and ordering directly — a guard that exists only in the JSON
+  path is a guard with a hole in it.
+
+Add a code and its class in the same change, then re-run `remediate` on a repo with live findings and read the
+per-class counts before acting on any of them.
+
+### The round measures itself
+
+A remediation round has an acceptance test — the targeted count fell and no new code appeared — and nothing
+measures it. So snapshot the finding multiset at the point the round plans, re-derive it when the round closes,
+and write one `remediation` row carrying `before`, `after`, `cleared`, `introduced` and `changed`.
+
+A code in `introduced` is a regression, not progress: set `rejected` on the row and print it as a warning beside
+the round's outcome. Why: the test lives in a prompt, so unmeasured it is asserted in prose and audited by
+nobody, and a round that clears one code while creating another reads as a win in every narrative — the multiset
+is the only place the trade is visible.
+
+Keep the row one row per round, appended to the same durable record the rounds already write to, so the effect
+of the loop is queryable rather than re-argued each session.
+
+## The project contract: what an arriving agent reads before it can act
+
+A genome scaffold answers "what did this project decide and what happened". It does not answer the four
+questions an agent needs *first*: what outcome the user wants, how the system is shaped, what capabilities
+exist, and where work resumes. The **seed** is that layer, and it is declared rather than assumed.
+
+```bash
+genome init --surface cli --surface service   # declare what this project observably IS
+genome seed                                   # scaffold docs/INTENT.md and the required sections
+genome seed --reviewed                        # certify: [project] state = "seeded"
+```
+
+**Surfaces are declared, and the registry does not need to know the technology.** The built-ins are
+`library`, `cli`, `service`, `web`, `agent`, `data`, `ops`, `knowledge`; each names one required section and
+one probe. A project whose boundary is none of those declares its own:
+
+```toml
+[project]
+surfaces = ["mobile"]
+
+[project.custom.mobile]
+docs = []
+sections = ["Device boundary"]
+```
+
+`genome init --surface mobile` then works, and `lint` requires the section until the author writes it. An
+*unknown* surface name is refused by name — `genome init --surface brain-implant` exits non-zero and says
+so — because a declaration that satisfies nothing would report as satisfied, which is the silent gap this
+module exists to close.
+
+**Silence is the default.** A genome with no `[project]` declaration is a legacy repo, and no seed check asks
+anything of it. That is deliberate, and it is what lets the 64 live repositories on one estate upgrade the CLI
+without going red.
+
+**Why a module and not more rows in `core`.** The questions belong to the project's own contract, not to
+genome's memory spine, and a repo that has not opted in must be able to ignore the whole slice. It is a
+module so the opt-in is one key rather than a migration.
+
+The required sections are `docs/INTENT.md` (Outcome, Non-goals, Acceptance claims, Decision boundaries),
+`docs/ARCHITECTURE.md` (Components, Invariants, Failure domains, Verification map), and `docs/RUNBOOK.md`
+(Commands, Environment traps — satisfied by the `| task | command | traps |` table the scaffold already writes,
+so the check is honest about the document the tool itself produces).
+
+**`--reviewed` is the operator's assertion, not the tool's.** `genome seed` writes the skeleton;
+`genome seed --reviewed` moves `[project] state` to `seeded`, which is what makes `lint` escalate from
+"missing" to "stale" once the content drifts. Certifying a scaffold whose placeholders are still in place is
+the one thing the tool cannot detect, so it is a human gate by construction.
+
 
 Questions about the tree's own shape — "organize files", "clean up directory", "where should I put
 this", "orphaned files at the root", "stray build artifacts" — are this module's class, and the
