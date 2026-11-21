@@ -1,6 +1,6 @@
 # ---------------------------------------------------------------- constants
 
-JSON_CMDS = {"ask", "lint", "doctor", "new", "show", "find", "graph", "place", "card", "impact"}  # commands with a --json form
+JSON_CMDS = {"ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
@@ -99,7 +99,72 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.11.05-24"
+VERSION = "2026.11.18-4"
+# ---------------------------------------------------------------- project seed
+#
+# The cold-start foundation. A genome scaffold answers "what did this project decide
+# and what happened"; the seed answers the four questions an arriving agent needs
+# BEFORE it can act: what outcome the user wants, how the system is shaped, what
+# capabilities and tools exist, and where work resumes. Measured on the managed
+# estate (2026-11-10, 64 portfolio projects): every repo had core+records and 63 had
+# agents, but ZERO declared a canonical intent or architecture document as required,
+# and only one declared an executable `[app]` phase. The records skeleton was
+# universal and the project contract was absent.
+#
+# Two axes, deliberately separate. `[genome] modules` answers which genome
+# capabilities are enabled. `[project] surfaces` answers which observable behaviour
+# boundaries the project owes evidence for. Combining them into one taxonomy is what
+# produced the gap: a Rust CLI and a knowledge base both got `core+records` and
+# nothing asked either what it must prove.
+
+# The documents every persistent project carries, whatever its surface. The agent
+# contract and the reader surface already exist as roles; these three are the
+# project-specific foundation, and each names the question it answers.
+SEED_CORE_DOCS = ("docs/INTENT.md", "docs/ARCHITECTURE.md", "docs/RUNBOOK.md")
+
+# The seed lifecycle. `scaffolded` means the files exist with their placeholders;
+# `seeded` means a human or agent replaced the placeholders with project-specific
+# content and ran `genome seed --reviewed`. A repo that declares no `[project]` is
+# legacy and no seed check asks anything of it.
+SEED_STATES = ("scaffolded", "seeded")
+SEED_MARK = "<!-- seed:unfilled -->"
+
+# A surface is an observable behaviour boundary. `docs` lists what it requires beyond
+# SEED_CORE_DOCS; `sections` are the headings its architecture must carry; `probe` is
+# the real-surface check that proves the boundary, and `none` means the surface
+# deliberately has no executable probe (a knowledge base has no build).
+SURFACES: dict[str, dict] = {
+    "library": {"docs": (), "sections": ("Public API",),
+                "probe": "The installed artifact is imported and called from a clean environment"},
+    "cli": {"docs": (), "sections": ("Command surface",),
+            "probe": "The built binary runs `--help` and `--version`, and exits non-zero with a message on bad input"},
+    "service": {"docs": (), "sections": ("Request lifecycle",),
+                "probe": "A health/readiness endpoint and one dependency-failure path are exercised"},
+    "web": {"docs": (), "sections": ("Browser surface",),
+            "probe": "One end-to-end browser pass over the critical path, plus an accessibility check"},
+    "agent": {"docs": (), "sections": ("Trigger and output contract",),
+              "probe": "A trigger and non-trigger evaluation, plus one adversarial case, run against the skill"},
+    "data": {"docs": (), "sections": ("Provenance and leakage boundary",),
+             "probe": "A pinned-input rerun reproduces the artifact within its declared tolerance"},
+    "ops": {"docs": (), "sections": ("Deployment and rollback",),
+            "probe": "A configuration validation and one rollback path are exercised"},
+    "knowledge": {"docs": (), "sections": ("Authority and citation",),
+                  "probe": "none"},
+}
+
+# Intent and architecture required sections. The registry owns them, not `[docs]
+# sections`, so one question has one owner and a legacy repo never inherits them.
+SEED_SECTIONS = {
+    "docs/INTENT.md": ("Outcome", "Non-goals", "Acceptance claims", "Decision boundaries"),
+    "docs/ARCHITECTURE.md": ("Components", "Invariants", "Failure domains", "Verification map"),
+    # The runbook the scaffold already writes answers the same question with a table
+    # (`| task | command | traps |`) rather than the headings a fresh seed doc would
+    # carry, so its required sections are satisfied by either shape. Naming the table
+    # columns here instead of headings is what keeps the check honest about the
+    # document the tool already produces.
+    "docs/RUNBOOK.md": ("Commands", "Environment traps"),
+}
+
 # every key genome reads: an unknown key is a typo that would silently switch a check off (E017)
 CONFIG_KEYS = {
     "genome": {"modules", "schema_version"},
@@ -123,6 +188,11 @@ CONFIG_KEYS = {
     # is simply not checked, and the fingerprint is reported as info, never as an error.
     "app": {"toolchain", "build", "test", "typecheck", "lint", "fmt", "doc", "install_script", "install_probe",
             "entry", "requires", "provides", "manifest", "readme", "agents", "architecture"},
+    # `project` is the project's own contract: which observable surfaces it has, where
+    # the seed stands, and any custom surface it declares. `surfaces` is the only key a
+    # `genome init --surface` scaffolds writes; `state` moves by `genome seed
+    # --reviewed`; a `custom.<name>` table extends the registry without forking the CLI.
+    "project": {"surfaces", "state", "custom"},
     "docs": {"required", "sections", "max_lines", "require_toc"},
     "outline": {"zones"},
 }

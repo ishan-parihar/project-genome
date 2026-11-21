@@ -205,6 +205,8 @@ def lint_core(cfg: Cfg) -> list[str]:
                 a, b = titles[i][1], titles[j][1]
                 if a and b and len(a & b) / len(a | b) >= 0.5:
                     out.append(f"W006 plans `{titles[i][0]}` and `{titles[j][0]}` answer the same question — keep one owner")
+    out += lint_seed(cfg)  # the declared project contract: core, not integrity, so a
+                           # repo that names its surfaces is checked with core alone
     out += lint_outward(cfg)
     return out
 

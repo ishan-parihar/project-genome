@@ -15,14 +15,39 @@ def main() -> None:
     s = add("init", cmd_init, "scaffold the genome (never overwrites)")
     s.add_argument("--profile", choices=PROFILES)
     s.add_argument("--modules", help="comma list, e.g. records,research")
+    s.add_argument("--surface", action="append", metavar="NAME",
+                   help="declare an observable surface (library, cli, service, web, agent, data, ops, knowledge, "
+                        "or a custom `[project] custom.<name>`); repeatable or comma list")
     s.add_argument("--blueprint", action="append", metavar="NAME|FILE", help="apply a blueprint (kinds, views, playbook, routes, seed); repeatable or comma list; works on an existing genome")
     s.add_argument("--force", action="store_true")
     add("modules", cmd_modules, "show which modules are on")
     s = add("lint", cmd_lint, "check every enabled module (exit 2 on error)")
+    # These four belong to LINT. They were declared after a `remediate` registration that
+    # discarded its return value, so they landed on THIS parser by accident and `remediate`
+    # had none of them. Fixing the binding moved them to remediate, where they are also
+    # meaningful — and left `cmd_lint` reading an `args.only` that no longer existed. Both
+    # commands need their own; sharing them through a leaked binding is the defect.
     s.add_argument("--advisory", action="store_true")
     s.add_argument("--only", choices=MODULES)
     s.add_argument("--code", nargs="+", help="only these codes, e.g. E303 W007")
     s.add_argument("--all", action="store_true", help="print every finding (default: 5 per code)")
+    # The remediation plan. Read-only: it joins live findings to the class table in
+    # 09c_remediation.py and prints what each finding asks for and who may do it.
+    # `add` RETURNS the new subparser, so it must be bound to `s` before any
+    # `s.add_argument`. Calling `add(...)` and discarding the result leaves `s` pointing at
+    # the PREVIOUS subcommand, so the arguments land on the wrong parser and the new flag is
+    # silently absent from the CLI while present in the source.
+    s = add("remediate", cmd_remediate,
+            "classify each lint finding into a remediation class (read-only)")
+    # --agent-only drops every finding whose class is not in AGENT_MAY_ACT, and prints what
+    # it dropped. It is a FILTER, not a permission check: `genome` never refuses on
+    # AGENT_MAY_ACT, it renders it. The filter gives the CLI and the plugin's
+    # `genome_check plan:true` one definition of "may act" instead of two that can drift.
+    s.add_argument("--agent-only", action="store_true",
+                   help="only the classes an agent may act on; prints what it withheld")
+    s = add("seed", cmd_seed, "scaffold or certify the project contract (intent, architecture, capabilities)")
+    s.add_argument("--reviewed", action="store_true",
+                   help="mark `[project] state = \"seeded\"` once the documents carry project-specific content")
     add("doctor", cmd_doctor, "staleness, append-only violations, unapplied rulings, running-job edits")
     add("emit", cmd_emit, "regenerate every genome zone (records, ID map, worklog index, outline); close does this too")
     add("outline", cmd_outline, "emit the stack outline zone (derived facts; the prose is docs/OUTLINE.md)")

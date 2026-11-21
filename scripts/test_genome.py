@@ -2198,7 +2198,14 @@ def unledgered_version_is_lenient(root: Path) -> None:
     assert release_version, "the built kernel must declare a VERSION"
     recorded_version = re.findall(r"^(\S+)\s+[0-9a-f]{64}\s*$", ledger_text, re.M)
     assert recorded_version, "the ledger must record at least one release"
-    unledgered_version = "2026.11.05-999"
+    # The fixture version must be NEWER than the shipped one, because the whole point of
+    # the case is leniency about a copy whose version the ledger does not know: a fixture
+    # that trails the shipped build reads as "behind" and the check reports it. Deriving
+    # it from the shipped VERSION keeps the case true after every release instead of
+    # passing only until the next version bump — the literal here went stale on
+    # 2026-11-17 exactly that way.
+    _cur = re.search(r'^VERSION = "([^"]+)"', Path(G).read_text(), re.M).group(1)
+    unledgered_version = f"{_cur.split('-')[0]}-999"
     assert unledgered_version not in ledger_text, "the fixture's version must be unrecorded"
     txt = (sk / "scripts" / "genome").read_text()
     txt = txt.replace(f'VERSION = "{release_version.group(1)}"', f'VERSION = "{unledgered_version}"')
@@ -4111,6 +4118,343 @@ def _unpushed_through_cli(repo: Path, env):
         if line.startswith("UNPUSHED"):
             return line
     return None
+
+
+
+# ---------------------------------------------------------------- project seed cases
+#
+# The cold-start foundation. Every case below builds its own repo with
+# `init --surface`, so each is an independent assertion about one behaviour:
+# discovery, scaffold, the review gate, the lint escalation, and the two
+# corruption-shaped defects the first implementation actually had.
+
+def _seed_repo(root: Path, *surfaces: str) -> None:
+    """A repo that declares `cli` (or the given surfaces) and has scaffolded its seed."""
+    new_repo(root)
+    run(root, "init", "--surface", ",".join(surfaces) or "cli")
+    run(root, "seed")
+
+
+CLI_SURFACE_SECTIONS = "## Command surface\n\n`notes-cli <path> <text>` writes a note and exits 0.\n"
+
+
+def _fill_seed(root: Path, *, map_claims: bool = True, evidence: tuple[str, ...] = ()) -> None:
+    """Write real content into the seed docs, optionally mapping every claim.
+
+    `evidence` names the files the verification map cites; each is created so the
+    "a check that cannot be read" branch does not fire for the wrong reason.
+    """
+    (root / "docs/INTENT.md").write_text(
+        "# Intent\n\n## Outcome\n\nWrites a note to a file.\n\n## Non-goals\n\n"
+        "No cloud sync.\n\n## Acceptance claims\n\n| ID | Claim | Observable result |\n"
+        "|---|---|---|\n| AC-1 | A note is written | The file exists and holds the text |\n\n"
+        "## Decision boundaries\n\nThe agent may choose the output format.\n\n"
+        "## Assumptions\n\nLocal filesystem only.\n")
+    rows = "| AC-1 | the file holds the text | `cargo test` | `evidence/ac1.log` |\n"
+    (root / "docs/ARCHITECTURE.md").write_text(
+        "# Architecture\n\n## Components\n\n| Component | Owns | Never does |\n|---|---|---|\n"
+        "| main | arg parse and write | read configuration |\n\n## Invariants\n\n"
+        "The write is the only side effect.\n\n## Failure domains\n\n"
+        "An unwritable path exits non-zero with a message.\n\n## Verification map\n\n"
+        "| Claim | Invariant | Check | Evidence path |\n|---|---|---|---|\n" + rows +
+        CLI_SURFACE_SECTIONS + "\n## Surfaces\n\ncli.\n")
+    with open(root / "docs/RUNBOOK.md", "a") as f:
+        f.write("## Capabilities and tools\n\nProvides: writing a note to a path. "
+                "Tool: `cargo run -- <path> <text>`.\n\n## Not available here\n\n"
+                "No network access.\n")
+    for rel in evidence:
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("{}\n")
+
+
+@case
+def seed_scaffolds_the_project_contract(root: Path) -> None:
+    """`genome seed` creates the canonical docs and never overwrites a real one."""
+    _seed_repo(root)
+    for rel in ("docs/INTENT.md", "docs/ARCHITECTURE.md"):
+        assert (root / rel).is_file(), f"seed did not scaffold {rel}"
+        assert "seed:unfilled" in (root / rel).read_text(), f"{rel} carries no scaffold marker"
+    # the runbook already existed: the seed APPENDS its half, it does not replace it
+    assert "## Capabilities and tools" in (root / "docs/RUNBOOK.md").read_text()
+    before = (root / "docs/RUNBOOK.md").read_text()
+    run(root, "seed")
+    assert (root / "docs/RUNBOOK.md").read_text() == before, "a second seed rewrote the runbook"
+    # a repo with a real intent keeps it word for word
+    (root / "docs/INTENT.md").write_text("# Intent\n\nMine, already written.\n")
+    run(root, "seed")
+    assert "Mine, already written." in (root / "docs/INTENT.md").read_text(), "seed overwrote a real intent"
+
+
+@case
+def seed_legacy_repo_is_never_asked(root: Path) -> None:
+    """A repo that declares no surfaces is legacy: no seed finding, however bare its docs."""
+    new_repo(root)
+    run(root, "init")  # no --surface
+    out = run(root, "lint", "--code", "E659 E660 W659 W660", "--all", ok=False).stdout
+    assert out.splitlines()[0].startswith("lint: clean") or "seed" not in out, out
+    assert "659" not in out and "660" not in out, f"a legacy repo got a seed finding: {out}"
+
+
+@case
+def seed_review_gate_refuses_a_scaffold(root: Path) -> None:
+    """`--reviewed` will not promote a project whose documents still carry the marker."""
+    _seed_repo(root)
+    r = run(root, "seed", "--reviewed", ok=False)
+    assert r.returncode == 2 and "W659" in r.stderr + r.stdout, r.stdout + r.stderr
+    assert "scaffolded" in (root / "genome.toml").read_text(), "a refused review still promoted the state"
+    _fill_seed(root, evidence=("evidence/ac1.log",))
+    run(root, "seed", "--reviewed")
+    assert 'state = "seeded"' in (root / "genome.toml").read_text()
+
+
+@case
+def seed_review_gate_names_an_unmapped_claim(root: Path) -> None:
+    """A claim the architecture cannot prove is not an acceptance claim; the review says so."""
+    _seed_repo(root)
+    _fill_seed(root, evidence=("evidence/ac1.log",))
+    # add a second claim to the intent and leave it out of the verification map
+    intent = (root / "docs/INTENT.md").read_text().replace(
+        "| AC-1 | A note is written | The file exists and holds the text |",
+        "| AC-1 | A note is written | The file exists and holds the text |\n"
+        "| AC-2 | A bad path fails | Non-zero exit with a message |")
+    (root / "docs/INTENT.md").write_text(intent)
+    r = run(root, "seed", "--reviewed", ok=False)
+    assert r.returncode == 2 and "AC-2" in r.stderr + r.stdout, r.stdout + r.stderr
+    # mapping it and creating its evidence promotes the project
+    arch = (root / "docs/ARCHITECTURE.md").read_text().replace(
+        "| AC-1 | the file holds the text | `cargo test` | `evidence/ac1.log` |",
+        "| AC-1 | the file holds the text | `cargo test` | `evidence/ac1.log` |\n"
+        "| AC-2 | a bad path fails | `cargo test bad_path` | `evidence/ac2.log` |")
+    (root / "docs/ARCHITECTURE.md").write_text(arch)
+    (root / "evidence").mkdir(exist_ok=True)
+    (root / "evidence/ac2.log").write_text("{}\n")
+    run(root, "seed", "--reviewed")
+
+
+@case
+def seed_state_lands_in_the_project_section_only(root: Path) -> None:
+    """The `state` key is written inside `[project]` — and `[paths] state` survives.
+
+    Measured: the first implementation substituted `(?m)^state` globally and reached
+    `state = "docs/handoff/STATE.md"` first, silently repointing the state role while
+    leaving the project state unset. A lint then read the corruption as healthy.
+    """
+    _seed_repo(root)
+    _fill_seed(root, evidence=("evidence/ac1.log",))
+    run(root, "seed", "--reviewed")
+    toml = (root / "genome.toml").read_text()
+    assert 'state = "docs/handoff/STATE.md"' in toml, "the [paths] state role was clobbered"
+    block = toml.partition("[project]")[2]
+    assert 'state = "seeded"' in block.partition("custom surfaces")[0], "the project state did not land"
+    assert toml.count("[project]") == 1, "the block was duplicated"
+
+
+@case
+def seed_lint_escalates_after_promotion(root: Path) -> None:
+    """W while scaffolding, E once seeded — and the evidence path is re-checked, not remembered."""
+    _seed_repo(root)
+    _fill_seed(root, evidence=("evidence/ac1.log",))
+    out = run(root, "lint", "--only", "core", "--all").stdout
+    assert "E659" not in out and "E660" not in out, f"a scaffolded repo was given an E: {out}"
+    run(root, "seed", "--reviewed")
+    # the check that proves AC-1 disappears: a seeded project must go red
+    (root / "evidence/ac1.log").unlink()
+    out = run(root, "lint", "--only", "core", "--all", ok=False).stdout
+    assert "E660" in out and "evidence/ac1.log" in out, out
+
+
+@case
+def seed_missing_doc_is_an_error_not_a_silence(root: Path) -> None:
+    """A declared surface whose document is absent is named, by surface."""
+    _seed_repo(root)
+    (root / "docs/ARCHITECTURE.md").unlink()
+    out = run(root, "lint", "--only", "core", "--all").stdout
+    assert "W659 docs/ARCHITECTURE.md" in out, out
+    _fill_seed(root, evidence=("evidence/ac1.log",))
+    run(root, "seed", "--reviewed")
+    (root / "docs/ARCHITECTURE.md").unlink()
+    out = run(root, "lint", "--only", "core", "--all", ok=False).stdout
+    assert "E659 docs/ARCHITECTURE.md" in out, out
+
+
+@case
+def remediate_classifies_every_finding(root: Path) -> None:
+    """`remediate` joins live findings to the class table, and unknown codes are X.
+
+    The class decides whether an unsupervised agent may act, so the two properties that
+    matter are: every EMITTED code gets a class (a code with no row must not silently read
+    as actionable), and a code nobody classified defaults to PROPOSE ONLY. A newly added
+    check must not acquire write authority by being forgotten in the table.
+    """
+    full_repo(root)
+    # A hand-edited generated zone is E006: class R, because re-deriving it loses nothing.
+    agents = root / "AGENTS.md"
+    text = agents.read_text()
+    assert "genome:zone" in text, "the fixture repo has no generated zone to tamper with"
+    agents.write_text(text.replace("genome:zone", "genome:zone TAMPERED", 1))
+    doc = json.loads(run(root, "remediate", "--json").stdout)
+    assert doc["total"] >= 1, f"nothing was classified: {doc}"
+    by_code = {}
+    for f in doc["findings"]:
+        by_code.setdefault(f["code"], f)
+        assert f["class"] in doc["classes"], f"{f['code']} has no class meaning: {doc['classes']}"
+    # A tampered zone reports as E006 (hand-edited) or E104 (stale) depending on which
+    # marker moved; both are zone-integrity codes and both must be class R, because
+    # re-deriving a zone from its source cannot lose information.
+    ZONE_CODES = {"E006", "E104", "E015"}
+    hit = ZONE_CODES & set(by_code)
+    assert hit, f"the tampered zone was not reported: {sorted(by_code)}"
+    for code in hit:
+        assert by_code[code]["class"] == "R", by_code[code]
+        assert by_code[code]["agent_may_act"] is True, \
+            f"{code}: re-emitting a derived zone must be agent-actionable"
+    # The counts must add up to the findings, or a reader cannot tell a truncated plan
+    # from a complete one.
+    assert sum(doc["counts"].values()) == doc["total"], doc["counts"]
+    # AND THE DEFAULT IS THE SAFE DIRECTION. An unclassified code is X.
+    # The shipped CLI has no .py suffix, so spec_from_file_location returns None for it;
+    # the loader has to be named explicitly.
+    import importlib.util
+    from importlib.machinery import SourceFileLoader
+    loader = SourceFileLoader("genome_under_test", G)
+    spec = importlib.util.spec_from_loader("genome_under_test", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    assert mod.classify("E999") == "X", "an unknown code must default to propose-only"
+    assert mod.classify("W999") == "X"
+    # Every class the table names has a meaning, and every ACT class is one an agent may
+    # act on — a typo in AGENT_MAY_ACT would otherwise grant or deny authority silently.
+    for code, cls in mod.REMEDIATION.items():
+        assert cls in mod.CLASS_MEANING, f"{code} names class {cls}, which has no meaning"
+        assert (cls in mod.AGENT_MAY_ACT) == (cls in {"R", "A", "L", "T", "H", "G"}), cls
+    # And the propose-only classes really are withheld.
+    for code in ("W014", "W012", "E017", "W000", "E016", "E203"):
+        assert mod.classify(code) == "X", f"{code} must never be auto-actionable"
+
+
+@case
+def remediate_text_path_and_ordering(root: Path) -> None:
+    """The TEXT output, and the order the agent attempts the classes in.
+
+    The table's own unit test (`remediate_classifies_every_finding`) checks `classify()` and
+    the JSON. Neither runs the command an operator or an agent actually reads, so the
+    `[agent may act]` / `[PROPOSE ONLY]` gate and the R-before-A-before-L ordering — the two
+    things the text exists to say — had no guard at all.
+    """
+    full_repo(root)
+    # A clean tree says so and exits 0.
+    clean = run(root, "remediate")
+    assert "nothing to plan" in clean.stdout.lower(), clean.stdout
+    # Make one of each: a stale zone (R), a duplicate plan (A), a broken pointer (L),
+    # and an operator question past its budget (X).
+    agents = root / "AGENTS.md"
+    text = agents.read_text()
+    assert "genome:zone" in text, "the fixture has no generated zone to stale"
+    agents.write_text(text.replace("genome:zone", "genome:zone TAMPERED", 1))
+    plans = root / "docs" / "plans"
+    plans.mkdir(parents=True, exist_ok=True)
+    (plans / "2026-11-01-dup-owner.md").write_text("# Exit hazard\n\nOne owner.\n")
+    (plans / "2026-11-02-dup-owner-v2.md").write_text("# Exit hazard v2\n\nOne owner.\n")
+    agents.write_text(agents.read_text() + "\nSee `docs/NOPE.md` for the missing thing.\n")
+    # An X finding, so the WITHHOLD gate is exercised rather than merely absent. A
+    # schema_version behind the CLI's is X: it prescribes `genome migrate`, which rewrites
+    # the whole repo and is deliberately unreachable from the tool surface.
+    cfg = root / "genome.toml"
+    cfg.write_text(cfg.read_text().replace("schema_version = 2", "schema_version = 1", 1))
+
+    # ALL FOUR ARE PLANTED BEFORE THE RUN, because the text output is captured once and a
+    # plant added afterwards is invisible to it — a test that plants after measuring passes
+    # or fails on a tree it never ran against.
+    out = run(root, "remediate").stdout
+    # THE GATE IS THE POINT: what an agent may NOT do is labelled as such, on the text path.
+    assert "[agent may act]" in out, f"no class is marked actionable: {out}"
+    assert "[PROPOSE ONLY]" in out, f"no class is withheld: {out}"
+    # AND THE ORDER: re-emit before archive before link repair. A re-emit can clear a
+    # finding that would otherwise be misdiagnosed as a broken pointer, so the order is
+    # load-bearing rather than cosmetic.
+    for cls in ("R", "A", "L"):
+        assert f"\n{cls}  (" in out, f"class {cls} is missing from the text: {out}"
+    positions = [out.index(f"\n{c}  (") for c in ("R", "A", "L") if f"\n{c}  (" in out]
+    assert positions == sorted(positions), f"classes are not in R-before-A-before-L order: {out}"
+    assert "finding(s) across" in out and "class(es)" in out, out
+
+    # --json and the text must agree about how many there are.
+    doc = json.loads(run(root, "remediate", "--json").stdout)
+    assert doc["total"] >= 4, f"the four planted findings did not all appear: {doc}"
+    assert "X" in doc["counts"], f"the withheld class is missing, so its gate is untested: {doc['counts']}"
+    assert sum(doc["counts"].values()) == doc["total"], doc["counts"]
+
+
+@case
+def remediate_agent_only_filters_and_reconciles(root: Path) -> None:
+    """--agent-only drops what an agent may NOT act on, and the counts must reconcile.
+
+    The CLI never REFUSES on AGENT_MAY_ACT — it renders it — so an agent reading the plan
+    had to interpret the gate itself, and the plugin carried its own copy. The filter gives
+    both one definition. The reconciliation is the point: a filter that dropped rows without
+    saying how many would look identical to a filter that dropped nothing.
+    """
+    full_repo(root)
+    agents = root / "AGENTS.md"
+    agents.write_text(agents.read_text().replace("genome:zone", "genome:zone TAMPERED", 1))
+    # An X finding, so the filter has something to withhold. A schema_version behind the
+    # CLI's prescribes `genome migrate`, which is deliberately unreachable from the surface.
+    cfg = root / "genome.toml"
+    cfg.write_text(cfg.read_text().replace("schema_version = 2", "schema_version = 1", 1))
+
+    every = json.loads(run(root, "remediate", "--json").stdout)
+    only = json.loads(run(root, "remediate", "--json", "--agent-only").stdout)
+
+    assert every["total"] > only["total"], (
+        f"the filter removed nothing: {every['total']} vs {only['total']}")
+    assert only["agent_only"] is True, only
+    # RECONCILIATION: what was kept plus what was withheld equals what there was.
+    assert only["total"] + len(only["withheld"]) == every["total"], (
+        f"kept {only['total']} + withheld {len(only['withheld'])} != {every['total']}")
+    # Every kept row is actionable, and every withheld row is not. One violation either way
+    # would hand an agent authority it does not have, or hide a fix it could have made.
+    assert all(f["agent_may_act"] for f in only["findings"]), only["counts"]
+    assert all(not f["agent_may_act"] for f in only["withheld"]), only["counts"]
+    assert sum(only["counts"].values()) == only["total"], only["counts"]
+
+    # The text form says what it withheld. A filter whose output is silent is a filter whose
+    # effect cannot be audited.
+    text = run(root, "remediate", "--agent-only").stdout
+    assert "withheld" in text.lower(), text[-300:]
+
+
+@case
+def seed_custom_surface_extends_the_registry(root: Path) -> None:
+    """A repo declares a surface the built-ins do not carry and can seed it.
+
+    `anyness` is the point: genome enforces the declaration without knowing the
+    technology, so a project with an unusual boundary declares it rather than
+    waiting for this CLI to learn it.
+    """
+    new_repo(root)
+    run(root, "init")
+    cfg = (root / "genome.toml").read_text()
+    # the surface must be DECLARED as well as registered: `[project] surfaces` is what
+    # the checks read, and `custom.mobile` only tells the registry what it owes.
+    (root / "genome.toml").write_text(
+        cfg.replace('[core]', '[project]\nsurfaces = ["mobile"]\n\n[project.custom.mobile]\n'
+                    'docs = []\nsections = ["Device boundary"]\n\n[core]', 1))
+    run(root, "init", "--surface", "mobile")
+    run(root, "seed")
+    # The scaffold cannot pre-fill a heading only this repo understands, so the
+    # assertion is on what the lint REQUIRES: a declared surface's sections must be
+    # named as missing until the author writes them, and writing them must satisfy it.
+    out = run(root, "lint", "--only", "core", "--all").stdout
+    assert "Device boundary" in out, f"the registry did not require the custom section: {out}"
+    (root / "docs/ARCHITECTURE.md").write_text(
+        (root / "docs/ARCHITECTURE.md").read_text().replace(
+            "## Surfaces", "## Device boundary\n\niOS and Android reach the same local API.\n\n## Surfaces", 1))
+    out = run(root, "lint", "--only", "core", "--all").stdout
+    assert "Device boundary" not in out, f"writing the section did not satisfy it: {out}"
+    # and an unknown name is refused by name, not silently accepted as an empty surface
+    r = run(root, "init", "--surface", "brain-implant", ok=False)
+    assert r.returncode and "brain-implant" in r.stderr, r.stderr
 
 
 def main() -> None:

@@ -54,7 +54,7 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 
 # ---------------------------------------------------------------- constants
 
-JSON_CMDS = {"ask", "lint", "doctor", "new", "show", "find", "graph", "place", "card", "impact"}  # commands with a --json form
+JSON_CMDS = {"ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
@@ -153,7 +153,72 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.11.05-24"
+VERSION = "2026.11.18-4"
+# ---------------------------------------------------------------- project seed
+#
+# The cold-start foundation. A genome scaffold answers "what did this project decide
+# and what happened"; the seed answers the four questions an arriving agent needs
+# BEFORE it can act: what outcome the user wants, how the system is shaped, what
+# capabilities and tools exist, and where work resumes. Measured on the managed
+# estate (2026-11-10, 64 portfolio projects): every repo had core+records and 63 had
+# agents, but ZERO declared a canonical intent or architecture document as required,
+# and only one declared an executable `[app]` phase. The records skeleton was
+# universal and the project contract was absent.
+#
+# Two axes, deliberately separate. `[genome] modules` answers which genome
+# capabilities are enabled. `[project] surfaces` answers which observable behaviour
+# boundaries the project owes evidence for. Combining them into one taxonomy is what
+# produced the gap: a Rust CLI and a knowledge base both got `core+records` and
+# nothing asked either what it must prove.
+
+# The documents every persistent project carries, whatever its surface. The agent
+# contract and the reader surface already exist as roles; these three are the
+# project-specific foundation, and each names the question it answers.
+SEED_CORE_DOCS = ("docs/INTENT.md", "docs/ARCHITECTURE.md", "docs/RUNBOOK.md")
+
+# The seed lifecycle. `scaffolded` means the files exist with their placeholders;
+# `seeded` means a human or agent replaced the placeholders with project-specific
+# content and ran `genome seed --reviewed`. A repo that declares no `[project]` is
+# legacy and no seed check asks anything of it.
+SEED_STATES = ("scaffolded", "seeded")
+SEED_MARK = "<!-- seed:unfilled -->"
+
+# A surface is an observable behaviour boundary. `docs` lists what it requires beyond
+# SEED_CORE_DOCS; `sections` are the headings its architecture must carry; `probe` is
+# the real-surface check that proves the boundary, and `none` means the surface
+# deliberately has no executable probe (a knowledge base has no build).
+SURFACES: dict[str, dict] = {
+    "library": {"docs": (), "sections": ("Public API",),
+                "probe": "The installed artifact is imported and called from a clean environment"},
+    "cli": {"docs": (), "sections": ("Command surface",),
+            "probe": "The built binary runs `--help` and `--version`, and exits non-zero with a message on bad input"},
+    "service": {"docs": (), "sections": ("Request lifecycle",),
+                "probe": "A health/readiness endpoint and one dependency-failure path are exercised"},
+    "web": {"docs": (), "sections": ("Browser surface",),
+            "probe": "One end-to-end browser pass over the critical path, plus an accessibility check"},
+    "agent": {"docs": (), "sections": ("Trigger and output contract",),
+              "probe": "A trigger and non-trigger evaluation, plus one adversarial case, run against the skill"},
+    "data": {"docs": (), "sections": ("Provenance and leakage boundary",),
+             "probe": "A pinned-input rerun reproduces the artifact within its declared tolerance"},
+    "ops": {"docs": (), "sections": ("Deployment and rollback",),
+            "probe": "A configuration validation and one rollback path are exercised"},
+    "knowledge": {"docs": (), "sections": ("Authority and citation",),
+                  "probe": "none"},
+}
+
+# Intent and architecture required sections. The registry owns them, not `[docs]
+# sections`, so one question has one owner and a legacy repo never inherits them.
+SEED_SECTIONS = {
+    "docs/INTENT.md": ("Outcome", "Non-goals", "Acceptance claims", "Decision boundaries"),
+    "docs/ARCHITECTURE.md": ("Components", "Invariants", "Failure domains", "Verification map"),
+    # The runbook the scaffold already writes answers the same question with a table
+    # (`| task | command | traps |`) rather than the headings a fresh seed doc would
+    # carry, so its required sections are satisfied by either shape. Naming the table
+    # columns here instead of headings is what keeps the check honest about the
+    # document the tool already produces.
+    "docs/RUNBOOK.md": ("Commands", "Environment traps"),
+}
+
 # every key genome reads: an unknown key is a typo that would silently switch a check off (E017)
 CONFIG_KEYS = {
     "genome": {"modules", "schema_version"},
@@ -177,6 +242,11 @@ CONFIG_KEYS = {
     # is simply not checked, and the fingerprint is reported as info, never as an error.
     "app": {"toolchain", "build", "test", "typecheck", "lint", "fmt", "doc", "install_script", "install_probe",
             "entry", "requires", "provides", "manifest", "readme", "agents", "architecture"},
+    # `project` is the project's own contract: which observable surfaces it has, where
+    # the seed stands, and any custom surface it declares. `surfaces` is the only key a
+    # `genome init --surface` scaffolds writes; `state` moves by `genome seed
+    # --reviewed`; a `custom.<name>` table extends the registry without forking the CLI.
+    "project": {"surfaces", "state", "custom"},
     "docs": {"required", "sections", "max_lines", "require_toc"},
     "outline": {"zones"},
 }
@@ -277,7 +347,7 @@ class Cfg:
         self.declared = {k for k in raw if isinstance(raw[k], str)}
         self.zones_declared = "zones" in data.get("records", {})
         self.paths = {**DEFAULT_PATHS, **{k: v for k, v in raw.items() if isinstance(v, str)}}
-        self.sec = {s: dict(data.get(s, {})) for s in ("core", "records", "research", "ops", "card", "federation", "drift", "index", "app", "docs")}
+        self.sec = {s: dict(data.get(s, {})) for s in ("core", "records", "research", "ops", "card", "federation", "drift", "index", "app", "docs", "project")}
         self.schema_version = int(g.get("schema_version", 0))
         self.kinds = dict(data.get("kinds", {}))
         self.views = dict(data.get("views", {}))
@@ -1566,6 +1636,8 @@ def lint_core(cfg: Cfg) -> list[str]:
                 a, b = titles[i][1], titles[j][1]
                 if a and b and len(a & b) / len(a | b) >= 0.5:
                     out.append(f"W006 plans `{titles[i][0]}` and `{titles[j][0]}` answer the same question — keep one owner")
+    out += lint_seed(cfg)  # the declared project contract: core, not integrity, so a
+                           # repo that names its surfaces is checked with core alone
     out += lint_outward(cfg)
     return out
 
@@ -2534,7 +2606,254 @@ def lint_install_script(cfg: Cfg) -> list[str]:
 
 CHECKS["integrity"] = lambda cfg: lint_app(cfg) + lint_docs_required(cfg) + lint_dirs_declared(cfg) \
     + lint_install_script(cfg)
-# ---------------------------------------------------------------- doctor
+# ------------------------------------------------------- remediation classes
+
+# WHAT A FINDING ASKS FOR, AND WHO MAY DO IT.
+#
+# `genome lint` is report-only: it names 67 codes and each one's remedy lives in prose
+# (references/lint-rules.md). That is correct for a human reader and useless to an agent,
+# which needs to know two things the prose does not state: which CLASS of action a code
+# calls for, and whether the action is REVERSIBLE BY CONSTRUCTION.
+#
+# Those two facts decide whether an unsupervised agent may act. Class R re-derives a
+# generated zone from its source, so it cannot lose information and needs no judgement.
+# Class X synthesises an assertion no artefact backs — a "current state" that outranks the
+# tree in a reader's trust, or a config key whose consumer is a CLI version not yet
+# installed. Automating that class produces confident, well-formatted, wrong output that
+# nothing detects, which is why the agent may propose it and never apply it.
+#
+# The table lives HERE, beside the checks that emit the codes, because the class is a
+# property of the code. A copy in an agent's prompt would drift from the checks the moment
+# either moved, and the drift is silent: the agent would keep acting on the old class.
+#
+# classes:  R re-emit   A archive   L link   T prose   H hygiene   G build   V verify   X never
+# reversible: yes | report-only | no
+REMEDIATION: dict[str, str] = {
+    # -- R: the zone is derived from a source. Re-running the emitter cannot lose
+    #    information, so an agent may always do it.
+    "E006": "R",   # a generated zone was hand-edited (sha mismatch)
+    "E015": "R",   # the numbered worklog's index zone is stale or absent
+    "E104": "R",   # an emitted zone (records/idmap, or the outline stack) is stale
+    "W007": "R",   # an archive file is missing from its INDEX / generation manifest
+    "E103": "R",   # a Superseded/Retired record is still in an active dir
+    "E102": "R",   # a record ID is used twice
+
+    # -- A: archive moves a document to archive/ with an INDEX row. Nothing is deleted, so
+    #    the action is reversible; the judgement is only WHICH document survives.
+    "W006": "A",   # two dated plans with overlapping titles — keep one owner
+    "W011": "A",   # a living plan keeps a section whose heading says superseded
+    "W009": "A",   # a docs page reachable from neither README nor another page
+    "W008": "A",   # README and a docs page answer the same question
+
+    # -- L: a pointer is wrong. The edit is mechanical; the risk is that a rename to
+    #    satisfy one code breaks every inbound link, so this class always re-lints.
+    "E001": "L",   # the agent contract points at a missing file
+    "E303": "L",   # a link surface cites a path that does not exist
+    "E005": "L",   # the agent contract points at a tombstone
+    "E019": "L",   # a tombstone points at an archived file that does not exist
+    "W404": "L",   # `covers` matches no tracked file
+    "E652": "L",   # a declared entry or manifest does not exist
+
+    # -- T: the text does not exist yet. Additive only, and any state it asserts must cite
+    #    a path. A synthesised "Resume here" that misstates the tree is the highest-risk
+    #    action in the whole table, because it reads as authoritative and is checked by
+    #    nothing — so W012 is NOT here, it is X.
+    "W010": "T",   # a listed doc is longer than the budget with no table of contents
+    "W651": "T",   # a required doc is over the line budget with no table of contents
+    "W653": "T",   # a required doc is under the minimum line count
+    "E653": "T",   # a required document is absent, or holds nothing beyond its heading
+    "E654": "T",   # a required doc is missing a declared section
+
+    # -- H: use the declared vocabulary, and attach the real evidence path. Bounded.
+    "E002": "H",   # register status outside the declared vocabulary
+    "E003": "H",   # a terminal register row without a dated evidence arrow
+    "E009": "H",   # the ledger cites a missing evidence file
+    "E010": "H",   # a terminal register row cites a missing evidence file
+    "E013": "H",   # an ask with a bad status, or an applied-to path that is missing
+    "E204": "H",   # hypothesis status outside the declared vocabulary
+    "E205": "H",   # an accepted/rejected hypothesis without evidence
+    "E206": "H",   # a rejected hypothesis without a re-open condition
+    "W105": "H",   # a record cites an unknown ID
+    "E105": "H",   # record frontmatter: ID != file name, missing field, bad Date
+    "E106": "H",   # `Supersedes` names an unknown or still-active record
+    "E107": "H",   # an active record is named by no governing row outside its zones
+    "E301": "H",   # a file in an owner location is not listed in the ownership map
+    "E304": "H",   # a code file is reachable from no live surface
+    "W013": "H",   # a ruling is not applied to any owner
+
+    # -- G: the defect is in the repo's plumbing or in the code itself.
+    "E305": "G",   # regenerable bulk / an oversized file is tracked in git
+    "E309": "G",   # a file is tracked AND ignored at the same time
+    "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
+    "E307": "G",   # a tracked symlink points out of the repo
+    "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation
+    "E658": "G",   # an install script is not executable
+    "W655": "G",   # an install script names no verification step
+    "E651": "G",   # a declared build/test/typecheck/lint phase failed
+    "W654": "G",   # an advisory fmt/doc phase failed
+    "E655": "G",   # a declared directory does not exist
+    "E656": "G",   # a declared directory exists and is empty
+    "E657": "G",   # a declared or inferred install script does not exist
+    "W402": "G",   # `covers` without `verified`
+
+    # -- V: re-review is the control. Passing `verify --reviewed` on an agent's own
+    #    authority would make the control decorative, so these stay read-only.
+    "W401": "V",   # a manual's covered paths changed after its verified sha
+    "E401": "V",   # the same, as an error
+    "W403": "V",   # the `verified` sha is not in this repo's history
+
+    # -- X: never automatic. Each is one of: an assertion only a human can make (W014,
+    #    W012), a config deletion whose consumer may be a future CLI (E017), an authoring
+    #    task with no single owner (W000), a size judgement about what history to drop
+    #    (E016), a repo-wide migration (E018, W507), an authority call about which document
+    #    owns a question (W506), or FROZEN evidence whose mutation IS the finding and must
+    #    never be auto-reverted (E203). E304 is H, not X: unreachable code is usually an
+    #    oversight, and the agent may report it — the earlier text here named E304 as an X
+    #    case, which the table never produced.
+    "W014": "X",   # an operator question has been open longer than the budget
+    "W012": "X",   # a living plan has no "Resume here" section
+    "E017": "X",   # genome.toml has a key this CLI does not read
+    "W000": "X",   # there is no agent contract
+    "E016": "X",   # an entry surface exceeds its byte budget
+    "E203": "X",   # a frozen pre-registration's spec changed
+
+    # -- the 25 codes that had NO row, so every one of them silently defaulted to X.
+    #    The default is the right safe direction for a code nobody has classified, but it
+    #    was load-bearing for a quarter of the catalogue: an agent was forbidden from
+    #    creating a document declared by [project] surfaces (W659) while permitted to create
+    #    one declared by [docs] (E653), decided by an omission rather than a judgement. Each
+    #    row below is classified by what its own lint message says the remedy is.
+    #
+    # A declared project-contract document is the SAME shape as a [docs] required one, so
+    # it is T: additive, and any state it asserts must cite a path.
+    "E659": "T",   # a declared project-contract doc is absent (surfaces)
+    "E660": "T",   # a declared project-contract doc holds nothing beyond its heading
+    "W659": "T",   # a required doc for a declared surface is absent
+    # A `[kinds]` schema defect is plumbing: E501 alone leaves graph/show/card/impact/place
+    # unable to run at all, so it is the most mechanical G in the catalogue.
+    "E501": "G",   # a declared kind breaks its schema
+    "E502": "G",   # the same, another kind edge
+    "E503": "G",
+    "E504": "G",
+    "E505": "G",
+    "E506": "G",
+    "E507": "G",
+    "E508": "G",
+    "E509": "G",
+    "E510": "G",   # an edge to a tainted target
+    "E511": "G",   # a required relation is missing
+    "W501": "G",   # a declared kind's schema is not wired
+    # V: the reviewer's own judgement is the control, so an agent may prepare but not pass it.
+    "W502": "V",
+    # H: vocabulary and evidence hygiene — the declared status word, the real evidence path.
+    "E004": "H",   # a plan/audit file without a date stamp
+    "E101": "H",   # a record without a title
+    "W106": "H",   # a live file cites a record retired with no successor
+    "W201": "H",   # a research section has a figure but no evidence class
+    # G: the fix is a tool invocation or a renumbering, not a judgement.
+    "E008": "G",   # an in-progress board row without a well-formed claim
+    "E014": "G",   # two worklog files share a number — rename one
+    # X, stated EXPLICITLY so the default is not carrying them. Each prescribes a repo-wide
+    # migration the agent must not run unsupervised.
+    "E018": "X",   # schema_version is behind: `genome migrate` rewrites the whole repo
+    "W506": "X",   # two dated plans overlap: choosing the survivor is an authority call
+    "W507": "X",   # a [paths] key is retired: `genome migrate` removes it
+    "E202": "X",   # a quarantined figure appears on a research surface
+}
+
+# Codes an agent may act on without a human. Everything absent from REMEDIATION is X by
+# construction, so a NEW code defaults to "propose only" until someone classifies it. That
+# is the safe direction: a newly added check cannot silently acquire write authority.
+AGENT_MAY_ACT = {"R", "A", "L", "T", "H", "G"}
+
+# What each class means for a reader of `remediate --json`. One line, because the consumer
+# is an agent deciding whether to act.
+CLASS_MEANING: dict[str, str] = {
+    "R": "re-derive the zone from its source; idempotent, loses nothing",
+    "A": "archive the document; nothing is deleted, so it is reversible",
+    "L": "repair the pointer; re-lint afterwards because a rename breaks inbound links",
+    "T": "add the missing text; additive only, and cite the evidence path",
+    "H": "use the declared vocabulary and attach the real evidence path",
+    "G": "fix the plumbing or the code the phase ran",
+    "V": "re-review, then run `genome verify <doc> --reviewed`; never on an agent's word",
+    "X": "propose only; the action creates an assertion no artefact backs",
+}
+
+
+def classify(code: str) -> str:
+    """The class for a code. Unknown codes are X — propose only.
+
+    Defaulting to X is deliberate. A check added without a classification must not be able
+    to acquire write authority by being forgotten here; the worst it can do is ask.
+    """
+    return REMEDIATION.get(code, "X")
+
+
+def cmd_remediate(args) -> None:
+    """JOIN live lint findings to the class table and print the plan.
+
+    Read-only. It never acts, and it cannot: the plan is derived from the same findings
+    `lint` reports, and every command it names is one the operator or an agent chooses to
+    run. The value is that the CLASS and the REVERSIBILITY become machine-readable at the
+    point they are defined, so an agent does not carry a 67-row table in its prompt that
+    drifts from the checks that emit the codes.
+
+    --json emits one document, grouped by class, in the order an agent should attempt them:
+    R before A before L, because re-emitting can clear a finding that would otherwise be
+    misdiagnosed as a broken pointer.
+    """
+    cfg = find_cfg()
+    found = run_lint(cfg)
+    rows = []
+    for f in sorted(found):
+        code = f[:4]
+        if not code or code[0] not in "EW":
+            continue
+        rows.append({"code": code, "class": classify(code), "text": f[5:],
+                     "agent_may_act": classify(code) in AGENT_MAY_ACT})
+    # --agent-only drops what an agent may NOT act on, and says what it dropped. The CLI
+    # itself never refuses on AGENT_MAY_ACT — it is a rendering flag, not a guard — so an
+    # agent reading the plan had to interpret the gate itself. Filtering here gives the CLI
+    # and the plugin ONE definition of "may act" instead of two that can drift.
+    if getattr(args, "agent_only", False):
+        withheld = [r for r in rows if not r["agent_may_act"]]
+        rows = [r for r in rows if r["agent_may_act"]]
+        counts = {}
+        for r in rows:
+            counts[r["class"]] = counts.get(r["class"], 0) + 1
+    else:
+        withheld = []
+    counts: dict[str, int] = {}
+    for r in rows:
+        counts[r["class"]] = counts.get(r["class"], 0) + 1
+    if args.json:
+        print(json.dumps({
+            "classes": CLASS_MEANING,
+            "counts": counts,
+            "findings": rows,
+            "total": len(rows),
+            "withheld": withheld,
+            "agent_only": bool(getattr(args, "agent_only", False)),
+        }))
+        return
+    if not rows:
+        print("remediate: nothing to plan — lint is clean"
+              + (f" ({len(withheld)} finding(s) withheld as propose-only)" if withheld else ""))
+        return
+    for cls in ("R", "A", "L", "T", "H", "G", "V", "X"):
+        group = [r for r in rows if r["class"] == cls]
+        if not group:
+            continue
+        gate = "agent may act" if cls in AGENT_MAY_ACT else "PROPOSE ONLY"
+        print(f"\n{cls}  ({len(group)})  {CLASS_MEANING[cls]}  [{gate}]")
+        for r in group:
+            print(f"  {r['code']} {r['text']}")
+    if withheld:
+        print(f"\nwithheld: {len(withheld)} finding(s) — propose only, an action here asserts "
+              f"something no artefact backs")
+        for r in withheld:
+            print(f"  [{r['class']}] {r['code']} {CLASS_MEANING[r['class']]}")
+    print(f"\nremediate: {len(rows)} finding(s) across {len(counts)} class(es)")# ---------------------------------------------------------------- doctor
 
 def py_imports(cfg: Cfg, script: Path) -> set[Path]:
     """Repo files a Python script imports, transitively (resolved from the root and the script's dir).
@@ -3328,11 +3647,37 @@ def agents_note(root: Path) -> str | None:
     return None
 
 
+def check_surfaces(root: Path, surfaces: list[str]) -> None:
+    """Refuse a surface name the registry cannot satisfy.
+
+    Both init branches run this, because an unknown name is a contract no check can
+    read: `genome init --surface brain-implant` on a repo that never declared it would
+    write a declaration that satisfies nothing and reports as satisfied — the silent
+    gap the seed module exists to close. The adoption branch returns early, so the
+    check cannot live only in the fresh-init path.
+    """
+    unknown = [s for s in surfaces if s not in SURFACES and s not in _declared_custom(root)]
+    if unknown:
+        die(f"unknown surface(s): {', '.join(unknown)} — built-ins are "
+            f"{', '.join(SURFACES)}, or declare `[project] custom.<name>` in genome.toml first", ERR)
+
+
+def _declared_custom(root: Path) -> set[str]:
+    if not (root / "genome.toml").exists():
+        return set()
+    try:
+        return set(tomllib.loads(read(root / "genome.toml")).get("project", {}).get("custom", {}))
+    except tomllib.TOMLDecodeError:
+        return set()
+
+
 def cmd_init(args) -> None:
     root = Path.cwd().resolve()
     chain = bp_chain([s for a in args.blueprint or [] for s in a.split(",") if s], root)
     if chain and (probs := bp_problems(chain)):
         die("blueprint declaration:\n  " + "\n  ".join(probs))
+    surfaces = [s for a in (args.surface or []) for s in a.split(",") if s]
+    check_surfaces(root, surfaces)
     if (root / "genome.toml").exists() and not args.force:  # adoption: the map is hand-written, fill its gaps
         cfg = find_cfg(root)
         if cfg.root != root:
@@ -3353,6 +3698,8 @@ def cmd_init(args) -> None:
         print("next: `genome lint --advisory`, then triage (references/adoption.md)")
         return
     mods = PROFILES[args.profile] if args.profile else ["core", *[m for m in (args.modules or "").split(",") if m]]
+    surfaces = [s for a in (args.surface or []) for s in a.split(",") if s]
+    check_surfaces(root, surfaces)
     mods = [m for m in MODULES if m in set(mods) | set(bp_modules(chain)) | {"core"}]
     made, kept = [], []
 
@@ -3367,7 +3714,8 @@ def cmd_init(args) -> None:
 
     gate = next((g for f, g in (("Cargo.toml", "cargo test --locked"), ("pyproject.toml", "pytest -q"),
                                 ("package.json", "npm test"), ("go.mod", "go test ./...")) if (root / f).is_file()), "")
-    write("genome.toml", genome_toml(mods, gate) + (f'\n[card]\nprivacy = "{bp_privacy(chain)}"\n' if bp_privacy(chain) else ""))
+    proj = ("\n" + project_toml(surfaces)) if surfaces else ""
+    write("genome.toml", genome_toml(mods, gate) + (f'\n[card]\nprivacy = "{bp_privacy(chain)}"\n' if bp_privacy(chain) else "") + proj)
     write("AGENTS.md", agents_tpl(mods, gate))
     # The readme role is mapped in every config genome.toml emits, but until 2026-11-03 no
     # scaffold wrote it. Measured: `genome init` produced a tree whose genome.toml said
@@ -3440,8 +3788,13 @@ def cmd_init(args) -> None:
         print(f"  = {k} (kept)")
     if "agents" in mods and (note := agents_note(root)):
         print(note)
-    print("next: `genome wake`; the loop is in docs/playbooks/" + chain[-1][0] + ".md" if chain and chain[-1][2]
-          else "next: fill AGENTS.md (what this is, the routing table), then `genome lint`")
+    if surfaces:
+        print(f"next: `genome seed` scaffolds the project contract for [{', '.join(surfaces)}]; "
+              f"replace every `<!-- seed:unfilled -->` statement, then `genome seed --reviewed`")
+    elif chain and chain[-1][2]:
+        print("next: `genome wake`; the loop is in docs/playbooks/" + chain[-1][0] + ".md")
+    else:
+        print("next: fill AGENTS.md (what this is, the routing table), then `genome lint`")
 
 
 def cmd_modules(args) -> None:
@@ -5684,6 +6037,22 @@ def genome_toml(mods: list[str], gate: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def project_toml(surfaces: list[str]) -> str:
+    """The [project] block: which observable surfaces this repo has, and where the seed stands.
+
+    One block rather than a surface key inside `[app]`, because the two answer
+    different questions: `[app]` is the executable declaration (what runs, what proves
+    it) and `[project]` is the contract (what behaviour the project owes evidence for).
+    A repo that declares neither is a legacy repo and no seed check asks anything of it.
+    """
+    out = ["[project]",
+           f"surfaces = {json.dumps(surfaces)}"]
+    if surfaces:
+        out.append('state = "scaffolded"   # `genome seed --reviewed` promotes it to "seeded"')
+    out.append('# custom surfaces: [project.custom.<name>] with docs / sections / probe')
+    return "\n".join(out) + "\n"
+
+
 # The hand-written half of the outline. The `stack` zone in AGENTS.md holds the
 # derived facts; this file holds what a generator cannot: the one rule that shaped the
 # system, and the order to read it in. Amend it when a decision changes the shape.
@@ -5802,6 +6171,104 @@ The card's `architecture` class points here until a repo names a different owner
 5. Operator feedback amends its owner doc or record in the same session (`genome q rule ... --applied`).
 """
 
+
+INTENT_TPL = """# Intent
+
+<!-- seed:unfilled -->
+`genome seed --reviewed` clears each marker below once the statement behind it is
+project-specific and evidence-backed. Until then this document is a scaffold: an
+arriving agent must treat every line as a question, never as an answer.
+
+## Outcome
+
+One paragraph: who this is for and the change it produces for them. Name the user, not
+the technology.
+
+## Non-goals
+
+What this project deliberately does NOT do, and why. A non-goal stops scope creep from
+reading as an oversight.
+
+## Acceptance claims
+
+| ID | Claim | Observable result |
+|---|---|---|
+| AC-1 |  |  |
+
+One row per outcome that must be true. Each row names a result a person or a command
+can observe. `docs/ARCHITECTURE.md` § Verification map maps every ID here to the
+invariant and the check that proves it — an AC with no map row is an unfalsifiable
+claim and the lint names it.
+
+## Decision boundaries
+
+What an agent may decide alone, and what belongs to the operator. Default boundary: an
+agent proceeds on a reversible interpretation recorded as an assumption; the operator
+decides anything irreversible, externally visible, credential-bearing, or a choice
+between materially different product behaviour.
+
+## Assumptions
+
+What is currently assumed rather than known, and what would retire each assumption.
+"""
+
+ARCHITECTURE_TPL = """# Architecture
+
+<!-- seed:unfilled -->
+The current design model, not a claim that the code conforms to it. Where
+implementation and this document disagree, the disagreement is a finding: amend this
+document or the code, and say which in the worklog.
+
+## Components
+
+| Component | Owns | Never does |
+|---|---|---|
+
+## Invariants
+
+What must always hold, stated so a check could fail if it did not.
+
+## Failure domains
+
+How this system breaks, what a failure looks like from outside, and what it does
+instead. Enumerate before mitigating.
+
+## Verification map
+
+| Claim | Invariant | Check | Evidence path |
+|---|---|---|---|
+
+One row per acceptance claim in `docs/INTENT.md`. A check is a command that runs or a
+scenario that was exercised; an evidence path is where its result is readable.
+
+## Surfaces
+
+Which observable boundaries this project has (`genome init --surface` records them)
+and what proves each one.
+"""
+
+# The runbook template the scaffold already carries answers environment traps. The seed
+# asks the one thing a generated command list cannot: what this project can actually
+# do, and with what tools, including the ones that are absent.
+RUNBOOK_SEED_TPL = """# Runbook
+
+<!-- seed:unfilled -->
+
+## Commands
+
+| Task | Command | Traps |
+|---|---|---|
+
+## Capabilities and tools
+
+What this project provides and consumes, and the tool that does each. A declared
+capability with no command that proves it is a claim, not a capability.
+
+## Not available here
+
+Tools, credentials, or environments this project needs but this machine lacks. Naming
+the gap is what keeps a skipped check from reading as a passing one.
+"""
 
 REGISTER_TPL = """# TODO — the register
 
@@ -8823,6 +9290,266 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
           f"{len(cfg.views)} views; {calls} CLI calls; wake {len(wake)} bytes (~{len(wake) // 4} tokens)"
           + (f"\n    scratch genome kept: {tmp}" if keep else ""))
     return 0
+# ---------------------------------------------------------------- project seed
+#
+# The cold-start foundation and the checks that keep it true. `genome init --surface`
+# scaffolds the project contract; `genome seed --reviewed` certifies that its
+# placeholders were replaced with project-specific content; `genome lint` fails hard on
+# a seeded project whose foundation is missing, incomplete, or stale.
+#
+# Why this is a module rather than more rows in `core`: the questions it asks belong to
+# the project's own contract, not to genome's memory spine, and a repo that has not
+# opted in must be able to ignore the whole slice. Silence is the default — a genome
+# with no `[project]` declaration is a legacy repo and no seed check asks anything of
+# it, which is what lets 64 live repositories upgrade the CLI without going red.
+
+import re as _re
+from pathlib import Path as _Path
+
+
+def seed_surfaces(cfg) -> dict[str, dict]:
+    """The surface registry this repo sees: the built-ins plus any it declares itself.
+
+    A custom surface extends the registry without forking the CLI, which is what keeps
+    "any project" honest: genome enforces the declaration, it does not need to know the
+    technology. A custom entry that omits a key inherits the built-in's shape.
+    """
+    out = {name: dict(spec) for name, spec in SURFACES.items()}
+    for name, spec in (cfg.get("project", "custom", {}) or {}).items():
+        merged = dict(spec)
+        base = SURFACES.get(name, {})
+        for key in ("docs", "sections"):
+            if not merged.get(key) and base.get(key):
+                merged[key] = base[key]
+        out[name] = merged
+    return out
+
+
+def seed_state(cfg) -> str:
+    return str(cfg.get("project", "state", "") or "")
+
+
+def seed_required_docs(cfg, surfaces: dict | None = None) -> dict[str, tuple[str, ...]]:
+    """{path: required sections} for every seed document this repo has declared.
+
+    Built from the surface registry so one question has one owner: a repo states its
+    surfaces and the registry says what that surface owes. A legacy repo states
+    nothing and gets nothing.
+    """
+    surfaces = surfaces if surfaces is not None else seed_surfaces(cfg)
+    sections = {name: tuple(SEED_SECTIONS[name]) for name in SEED_CORE_DOCS}
+    # Only the surfaces this repo DECLARES contribute their sections. Passing the whole
+    # registry would give a CLI repo the "Authority and citation" heading a knowledge
+    # base owes, and every project the documentation of every other kind.
+    declared = set(cfg.get("project", "surfaces", []) or [])
+    for name in (declared or set(surfaces)):
+        spec = surfaces.get(name, {})
+        # A surface's `sections` are architecture headings: "Command surface",
+        # "Request lifecycle", "Device boundary". They attach to the architecture
+        # document, which is where a reader looks for what the boundary does — not to
+        # a document of their own, which would answer the same question twice.
+        # Built sections come first so the registry's own titles lead.
+        extra = tuple(spec.get("sections", ()))
+        if extra:
+            sections["docs/ARCHITECTURE.md"] = sections["docs/ARCHITECTURE.md"] + extra
+        for doc in spec.get("docs", ()):
+            sections.setdefault(doc, ())
+    return {p: tuple(s) for p, s in sections.items()}
+
+
+def _seed_lines(text: str) -> list[str]:
+    """Lines with the generated zones blanked, so a zone body is never read as prose."""
+    body = text
+    for _, (_, content) in _zones(text).items():
+        body = body.replace(content, "")
+    return body.splitlines()
+
+
+def _zones(text: str) -> dict[str, tuple[str, str]]:
+    """{zone name: (sha, body)} — a dict, because a caller reads the bodies to blank them."""
+    return {m.group(1): (m.group(2), m.group(3)) for m in ZONE_RE.finditer(text)}
+
+
+def _section_names(lines: list[str]) -> set[str]:
+    return {_re.sub(r"\s+", " ", ln.lstrip("# ").strip().lower()) for ln in lines if ln.startswith("#")}
+
+
+def lint_seed(cfg) -> list[str]:
+    """E659/E660/W656/W657: the project contract a repo declares, kept true.
+
+    The four states a seeded project's foundation can be in, and why each is an error
+    rather than a warning:
+
+    - **missing** — the repository declares a project contract and the document is not
+      there. A declaration that points at nothing reads as satisfied and is not, which
+      is the same defect E653 carries for outward docs.
+    - **incomplete** — the document exists but still carries its scaffold marker or is
+      missing a required section. This is the half a naive existence check cannot see,
+      and it is the half that mattered on the estate: an architecture stub satisfies
+      "exists" and tells an agent nothing about the system.
+    - **stale** — the architecture's verification map names a claim or a check the
+      intent no longer carries, or names a check that does not exist. A map against an
+      intent that moved is a map against nothing.
+    - **untraceable** — an acceptance claim in the intent has no row in the
+      verification map. A claim nobody can test is a statement, not an acceptance
+      criterion, and the project's own contract is what makes that visible.
+
+    Severity is `E` because a repo that has run `genome seed --reviewed` has asserted
+    its foundation is complete; a degraded assertion is the one integrity fact that must
+    stop a commit. A `scaffolded` repo is still filling in and reports `W` instead, so a
+    fresh project can commit its scaffold without being told it is broken.
+    """
+    surfaces = seed_surfaces(cfg)
+    declared = [s for s in cfg.get("project", "surfaces", []) or [] if s in surfaces]
+    if not declared:
+        return []  # legacy: no project contract declared, no seed question asked
+    state = seed_state(cfg)
+    err = "E" if state == "seeded" else "W"
+    out: list[str] = []
+    lines_by_doc = {}
+
+    for path, sections in seed_required_docs(cfg, surfaces).items():
+        p = cfg.root / path
+        if not p.is_file():
+            out.append(f"{err}659 {path} is part of the declared project contract "
+                       f"(surfaces: {', '.join(declared)}) and does not exist")
+            continue
+        text = read(p)
+        lines_by_doc[path] = text
+        if SEED_MARK in text:
+            out.append(f"{err}659 {path} still carries `{SEED_MARK}` — run `genome seed` "
+                       f"after replacing its scaffold statements with project-specific content")
+        lines = _seed_lines(text)
+        names = _section_names(lines)
+        # A required section is satisfied by its heading OR by a table whose header
+        # column carries it. The scaffold's runbook answers "commands" and "environment
+        # traps" as `| task | command | traps |`, so demanding the heading form would
+        # report the tool's own scaffold as incomplete — a warning that fires on the
+        # scaffolding is a warning the reader learns to skip.
+        columns = {c.strip().lower() for ln in lines if ln.lstrip().startswith("|")
+                   for c in ln.strip().strip("|").split("|")}
+        table_alias = {"commands": "command", "command surface": "command",
+                       "environment traps": "traps"}
+        for sec in sections:
+            if sec.lower() in names:
+                continue
+            if table_alias.get(sec.lower(), sec.lower()) in columns:
+                continue
+            out.append(f"{err}659 {path} is missing the required section `{sec}`")
+        # a required doc holding nothing but headings and markers is the E653 shape
+        body = [ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#") and SEED_MARK not in ln]
+        if not body:
+            out.append(f"{err}660 {path} holds no content beyond its headings — a document "
+                       f"that exists and says nothing is the failure this check is for")
+
+    # ---- traceability: intent claims must reach the verification map ----
+    # The gate is "the two documents are present", not "the project is seeded": the
+    # review gate itself calls this function to decide whether the project is ready to
+    # be promoted, so gating on the promoted state made the traceability check blind at
+    # exactly the moment it had to bite — `genome seed --reviewed` certified an
+    # unmapped claim because the check that would have named it skipped itself.
+    intent = lines_by_doc.get("docs/INTENT.md", "")
+    arch = lines_by_doc.get("docs/ARCHITECTURE.md", "")
+    claims = set(_re.findall(r"\bAC-\d+\b", intent))
+    if intent and arch is not None:
+        mapped = set(_re.findall(r"\bAC-\d+\b", arch))
+        for cid in sorted(claims - mapped):
+            out.append(f"{err}660 acceptance claim {cid} in docs/INTENT.md has no row in the "
+                       f"docs/ARCHITECTURE.md verification map — a claim no check proves is a statement")
+        # a check that names a path which does not exist is a declaration pointing at nothing
+        evidence_col = 4
+        for ln in _seed_lines(arch):
+            cells = ln.split("|")
+            if len(cells) > evidence_col and _re.search(r"`[\w./-]+", cells[evidence_col]):
+                for tok in _re.findall(r"`([\w./@+-]+)`", cells[evidence_col]):
+                    if "." in tok and "/" in tok and not (cfg.root / tok).exists():
+                        out.append(f"{err}660 docs/ARCHITECTURE.md verification map names evidence "
+                                   f"`{tok}`, which does not exist — a check that cannot be read is not a check")
+    return out
+
+
+def cmd_seed(args) -> None:
+    """Seed the project contract: scaffold it, or certify that it is complete.
+
+    Two modes, because the two halves are different work. Without `--reviewed` this
+    scaffolds: it creates the seed documents this repo's declared surfaces require and
+    never overwrites an existing one, so adoption is safe on a repo with a real
+    INTENT.md. With `--reviewed` it promotes the project from `scaffolded` to
+    `seeded`, which is the assertion that lets the lint switch from W to E — the same
+    shape `genome verify` uses for a manual, and for the same reason: a human reading
+    the document is the only thing that can certify the prose means what it says.
+    """
+    cfg = find_cfg()
+    surfaces = seed_surfaces(cfg)
+    declared = [s for s in cfg.get("project", "surfaces", []) or [] if s in surfaces]
+    if not declared:
+        die("no [project] surfaces declared — run `genome init --surface <name>` first "
+            "(a repo that declares no project contract has no seed to fill)")
+    made = []
+    for path in seed_required_docs(cfg, surfaces):
+        p = cfg.root / path
+        if p.exists():
+            continue
+        p.parent.mkdir(parents=True, exist_ok=True)
+        body = {"docs/INTENT.md": INTENT_TPL, "docs/ARCHITECTURE.md": ARCHITECTURE_TPL}.get(path, RUNBOOK_SEED_TPL)
+        p.write_text(body)
+        made.append(path)
+    # The runbook already exists on every scaffold, so the seed's half of it is
+    # appended rather than replaced: `genome seed` must never overwrite a real
+    # command table the project already wrote.
+    rb = cfg.root / "docs/RUNBOOK.md"
+    if rb.is_file() and "## Capabilities and tools" not in read(rb):
+        with open(rb, "a") as f:
+            f.write("## Capabilities and tools\n\nWhat this project provides and consumes, "
+                    "and the tool that does each.\n\n## Not available here\n\n")
+        made.append("docs/RUNBOOK.md (+capabilities)")
+    if not args.reviewed:
+        for path in made:
+            print(f"  + {path}")
+        print(f"seed: {len(made)} document(s) scaffolded for surfaces {', '.join(declared)}")
+        print("next: replace every `<!-- seed:unfilled -->` statement, then `genome seed --reviewed`")
+        return
+    # Every seed finding blocks the promotion, not only the E-prefixed ones. The point
+    # of `--reviewed` is that a reader confirmed the documents say what the project
+    # does; a W659 "still carries the scaffold marker" means that did not happen yet,
+    # and letting it through would flip the lint from W to E on a document nobody
+    # filled in — the certification asserting more than the evidence supports.
+    findings = lint_seed(cfg)
+    if findings:
+        print("cannot mark seeded — the project contract is not complete:")
+        for f in findings:
+            print("  " + f)
+        print("\nreplace each statement, run `genome seed` to re-scaffold anything missing, "
+              "then retry `genome seed --reviewed`")
+        raise SystemExit(2)
+    f = cfg.root / ("kb.toml" if cfg.legacy else "genome.toml")
+    text = f.read_text()
+    # The `state` key must be written INSIDE `[project]`, never by a bare line match:
+    # `[paths] state = "docs/handoff/STATE.md"` is a different key in a different
+    # section that happens to share the name, and a `(?m)^state` match reaches it
+    # first. Measured: the first cut of this substituted the role path with the
+    # literal string `seeded`, which silently repointed the state role and left the
+    # project state unset — a config corruption every lint then reads as healthy.
+    # So the write is section-scoped: split at the header, edit only its own block.
+    # The section boundary must be a line that OPENS a table, not any `[`: the
+    # scaffolded `[project]` block carries a comment naming a custom surface as
+    # `[project.custom.<name>]`, and a "stop at the next bracket" match chopped the
+    # block inside its own comment — which duplicated the section and left both state
+    # keys behind.
+    m = _re.search(r'(?ms)^\[project\].*?(?=^\[[A-Za-z]|\Z)', text)
+    if m:
+        block = m.group(0)
+        if _re.search(r'(?m)^state\s*=', block):
+            new_block = _re.sub(r'(?m)^state\s*=.*$', 'state = "seeded"', block, count=1)
+        else:
+            new_block = block.rstrip("\n") + '\nstate = "seeded"\n'
+        text = text[:m.start()] + new_block + text[m.end():]
+    else:
+        text = text.rstrip("\n") + '\n\n[project]\nstate = "seeded"\n'
+    atomic_write(f, text)
+    print(f"project state: seeded ({', '.join(declared)}) — `genome lint` now enforces the contract")
+
+
 # ---------------------------------------------------------------- embedded blueprints
 
 # Generated by scripts/build.py from blueprints/*.toml; edit those files, not this block.
@@ -8852,14 +9579,39 @@ def main() -> None:
     s = add("init", cmd_init, "scaffold the genome (never overwrites)")
     s.add_argument("--profile", choices=PROFILES)
     s.add_argument("--modules", help="comma list, e.g. records,research")
+    s.add_argument("--surface", action="append", metavar="NAME",
+                   help="declare an observable surface (library, cli, service, web, agent, data, ops, knowledge, "
+                        "or a custom `[project] custom.<name>`); repeatable or comma list")
     s.add_argument("--blueprint", action="append", metavar="NAME|FILE", help="apply a blueprint (kinds, views, playbook, routes, seed); repeatable or comma list; works on an existing genome")
     s.add_argument("--force", action="store_true")
     add("modules", cmd_modules, "show which modules are on")
     s = add("lint", cmd_lint, "check every enabled module (exit 2 on error)")
+    # These four belong to LINT. They were declared after a `remediate` registration that
+    # discarded its return value, so they landed on THIS parser by accident and `remediate`
+    # had none of them. Fixing the binding moved them to remediate, where they are also
+    # meaningful — and left `cmd_lint` reading an `args.only` that no longer existed. Both
+    # commands need their own; sharing them through a leaked binding is the defect.
     s.add_argument("--advisory", action="store_true")
     s.add_argument("--only", choices=MODULES)
     s.add_argument("--code", nargs="+", help="only these codes, e.g. E303 W007")
     s.add_argument("--all", action="store_true", help="print every finding (default: 5 per code)")
+    # The remediation plan. Read-only: it joins live findings to the class table in
+    # 09c_remediation.py and prints what each finding asks for and who may do it.
+    # `add` RETURNS the new subparser, so it must be bound to `s` before any
+    # `s.add_argument`. Calling `add(...)` and discarding the result leaves `s` pointing at
+    # the PREVIOUS subcommand, so the arguments land on the wrong parser and the new flag is
+    # silently absent from the CLI while present in the source.
+    s = add("remediate", cmd_remediate,
+            "classify each lint finding into a remediation class (read-only)")
+    # --agent-only drops every finding whose class is not in AGENT_MAY_ACT, and prints what
+    # it dropped. It is a FILTER, not a permission check: `genome` never refuses on
+    # AGENT_MAY_ACT, it renders it. The filter gives the CLI and the plugin's
+    # `genome_check plan:true` one definition of "may act" instead of two that can drift.
+    s.add_argument("--agent-only", action="store_true",
+                   help="only the classes an agent may act on; prints what it withheld")
+    s = add("seed", cmd_seed, "scaffold or certify the project contract (intent, architecture, capabilities)")
+    s.add_argument("--reviewed", action="store_true",
+                   help="mark `[project] state = \"seeded\"` once the documents carry project-specific content")
     add("doctor", cmd_doctor, "staleness, append-only violations, unapplied rulings, running-job edits")
     add("emit", cmd_emit, "regenerate every genome zone (records, ID map, worklog index, outline); close does this too")
     add("outline", cmd_outline, "emit the stack outline zone (derived facts; the prose is docs/OUTLINE.md)")

@@ -35,6 +35,22 @@ def genome_toml(mods: list[str], gate: str) -> str:
     return "\n".join(out) + "\n"
 
 
+def project_toml(surfaces: list[str]) -> str:
+    """The [project] block: which observable surfaces this repo has, and where the seed stands.
+
+    One block rather than a surface key inside `[app]`, because the two answer
+    different questions: `[app]` is the executable declaration (what runs, what proves
+    it) and `[project]` is the contract (what behaviour the project owes evidence for).
+    A repo that declares neither is a legacy repo and no seed check asks anything of it.
+    """
+    out = ["[project]",
+           f"surfaces = {json.dumps(surfaces)}"]
+    if surfaces:
+        out.append('state = "scaffolded"   # `genome seed --reviewed` promotes it to "seeded"')
+    out.append('# custom surfaces: [project.custom.<name>] with docs / sections / probe')
+    return "\n".join(out) + "\n"
+
+
 # The hand-written half of the outline. The `stack` zone in AGENTS.md holds the
 # derived facts; this file holds what a generator cannot: the one rule that shaped the
 # system, and the order to read it in. Amend it when a decision changes the shape.
@@ -153,6 +169,104 @@ The card's `architecture` class points here until a repo names a different owner
 5. Operator feedback amends its owner doc or record in the same session (`genome q rule ... --applied`).
 """
 
+
+INTENT_TPL = """# Intent
+
+<!-- seed:unfilled -->
+`genome seed --reviewed` clears each marker below once the statement behind it is
+project-specific and evidence-backed. Until then this document is a scaffold: an
+arriving agent must treat every line as a question, never as an answer.
+
+## Outcome
+
+One paragraph: who this is for and the change it produces for them. Name the user, not
+the technology.
+
+## Non-goals
+
+What this project deliberately does NOT do, and why. A non-goal stops scope creep from
+reading as an oversight.
+
+## Acceptance claims
+
+| ID | Claim | Observable result |
+|---|---|---|
+| AC-1 |  |  |
+
+One row per outcome that must be true. Each row names a result a person or a command
+can observe. `docs/ARCHITECTURE.md` § Verification map maps every ID here to the
+invariant and the check that proves it — an AC with no map row is an unfalsifiable
+claim and the lint names it.
+
+## Decision boundaries
+
+What an agent may decide alone, and what belongs to the operator. Default boundary: an
+agent proceeds on a reversible interpretation recorded as an assumption; the operator
+decides anything irreversible, externally visible, credential-bearing, or a choice
+between materially different product behaviour.
+
+## Assumptions
+
+What is currently assumed rather than known, and what would retire each assumption.
+"""
+
+ARCHITECTURE_TPL = """# Architecture
+
+<!-- seed:unfilled -->
+The current design model, not a claim that the code conforms to it. Where
+implementation and this document disagree, the disagreement is a finding: amend this
+document or the code, and say which in the worklog.
+
+## Components
+
+| Component | Owns | Never does |
+|---|---|---|
+
+## Invariants
+
+What must always hold, stated so a check could fail if it did not.
+
+## Failure domains
+
+How this system breaks, what a failure looks like from outside, and what it does
+instead. Enumerate before mitigating.
+
+## Verification map
+
+| Claim | Invariant | Check | Evidence path |
+|---|---|---|---|
+
+One row per acceptance claim in `docs/INTENT.md`. A check is a command that runs or a
+scenario that was exercised; an evidence path is where its result is readable.
+
+## Surfaces
+
+Which observable boundaries this project has (`genome init --surface` records them)
+and what proves each one.
+"""
+
+# The runbook template the scaffold already carries answers environment traps. The seed
+# asks the one thing a generated command list cannot: what this project can actually
+# do, and with what tools, including the ones that are absent.
+RUNBOOK_SEED_TPL = """# Runbook
+
+<!-- seed:unfilled -->
+
+## Commands
+
+| Task | Command | Traps |
+|---|---|---|
+
+## Capabilities and tools
+
+What this project provides and consumes, and the tool that does each. A declared
+capability with no command that proves it is a claim, not a capability.
+
+## Not available here
+
+Tools, credentials, or environments this project needs but this machine lacks. Naming
+the gap is what keeps a skipped check from reading as a passing one.
+"""
 
 REGISTER_TPL = """# TODO — the register
 

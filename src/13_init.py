@@ -70,11 +70,37 @@ def agents_note(root: Path) -> str | None:
     return None
 
 
+def check_surfaces(root: Path, surfaces: list[str]) -> None:
+    """Refuse a surface name the registry cannot satisfy.
+
+    Both init branches run this, because an unknown name is a contract no check can
+    read: `genome init --surface brain-implant` on a repo that never declared it would
+    write a declaration that satisfies nothing and reports as satisfied — the silent
+    gap the seed module exists to close. The adoption branch returns early, so the
+    check cannot live only in the fresh-init path.
+    """
+    unknown = [s for s in surfaces if s not in SURFACES and s not in _declared_custom(root)]
+    if unknown:
+        die(f"unknown surface(s): {', '.join(unknown)} — built-ins are "
+            f"{', '.join(SURFACES)}, or declare `[project] custom.<name>` in genome.toml first", ERR)
+
+
+def _declared_custom(root: Path) -> set[str]:
+    if not (root / "genome.toml").exists():
+        return set()
+    try:
+        return set(tomllib.loads(read(root / "genome.toml")).get("project", {}).get("custom", {}))
+    except tomllib.TOMLDecodeError:
+        return set()
+
+
 def cmd_init(args) -> None:
     root = Path.cwd().resolve()
     chain = bp_chain([s for a in args.blueprint or [] for s in a.split(",") if s], root)
     if chain and (probs := bp_problems(chain)):
         die("blueprint declaration:\n  " + "\n  ".join(probs))
+    surfaces = [s for a in (args.surface or []) for s in a.split(",") if s]
+    check_surfaces(root, surfaces)
     if (root / "genome.toml").exists() and not args.force:  # adoption: the map is hand-written, fill its gaps
         cfg = find_cfg(root)
         if cfg.root != root:
@@ -95,6 +121,8 @@ def cmd_init(args) -> None:
         print("next: `genome lint --advisory`, then triage (references/adoption.md)")
         return
     mods = PROFILES[args.profile] if args.profile else ["core", *[m for m in (args.modules or "").split(",") if m]]
+    surfaces = [s for a in (args.surface or []) for s in a.split(",") if s]
+    check_surfaces(root, surfaces)
     mods = [m for m in MODULES if m in set(mods) | set(bp_modules(chain)) | {"core"}]
     made, kept = [], []
 
@@ -109,7 +137,8 @@ def cmd_init(args) -> None:
 
     gate = next((g for f, g in (("Cargo.toml", "cargo test --locked"), ("pyproject.toml", "pytest -q"),
                                 ("package.json", "npm test"), ("go.mod", "go test ./...")) if (root / f).is_file()), "")
-    write("genome.toml", genome_toml(mods, gate) + (f'\n[card]\nprivacy = "{bp_privacy(chain)}"\n' if bp_privacy(chain) else ""))
+    proj = ("\n" + project_toml(surfaces)) if surfaces else ""
+    write("genome.toml", genome_toml(mods, gate) + (f'\n[card]\nprivacy = "{bp_privacy(chain)}"\n' if bp_privacy(chain) else "") + proj)
     write("AGENTS.md", agents_tpl(mods, gate))
     # The readme role is mapped in every config genome.toml emits, but until 2026-11-03 no
     # scaffold wrote it. Measured: `genome init` produced a tree whose genome.toml said
@@ -182,8 +211,13 @@ def cmd_init(args) -> None:
         print(f"  = {k} (kept)")
     if "agents" in mods and (note := agents_note(root)):
         print(note)
-    print("next: `genome wake`; the loop is in docs/playbooks/" + chain[-1][0] + ".md" if chain and chain[-1][2]
-          else "next: fill AGENTS.md (what this is, the routing table), then `genome lint`")
+    if surfaces:
+        print(f"next: `genome seed` scaffolds the project contract for [{', '.join(surfaces)}]; "
+              f"replace every `<!-- seed:unfilled -->` statement, then `genome seed --reviewed`")
+    elif chain and chain[-1][2]:
+        print("next: `genome wake`; the loop is in docs/playbooks/" + chain[-1][0] + ".md")
+    else:
+        print("next: fill AGENTS.md (what this is, the routing table), then `genome lint`")
 
 
 def cmd_modules(args) -> None:
