@@ -22,7 +22,7 @@ regressions = "docs/regressions"
 records_index = "docs/RECORDS.md"
 
 [core]
-gate = "uv build --wheel --sdist >/dev/null && python3 scripts/test_genome.py && python3 scripts/test_package.py && python3 scripts/test_package_modes.py && python3 scripts/check_docs_lint.py && python3 scripts/check_suite_counts.py && python3 scripts/build.py --check && python3 scripts/check_ps1.py && python3 scripts/genome lint --code E306 E308 E309 E651 E653 E654 E655 E656 E657 E658 --all"
+gate = "uv build --wheel --sdist >/dev/null && python3 scripts/test_genome.py && python3 scripts/test_package.py && python3 scripts/test_package_modes.py && python3 scripts/check_docs_lint.py && python3 scripts/check_suite_counts.py && python3 scripts/build.py --check && python3 scripts/check_command_map.py && python3 scripts/check_ps1.py && python3 scripts/genome lint --code E306 E308 E309 E651 E653 E654 E655 E656 E657 E658 --all"
 # The gate `genome close` runs. Suite-only on purpose: it must pass in a few minutes and need
 # nothing but the stdlib, so it runs before every push. The structure checks (E306 layout,
 # E308 a directory name, E309 tracked-and-ignored) are gated too, because a misplaced file
@@ -49,7 +49,12 @@ mode = "immutable"         # or "amendable" (dated ## Amendment sections)
 toolchain = "python"
 build = "python3 scripts/build.py --check"
 test = "python3 scripts/test_genome.py"
-lint = "python3 scripts/check_ps1.py"
+# Two source-consistency checks, not one. `check_ps1.py` asserts the two installers'
+# guards have the same shape; `check_command_map.py` asserts SKILL.md's command map
+# names exactly what `src/19_main.py` registers. Both were written after a measured
+# divergence (a shipped command the map did not name; an installer that warned and then
+# reset anyway) and both were ungated when written, so neither could fire until now.
+lint = "python3 scripts/check_command_map.py && python3 scripts/check_ps1.py"
 
 [docs]
 required = ["README.md", "AGENTS.md", "docs/ARCHITECTURE.md"]

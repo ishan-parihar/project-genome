@@ -24,6 +24,19 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E016 | an entry surface exceeds its byte budget | move history out (worklog/archive) or replace prose with a pointer |
 | E018 | `schema_version` is declared and lower than this CLI's: the repo is unmigrated, so every membership glob reads with the old dialect | `genome migrate` — and note an *undeclared* version is not this error, because nothing was migrated *away* from anything |
 | E019 | a tombstone in `docs/plans/` or `docs/audit/` points at an archived file that does not exist | restore the archived file, or re-archive it (`genome archive` writes the target) |
+| E020 | *(reserved)* the KB-management protocol's unregistered dated plan/audit check | — not yet emitted; see the note below |
+| E021 | *(reserved)* the KB-management protocol's third gate | — not yet emitted; see the note below |
+
+> **E019 was reserved for something else, and the reservation lost.** The KB-management
+> protocol (`docs/plans/2026-11-01-remaining-implementation-gaps-outline.md`, Tier 1) reserved
+> E019 and E020 for its gates when E018 was taken. E019 was then spent on the tombstone check
+> above, so the protocol's gates moved to **E020 and E021**. The rows for those two are
+> placeholders: they name a reservation, not an emitted check, and `check_code_frontier.py`
+> fails if a row names a code nothing emits *or* if an emitted code has no row — which is why
+> the placeholders are marked *(reserved)* rather than left out.
+>
+> Minting a code means adding its row and its emitter in the same change. Minting it twice
+> with two meanings is the failure this note exists to stop.
 | W000 | no agent contract | write AGENTS.md: identity, gate, routing table |
 | W006 | two dated plans with overlapping titles | keep one owner, archive the other |
 | W007 | archive file missing from its INDEX / generation manifest, or a generation without a manifest | add the manifest row (`genome archive` writes it) |
@@ -97,7 +110,7 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 
 | Code | Meaning | Fix |
 |---|---|---|
-| E501–E511, W501–W502 | a declared kind or one of its entities breaks its schema (E510 an edge to a tainted target, E511 a required relation missing) | `references/kinds.md` lists each |
+| E501–E511, W501–W502, W506–W507 | a declared kind or one of its entities breaks its schema (E510 an edge to a tainted target, E511 a required relation missing); W506 a membership glob that matches at any depth on an old `schema_version`, W507 a retired `[paths]` key still declared | `references/kinds.md` lists each; W506/W507 name the `genome migrate` rewrite |
 | W401 / E401 | a manual's covered paths changed after its `verified` sha | review the manual, then `genome verify <doc> --reviewed` |
 | W402 | `covers` without `verified` | review, then `genome verify` |
 | W403 | the `verified` sha is not in this repo's history | re-verify at a current commit |

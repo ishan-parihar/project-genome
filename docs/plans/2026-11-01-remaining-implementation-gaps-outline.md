@@ -102,6 +102,20 @@ ratification item 5.
 exists). The two lint codes are E019 and E020 because E018 is taken, and the shift is exactly
 what the addendum line 63 instructs. Nothing else about them changes.
 
+> **[2026-11-22] Correction — the two lint codes are E020 and E021, not E019 and E020.**
+> E019 was spent after this plan was written: `references/lint-rules.md` gives it to *"a
+> tombstone in `docs/plans/` or `docs/audit/` points at an archived file that does not
+> exist"*, emitted from the tombstone check in `src/09_lint_checks.py`. The frontier was
+> re-derived from the shipped script rather than from this paragraph: live flat codes run
+> E001–E019 with E007/E011/E012 unused and not reused, so the next free numbers are
+> **E020 and E021**. M017 is unaffected — `grep -rhoP '\bM\d{3}\b' src/*.py` still returns
+> nothing, so it remains the first M-code.
+>
+> The paragraph above is left as written because a dated-frozen plan is a snapshot: what it
+> reserved and what was actually free are both part of the record. Implementers read this
+> correction, not the paragraph. Tracked in
+> `docs/plans/2026-11-22-kb-protocol-and-guard-wiring-outline.md` Tier 1.
+
 **Tier 2 is the stale-`dist/` trap, closed as a rule the gate runs.** The case that failed did
 so because nothing rebuilt `dist/` before measuring it. The fix is not discipline-in-a-doc:
 the gate's first rung becomes `uv build`, and the packaging suite asserts the artifact it
