@@ -118,6 +118,10 @@ def core(root: Path) -> None:
     assert "TST-AD-001" in out, out
     plan = root / "docs/plans/2026-01-01-roadmap.md"
     plan.write_text("# Roadmap\n\n## Old outline (superseded)\n\nold\n\n## Resume here\n\nnext: V1\n")
+    # A hand-written dated plan is a fixture here, not a real plan, but E020 does not know
+    # that and the lint below must be about W011 — so adopt it, the way any dated file has
+    # to be adopted before it can sit in a tree that lints clean.
+    run(root, "tadopt", "docs/plans/2026-01-01-roadmap.md")
     toml = (root / "genome.toml").read_text().replace("living_plans = []", 'living_plans = ["docs/plans/2026-01-01-roadmap.md"]')
     toml = toml.replace('# resume = "docs/plans/<living-plan>.md#Resume here"', 'resume = "docs/plans/2026-01-01-roadmap.md#Resume here"')
     (root / "genome.toml").write_text(toml)
@@ -4495,6 +4499,78 @@ def _jobs() -> int:
             return max(1, int(v))
     return min(8, os.cpu_count() or 1)
 
+
+@case
+def transients_gate_refuses_a_mint_with_unadopted_files(root: Path) -> None:
+    """M017: `genome plan` refuses while a dated file has no transients row, and the
+    refusal names the file and the command that fixes it."""
+    new_repo(root)
+    run(root, "init")
+    # a dated plan that exists outside the register: the normal way a file arrives
+    (root / "docs/plans/2026-01-01-someone-elses.md").write_text("# Someone else's\n")
+    r = run(root, "plan", "mine", ok=False)
+    assert r.returncode != 0, r.stdout
+    assert "M017" in r.stderr + r.stdout, r.stderr + r.stdout
+    assert "2026-01-01-someone-elses.md" in r.stderr + r.stdout, r.stdout
+    assert "tadopt" in r.stderr + r.stdout, "the refusal must name the fix"
+    # adopting it clears the gate, and the mint then lands
+    run(root, "tadopt", "docs/plans/2026-01-01-someone-elses.md")
+    out = run(root, "plan", "mine").stdout.strip()
+    assert out.endswith(".md") and (root / out).is_file(), out
+    # and the new plan is itself unadopted, so the NEXT mint is refused again
+    r = run(root, "plan", "again", ok=False)
+    assert "M017" in r.stderr + r.stdout, "a freshly minted plan is itself unadopted"
+
+
+@case
+def tadopt_archived_needs_a_disposition(root: Path) -> None:
+    """The terminal gate: `archived` claims the durable knowledge has somewhere to live,
+    so it demands a target or an explicit statement that nothing was durable."""
+    new_repo(root)
+    run(root, "init")
+    p = root / "docs/audit/2026-01-01-x.md"
+    p.write_text("# X\n")
+    for bad in ([], ["--target", "a", "--nothing-durable", "b"]):
+        r = run(root, "tadopt", str(p.relative_to(root)), "--status", "archived", *bad, ok=False)
+        assert r.returncode != 0, f"archived with {bad} should be refused: {r.stdout}"
+    # either answer on its own is accepted
+    run(root, "tadopt", str(p.relative_to(root)), "--status", "archived", "--target", "docs/ARCHITECTURE.md")
+    run(root, "tadopt", "docs/audit/2026-01-01-x.md", "--status", "nothing-durable")
+    out = run(root, "transients", "lint", ok=False).stdout
+    assert "0 problem(s)" in out, out
+
+
+@case
+def e021_flags_two_active_rows_for_one_agent(root: Path) -> None:
+    """One agent, one active workflow row. The check reads the boards, because this repo
+    has no UNIQUE index to make it impossible."""
+    new_repo(root)
+    run(root, "init")
+    # E021 reads the workflow boards, so the case needs the agents module. `init` writes
+    # the default set; rewrite the modules line rather than the whole file, so the rest of
+    # the scaffold the case depends on survives.
+    toml = (root / "genome.toml").read_text()
+    toml = re.sub(r'^modules = .*$', 'modules = ["core", "records", "agents"]',
+                  toml, count=1, flags=re.M)
+    if 'modules = ' not in toml:
+        toml = toml.replace('[genome]', '[genome]\nmodules = ["core", "records", "agents"]', 1)
+    (root / "genome.toml").write_text(toml)
+    run(root, "wf", "new", "board")
+    run(root, "wf", "add", "board", "first")
+    run(root, "wf", "add", "board", "second")
+    # two open rows with no claimant are not held by anyone
+    assert "E021" not in run(root, "lint", "--code", "E021", "--all", ok=False).stdout
+    # claim one: one active row, still fine
+    run(root, "claim", "board-001")
+    assert "E021" not in run(root, "lint", "--code", "E021", "--all", ok=False).stdout
+    # hand-edit a second claim into the board, which is the case an index would not see
+    b = root / "docs/kb/workflows/board.md"
+    b.write_text(b.read_text()
+                 .replace("| board-002 | open |", "| board-002 | in-progress |")
+                 .replace("| board-002 | in-progress | second | — |",
+                          "| board-002 | in-progress | second | claimed-by `tester` since 2026-01-01T00:00 |", 1))
+    out = run(root, "lint", "--code", "E021", "--all", ok=False).stdout
+    assert "E021" in out and "tester" in out, out
 
 def main() -> None:
     jobs = _jobs()

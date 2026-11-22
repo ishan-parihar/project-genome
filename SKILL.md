@@ -186,6 +186,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | federation | `card` `federate` `ask --all` `resolve repo:<n>#<class>` `verify <doc> --reviewed` `upgrade [--apply]` `migrate` |
 | outline | `outline` `outline-check` |
 | estate | `installs list\|verify\|register\|unregister\|scan\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
+| transients | `tadopt <path> [--status S] [--target P] [--nothing-durable W] [--evidence E]` `transients list\|lint` |
 
 `--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place` and `card`: one compact document, ids and line ranges, for piping.
 
@@ -234,6 +235,40 @@ is the only place the trade is visible.
 
 Keep the row one row per round, appended to the same durable record the rounds already write to, so the effect
 of the loop is queryable rather than re-argued each session.
+
+## The transients register: what happens to a dated plan afterwards
+
+A dated plan or audit exists to answer one question. When the answer is in, its durable
+knowledge belongs in the core documents — and until 2026-11-22 nothing tracked whether that
+had happened. This tree held **15 dated files and 0 adoptions**, and no reader could tell a
+plan that was still live from one whose findings had already been folded away.
+
+`docs/kb/TRANSIENTS.md` is the register: one row per dated file, with the state it is in
+and, for anything terminal, where its durable knowledge landed.
+
+```bash
+genome tadopt docs/plans/2026-01-01-x.md            # open: still live
+genome tadopt docs/plans/2026-01-01-y.md --status archived --target docs/ARCHITECTURE.md
+genome tadopt docs/audit/2026-01-01-z.md --status archived --nothing-durable "scratch survey"
+genome transients list | lint
+```
+
+**The terminal gate is the whole point.** `archived` claims the durable knowledge has
+somewhere to live, so it refuses without either `--target <path>` or
+`--nothing-durable "<why>"`. A row with neither is a file deleted without saying what it
+knew, and `--nothing-durable` is a real answer rather than a loophole — it is recorded as
+evidence. Passing both is refused: they are two answers to one question.
+
+**Two gates read it, and they ask different things.** `E020` is the lint — a dated file with
+no row, a row naming a missing file, a terminal row with no disposition. It is a lint and
+not only a mint gate because agents create files with their editor, not with `genome plan`.
+`M017` is the mint gate — `genome plan` and `genome audit` refuse while any dated file is
+unadopted, and the refusal names each file and the command that fixes it. `--force
+--reason "…"` exists for a genuinely urgent mint, and the reason is printed so it lands in
+the transcript rather than only in an exit code.
+
+Why a register rather than a convention: a convention is followed until it is not, and the
+failure is invisible — the file is simply there, and nobody asks what became of it.
 
 ## The project contract: what an arriving agent reads before it can act
 

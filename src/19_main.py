@@ -118,8 +118,19 @@ def main() -> None:
     s.add_argument("--evidence"); s.add_argument("--note"); s.add_argument("--agent")
     s = add("plan", lambda a: cmd_plan(a, "plans"), "mint a dated plan")
     s.add_argument("title")
+    # M017's escape hatch. The reason is printed, not stored: a forced mint is a real
+    # decision and belongs in the transcript where the operator can see it was made, not
+    # only in an exit code nobody re-reads.
+    s.add_argument("--force", action="store_true",
+                   help="mint despite dated files with no transients row (M017)")
+    s.add_argument("--reason", default=None,
+                   help="with --force: why this mint is urgent. Printed, so it lands in the transcript")
     s = add("audit", lambda a: cmd_plan(a, "audits"), "mint a dated audit")
     s.add_argument("title")
+    s.add_argument("--force", action="store_true",
+                   help="mint despite dated files with no transients row (M017)")
+    s.add_argument("--reason", default=None,
+                   help="with --force: why this mint is urgent. Printed, so it lands in the transcript")
     s = add("archive", cmd_archive, "archive a doc (or one --section of it) with a reason")
     s.add_argument("path"); s.add_argument("--reason", required=True)
     s.add_argument("--section"); s.add_argument("--generation"); s.add_argument("--by")

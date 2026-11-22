@@ -26,6 +26,27 @@ def cmd_plan(args, role: str = "plans") -> None:
     cfg = find_cfg()
     d = cfg.require(role, f"genome {role[:-1]}")
     d.mkdir(parents=True, exist_ok=True)
+    # M017 — mint-time admission. A plan is minted into a tree that already carries dated
+    # files, and until this check existed nothing asked whether those files had reached a
+    # disposition. Minting a new one on top of an unadopted pile is how a repo ends up with
+    # fifteen plans nobody can state — which is exactly what this tree had before the
+    # transients register: 15 dated files, 0 adopted, and nothing anywhere that knew it.
+    #
+    # The check is a REFUSAL with a named fix, not a warning: a warning beside a successful
+    # mint is a warning nobody reads. `--force "<reason>"` exists for the genuinely urgent
+    # case, and the reason is printed so it lands in the transcript rather than only in the
+    # exit code.
+    unadopted = [r for r in dated_transients(cfg)
+                 if find_transient(load_transients(cfg), r) is None]
+    if unadopted and not args.force:
+        die(f"M017 {len(unadopted)} dated file(s) have no transients row — adopt them "
+            f"before minting another:\n  "
+            + "\n  ".join(f"genome tadopt {r}" for r in unadopted[:5])
+            + (f"\n  … and {len(unadopted) - 5} more" if len(unadopted) > 5 else "")
+            + "\nPass --force \"<reason>\" to mint anyway; the reason is printed.", ERR)
+    if unadopted and args.force:
+        print(f"M017 --force: minting with {len(unadopted)} unadopted dated file(s) — "
+              f"reason: {getattr(args, 'reason', None) or '(none given)'}")
     p = d / f"{today()}-{slugify(args.title)}.md"
     if p.exists():
         die(f"{cfg.rel(p)} exists — pick another title")

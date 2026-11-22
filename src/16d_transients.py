@@ -228,3 +228,30 @@ def dated_transients(cfg) -> list[str]:
             if rx.search(f.name):
                 out.append(f.relative_to(cfg.root).as_posix())
     return out
+
+def lint_agent_load(cfg) -> list[str]:
+    """E021 — no agent holds more than one active workflow row.
+
+    The protocol's third gate. A UNIQUE index would normally make this impossible, and this
+    repo has no sqlite, so the check reads the boards instead: one row per agent may be
+    `open` or `in-progress`, and a second means two claims the same agent cannot both be
+    working. It also catches rows that predate the rule or were hand-edited into a board,
+    which is the case an index would not see either.
+    """
+    d = cfg.coord(cfg.path("workflows"))
+    if not d.is_dir():
+        return []
+    held: dict[str, list[str]] = {}
+    for f in sorted(d.glob("*.md")):
+        for r in rows(f):
+            if len(r) < 4 or r[1] not in ("open", "in-progress"):
+                continue
+            who = claim_holder(r[3])
+            if who:
+                held.setdefault(who, []).append(f"{f.stem}/{r[0]} ({r[1]})")
+    out = []
+    for who, items in sorted(held.items()):
+        if len(items) > 1:
+            out.append(f"E021 {who} holds {len(items)} active workflow rows: "
+                       f"{', '.join(items)} — one agent, one active row; finish or release one")
+    return out

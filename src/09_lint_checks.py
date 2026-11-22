@@ -33,6 +33,7 @@ def lint_core(cfg: Cfg) -> list[str]:
     # alone would leave the register incomplete for every file that arrived another way,
     # which is the whole reason the check lives here rather than only in the mint path.
     out += lint_transients(cfg)
+    out += lint_agent_load(cfg)
     out += [f"W507 [paths] {k} is retired (no role uses it); `genome migrate` removes it" for k in RETIRED_PATHS
             if k in cfg.declared]
     if cfg.schema_version < 2:  # the one-dialect change: say what `genome migrate` will rewrite

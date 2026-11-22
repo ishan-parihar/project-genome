@@ -158,7 +158,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.11.22-4"
+VERSION = "2026.11.22-7"
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide
@@ -1469,6 +1469,7 @@ def lint_core(cfg: Cfg) -> list[str]:
     # alone would leave the register incomplete for every file that arrived another way,
     # which is the whole reason the check lives here rather than only in the mint path.
     out += lint_transients(cfg)
+    out += lint_agent_load(cfg)
     out += [f"W507 [paths] {k} is retired (no role uses it); `genome migrate` removes it" for k in RETIRED_PATHS
             if k in cfg.declared]
     if cfg.schema_version < 2:  # the one-dialect change: say what `genome migrate` will rewrite
@@ -3856,6 +3857,27 @@ def cmd_plan(args, role: str = "plans") -> None:
     cfg = find_cfg()
     d = cfg.require(role, f"genome {role[:-1]}")
     d.mkdir(parents=True, exist_ok=True)
+    # M017 — mint-time admission. A plan is minted into a tree that already carries dated
+    # files, and until this check existed nothing asked whether those files had reached a
+    # disposition. Minting a new one on top of an unadopted pile is how a repo ends up with
+    # fifteen plans nobody can state — which is exactly what this tree had before the
+    # transients register: 15 dated files, 0 adopted, and nothing anywhere that knew it.
+    #
+    # The check is a REFUSAL with a named fix, not a warning: a warning beside a successful
+    # mint is a warning nobody reads. `--force "<reason>"` exists for the genuinely urgent
+    # case, and the reason is printed so it lands in the transcript rather than only in the
+    # exit code.
+    unadopted = [r for r in dated_transients(cfg)
+                 if find_transient(load_transients(cfg), r) is None]
+    if unadopted and not args.force:
+        die(f"M017 {len(unadopted)} dated file(s) have no transients row — adopt them "
+            f"before minting another:\n  "
+            + "\n  ".join(f"genome tadopt {r}" for r in unadopted[:5])
+            + (f"\n  … and {len(unadopted) - 5} more" if len(unadopted) > 5 else "")
+            + "\nPass --force \"<reason>\" to mint anyway; the reason is printed.", ERR)
+    if unadopted and args.force:
+        print(f"M017 --force: minting with {len(unadopted)} unadopted dated file(s) — "
+              f"reason: {getattr(args, 'reason', None) or '(none given)'}")
     p = d / f"{today()}-{slugify(args.title)}.md"
     if p.exists():
         die(f"{cfg.rel(p)} exists — pick another title")
@@ -6142,7 +6164,35 @@ def dated_transients(cfg) -> list[str]:
         for f in sorted(d.glob("*.md")):
             if rx.search(f.name):
                 out.append(f.relative_to(cfg.root).as_posix())
-    return out# ---------------------------------------------------------------- agents commands
+    return out
+
+def lint_agent_load(cfg) -> list[str]:
+    """E021 — no agent holds more than one active workflow row.
+
+    The protocol's third gate. A UNIQUE index would normally make this impossible, and this
+    repo has no sqlite, so the check reads the boards instead: one row per agent may be
+    `open` or `in-progress`, and a second means two claims the same agent cannot both be
+    working. It also catches rows that predate the rule or were hand-edited into a board,
+    which is the case an index would not see either.
+    """
+    d = cfg.coord(cfg.path("workflows"))
+    if not d.is_dir():
+        return []
+    held: dict[str, list[str]] = {}
+    for f in sorted(d.glob("*.md")):
+        for r in rows(f):
+            if len(r) < 4 or r[1] not in ("open", "in-progress"):
+                continue
+            who = claim_holder(r[3])
+            if who:
+                held.setdefault(who, []).append(f"{f.stem}/{r[0]} ({r[1]})")
+    out = []
+    for who, items in sorted(held.items()):
+        if len(items) > 1:
+            out.append(f"E021 {who} holds {len(items)} active workflow rows: "
+                       f"{', '.join(items)} — one agent, one active row; finish or release one")
+    return out
+# ---------------------------------------------------------------- agents commands
 
 def agent_id(args) -> str:
     return getattr(args, "agent", None) or os.environ.get("GENOME_AGENT_ID") or os.environ.get("KB_AGENT_ID") \
@@ -9978,8 +10028,19 @@ def main() -> None:
     s.add_argument("--evidence"); s.add_argument("--note"); s.add_argument("--agent")
     s = add("plan", lambda a: cmd_plan(a, "plans"), "mint a dated plan")
     s.add_argument("title")
+    # M017's escape hatch. The reason is printed, not stored: a forced mint is a real
+    # decision and belongs in the transcript where the operator can see it was made, not
+    # only in an exit code nobody re-reads.
+    s.add_argument("--force", action="store_true",
+                   help="mint despite dated files with no transients row (M017)")
+    s.add_argument("--reason", default=None,
+                   help="with --force: why this mint is urgent. Printed, so it lands in the transcript")
     s = add("audit", lambda a: cmd_plan(a, "audits"), "mint a dated audit")
     s.add_argument("title")
+    s.add_argument("--force", action="store_true",
+                   help="mint despite dated files with no transients row (M017)")
+    s.add_argument("--reason", default=None,
+                   help="with --force: why this mint is urgent. Printed, so it lands in the transcript")
     s = add("archive", cmd_archive, "archive a doc (or one --section of it) with a reason")
     s.add_argument("path"); s.add_argument("--reason", required=True)
     s.add_argument("--section"); s.add_argument("--generation"); s.add_argument("--by")
