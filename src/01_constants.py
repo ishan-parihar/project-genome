@@ -52,10 +52,15 @@ DEFAULT_PATHS = {
     # agents
     "feed": "docs/kb/feed.md",
     "workflows": "docs/kb/workflows",
+    # core: the lifecycle register for dated plans and audits. It answers "was this
+    # transient file adopted, and where did its durable knowledge land?" — the question a
+    # dated plan or audit leaves behind when its work is done. Without it a dated file is
+    # either silently kept or silently deleted, and nothing can tell which happened.
+    "transients": "docs/kb/TRANSIENTS.md",
 }
 MODULE_ROLES = {
     "core": ["agents", "state", "entry", "register", "ledger", "worklog", "asks", "plans",
-             "audits", "runbook", "archive", "readme", "docs"],
+             "audits", "runbook", "archive", "readme", "docs", "transients"],
     "records": ["decisions", "regressions", "records_index"],
     "research": ["evidence", "hypotheses", "quarantine", "prereg"],
     "ops": ["ownership_map"],
@@ -99,7 +104,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.11.21-4"
+VERSION = "2026.11.22-4"
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide

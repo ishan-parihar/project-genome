@@ -190,6 +190,21 @@ def main() -> None:
     s.add_argument("target", nargs="?", help="show/lint: a KB name or path (omit for the cwd's KB)")
     s.add_argument("--all", action="store_true", help="lint: every registered KB")
 
+    s = add("tadopt", cmd_tadopt,
+            "adopt a dated plan or audit into the transients register, so the lifecycle gate stops naming it")
+    s.add_argument("path", help="the dated file, relative to the repo or absolute inside it")
+    s.add_argument("--status", default=None,
+                   help=f"one of {', '.join(TRANSIENT_STATUSES)} (default: open)")
+    s.add_argument("--target", default=None,
+                   help="archived: the path the durable knowledge landed in")
+    s.add_argument("--nothing-durable", dest="nothing_durable", default=None,
+                   help="archived: state that nothing was durable, with the reason")
+    s.add_argument("--evidence", default=None, help="a token or note supporting the status")
+
+    s = add("transients", cmd_transients,
+            "the lifecycle register for dated plans and audits: list | lint")
+    s.add_argument("transients_cmd", nargs="?", default="list", choices=["list", "lint"])
+
     s = add("fleet", cmd_fleet, "every genomic KB in one view: list | upgrade | lint (dry run first)")
     s.add_argument("fleet_cmd", nargs="?", default="list", choices=["list", "upgrade", "lint"])
     s.add_argument("target", nargs="?", help="upgrade/lint: scope to these KB names or paths")

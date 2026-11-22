@@ -27,6 +27,12 @@ def lint_core(cfg: Cfg) -> list[str]:
     # about git, not an option, so it runs everywhere too.
     out += lint_dir_names(cfg)
     out += lint_tracked_but_ignored(cfg)
+    # E020: every dated plan and audit has a transients row, and every terminal row says
+    # where its durable knowledge went. This is a LINT and not only a mint gate because
+    # agents create files with their editor, not with `genome plan` — a gate on the command
+    # alone would leave the register incomplete for every file that arrived another way,
+    # which is the whole reason the check lives here rather than only in the mint path.
+    out += lint_transients(cfg)
     out += [f"W507 [paths] {k} is retired (no role uses it); `genome migrate` removes it" for k in RETIRED_PATHS
             if k in cfg.declared]
     if cfg.schema_version < 2:  # the one-dialect change: say what `genome migrate` will rewrite
