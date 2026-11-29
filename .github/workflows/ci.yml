@@ -1,0 +1,47 @@
+# CI — dispatch-only gate (safe.yml pattern for a private repo, minutes bill).
+#
+# Every `run:` line below is one check this repo's own tree defines, measured on a
+# clean checkout of origin/main (bdc8228) with python3 3.14 and no build, no
+# node_modules, no network, no browser. Each line is a command the operator ran
+# and saw exit 0.
+#
+# DELIBERATELY NOT IN THIS WORKFLOW (known failures, reported on the PR instead):
+#   scripts/check_suite_counts.py — exit 1, pre-existing AGENTS.md count drift
+#     ("the Gate code block: says 70, the code has 73"). A real repo defect, out of
+#     scope for a one-file change; no step here is allowed to go red for it.
+#   scripts/test_package.py — exit 1 on a clean checkout (needs `uv build` first);
+#     with a wheel built it reaches 9/10, and the one remaining FAIL is that same
+#     count drift surfacing through sdist_ships_the_files_its_own_suites_need.
+#   scripts/test_package_modes.py — exit 124 (timed out; needs dist/ rebuilt).
+#   scripts/docs/validate.sh — exit 1, a foreign fixture checking a `doc` skill.
+#   evals/grade.py — exit 1, a grader driver that needs argv, not a check.
+#   scripts/mutation_check.py — needs a throwaway worktree, side-effecting.
+name: CI
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build is byte-stable
+        run: python3 scripts/build.py --check
+      - name: Genome self-lint
+        run: python3 scripts/genome lint
+      - name: CLI suite
+        run: python3 scripts/test_genome.py
+      - name: Docs gate
+        run: python3 scripts/check_docs_lint.py
+      - name: Installer structure
+        run: python3 scripts/check_ps1.py
+      - name: Command map
+        run: python3 scripts/check_command_map.py
+      - name: Code frontier
+        run: python3 scripts/check_code_frontier.py
+      - name: Outline languages
+        run: python3 scripts/probe-outline-languages.py
