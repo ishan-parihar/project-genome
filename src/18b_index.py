@@ -1,4 +1,6 @@
 # ---------------------------------------------------------------- index and graph
+# `atlas` and `place --file` walk the tree; 18b is concatenated after 09b, but a re-export is not a contract.
+import os
 
 # `.genome/index.db` is a cache: sections (FTS5, BM25), entities and typed edges, rebuilt incrementally from content
 # hashes. Delete it and the next command rebuilds it identically. Nothing here is a source of truth.
@@ -14,7 +16,13 @@ def open_index(cfg: Cfg):
     import sqlite3
     p = index_path(cfg)
     p.parent.mkdir(exist_ok=True)
-    con = sqlite3.connect(p)
+    # WAL + a long busy timeout: without them a reader that holds the DB while another
+    # agent writes raises `database is locked` at once, and the default rollback journal
+    # makes the `ask --index` and the parallel `refresh_index` writers mutually exclusive
+    # for the whole index. Measured 2026-12-02 on this repo: index.db is ~200 kB, 8 repos.
+    con = sqlite3.connect(p, timeout=30.0)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA busy_timeout=30000")
     if con.execute("pragma user_version").fetchone()[0] != INDEX_VERSION:
         for t in ("docs", "sec", "ent", "ent_fts", "edges"):
             con.execute(f"drop table if exists {t}")
@@ -38,6 +46,17 @@ def file_sha(p: Path) -> str:
 
 
 def refresh_index(cfg: Cfg, con) -> dict:
+    """Bring the cache in line with the working tree.
+
+    Rebuild under the index's own lock: a second `ask --index` while the first is
+    refreshing opens the DB between its `DROP` and its `INSERT` and reads an empty
+    answer with no error, which reads as "nothing matches" rather than "I raced".
+    """
+    with Guarded(index_path(cfg)):
+        return _refresh_index_locked(cfg, con)
+
+
+def _refresh_index_locked(cfg: Cfg, con) -> dict:
     """Bring the cache in line with the working tree. Only changed files are re-read."""
     stats = {"sections": 0, "entities": 0, "removed": 0, "embedded": 0}
     have = dict(con.execute("select path, sha from docs"))
@@ -300,10 +319,14 @@ def find_cycles(out: dict[str, set[str]]) -> list[list[str]]:
     return res
 
 
-def open_triads(und: dict[str, set[str]], limit: int, keep=None) -> list[tuple[str, str, list[str]]]:
-    """Pairs (A, C) with no edge between them that share neighbours B: the unseen connection worth testing (ABC discovery)."""
+def open_triads(und: dict[str, set[str]], limit: int, keep=None, max_degree: int = 0) -> list[tuple[str, str, list[str]]]:
+    """Pairs (A, C) with no edge between them that share neighbours B: the unseen connection worth testing (ABC discovery).
+    `max_degree` drops a hub B (degree above the cap) as a via-node: a mechanism that touches everything
+    explains everything and predicts nothing."""
     shared: dict[tuple[str, str], list[str]] = {}
     for b, ns in und.items():
+        if max_degree and len(ns) > max_degree:
+            continue
         ns = sorted(ns)
         for i, a in enumerate(ns):
             for c in ns[i + 1:]:
@@ -315,6 +338,26 @@ def open_triads(und: dict[str, set[str]], limit: int, keep=None) -> list[tuple[s
 
 def label(info: dict[str, dict], i: str) -> str:
     return f"{i} {info[i]['title'][:50]}".rstrip() if i in info else i
+
+
+def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
+    """direction of each edge, from the `claim` entities that carry it. An edge with no claim behind it is
+    absent from the map, so `--signed` treats it as compatible rather than as a conflict."""
+    if "claim" not in kind_specs(cfg):
+        return {}
+    ents, _ = load_entities(cfg)
+    out: dict[tuple[str, str], str] = {}
+    for e in ents.values():
+        if e["kind"] != "claim":
+            continue
+        d = e["fields"].get("direction")
+        if not d or d in ("unclear", "mixed", "associated"):
+            continue
+        for t in e["rels"].get("subject", []):
+            out[(e["id"], t)] = d
+        for t in e["rels"].get("object", []):
+            out[(t, e["id"])] = d
+    return out
 
 
 def cmd_graph(args) -> None:
@@ -374,9 +417,22 @@ def cmd_graph(args) -> None:
         bs = [(a, b) for a, b in find_bridges(und) if crosses(a, b)]
         res, text = bs, [f"{label(info, a)} — {label(info, b)}" for a, b in bs] or ["no bridges"]
     elif q == "gaps":
-        tr = open_triads(und, args.top, crosses if args.across else None)
+        tr = open_triads(und, args.top, crosses if args.across else None, args.max_degree)
+        if args.signed:
+            pol = polarity(cfg, und)
+            kept = []
+            for a, c, bs in tr:
+                ok = [b for b in bs if not pol.get((a, b)) or not pol.get((b, c)) or pol[(a, b)] == pol[(b, c)]]
+                if ok:
+                    kept.append((a, c, ok))
+            tr = kept
         res = [{"a": a, "c": c, "via": bs} for a, c, bs in tr]
-        text = [f"{label(info, a)}  ?—?  {label(info, c)}   via {', '.join(bs[:4])}" for a, c, bs in tr] or ["no open triads"]
+        note = []
+        if args.max_degree:
+            note = [f"via-nodes above degree {args.max_degree} suppressed as hubs"]
+        if args.signed:
+            note += ["signed: a via-node whose two edges point opposite ways is dropped (an inhibitor and an activator of the same pathway are not the same bridge)"]
+        text = note + ([f"{label(info, a)}  ?—?  {label(info, c)}   via {', '.join(bs[:4])}" for a, c, bs in tr] or ["no open triads"])
     else:
         die("graph query: neighbors | path | hubs | cycles | bridges | gaps")
     if args.json:
@@ -386,7 +442,11 @@ def cmd_graph(args) -> None:
 
 
 def cmd_place(args) -> None:
-    """Where does this text land: candidate kinds, nearest entities, proposed edges. Nothing is written."""
+    """Where does this land. Two questions, one command: `place "<text>"` places a THING (kinds,
+    nearest entities, proposed edges) and `place --file <name>` places a FILE (which directory
+    owns it, what it must be named, and when something like it already exists). Nothing is written."""
+    if getattr(args, "file", None):
+        return _place_file(args)
     cfg = find_cfg()
     text = " ".join(args.text)
     con = open_index(cfg)
@@ -427,6 +487,94 @@ def cmd_place(args) -> None:
     for (kd, tid, ttl), rels in by_target.items():
         print(f"  edge: new {kd} → {tid} ({ttl[:40]}) via {' | '.join(rels)}")
     print("then: `genome new <kind> …` and `genome link <new> <relation> <target>`")
+
+# `place --file` answers "where does a file named `plan` belong", a different question from
+# "where does this text land". Both are where-does-this-go, so they share a command: `--file`
+# picks the branch rather than adding one.
+ROLE_HINTS = {          # role → (what belongs there, how it must be named)
+    "plans": ("a dated plan: what will be attempted, and what would falsify it", "{YYYY-MM-DD}-{slug}.md"),
+    "audits": ("a dated audit: what was found, and the evidence for each finding", "{YYYY-MM-DD}-{slug}.md"),
+    "decisions": ("a decision record: the ruling, the alternative rejected, and why", "{PREFIX}-NNN.md (e.g. AD-001)"),
+    "regressions": ("a defect that must never come back, with the check that catches it", "{PREFIX}-NNN.md (e.g. RG-001)"),
+    "asks": ("an open question the operator must answer", "Q-NN.md"),
+    "hypotheses": ("a hypothesis with its falsifier declared before the run", "{PREFIX}-NNN.md"),
+    "prereg": ("a frozen pre-registration: the spec, before the data exists", "{PREFIX}-NNN.md"),
+    "scripts": ("a command an operator or a check runs", "{slug}.py, {slug}.sh"),
+    "docs": ("prose a reader needs: what a thing is, or how to operate it", "{slug}.md"),
+    "state": ("the durable handoff: what is true now", "STATE.md (generated, never hand-edited)"),
+    "worklog": ("an append-only dated entry", "the worklog file itself (never a new file)"),
+}
+_SUFFIX_ROLES = ((".py", "scripts"), (".sh", "scripts"), (".ps1", "scripts"), (".md", "docs"), (".toml", "root"))
+
+
+def _tok(text: str) -> set[str]:
+    """Words of a name, camelCase and snake_case split: `validateXML` is two words, not one."""
+    return {t for t in text.lower().replace("-", " ").replace("_", " ").replace(".", " ").split() if len(t) >= 3}
+
+
+def place_file_rows(cfg, name: str) -> list[dict]:
+    """The directories that own a file named `name`, ranked by how well they fit.
+
+    Ranked, not deduced: a `validate-xml.py` matches both `scripts` (it is a command) and
+    `docs` (its name says nothing about either), so the answer is a list with the fit named.
+    A repo with no directory policy still gets its [paths] roles ranked for it, because
+    `dir_roles` merges the derived roles under the declared ones.
+    """
+    roles = dir_roles(cfg)
+    toks = _tok(name)
+    rows: list[dict] = []
+    for rel, role in sorted(roles.items()):
+        if not rel:
+            continue
+        rtoks = {role} | (_tok(role) or _tok(rel))
+        hit = len(toks & rtoks)
+        why = f"holds {role}" if hit else f"role `{role}`"
+        hint = ROLE_HINTS.get(role) or ROLE_HINTS.get(rel) or ("—", "{slug}.md")
+        rows.append({"dir": rel + "/", "role": role, "score": hit, "why": why,
+                     "naming": hint[1], "content": hint[0]})
+    # the file's own extension names a kind: a .py is a command, a .md is prose. That is the
+    # strongest signal there is, so it outranks every name coincidence.
+    for ext, kind in _SUFFIX_ROLES:
+        if name.lower().endswith(ext):
+            for r in rows:
+                if r["role"] == kind:
+                    r["score"] += 4
+                    r["why"] += f" (a {ext} file is {kind})"
+                    break
+    return sorted(rows, key=lambda r: (-r["score"], r["dir"]))
+
+
+def place_duplicates(cfg, name: str) -> list[str]:
+    """Files that already answer what this one would: at least half of one side's words shared."""
+    toks = _tok(name)
+    if not toks:
+        return []
+    out: list[str] = []
+    for f in _files_under(cfg, ""):
+        b = _tok(f.rsplit("/", 1)[-1])
+        if b and (len(toks & b) * 2 >= min(len(toks), len(b))):
+            out.append(cfg.rel(cfg.root / f))
+    return sorted(out)[:3]
+
+
+def _place_file(args) -> None:
+    cfg = find_cfg()
+    name = args.file
+    rows = place_file_rows(cfg, name)[:4]
+    dupes = place_duplicates(cfg, name)
+    if args.json:
+        jprint({"name": name, "candidates": rows, "near_duplicates": dupes})
+        return
+    print(f"where does a file named `{name}` belong")
+    for r in rows:
+        print(f"  {r['dir']:24} {r['role']:12} {r['score']:>2}  {r['why']}")
+    if rows:
+        print(f"  name it {rows[0]['naming']}, and it holds {rows[0]['content']}")
+    for d in dupes:
+        print(f"  near-duplicate: `{d}` — link to it, or say in the new file why both exist")
+    if not cfg.get("ops", "dir_roles"):
+        print("  (no ops.dir_roles declared: add it to name the directory that owns this picture)")
+
 
 
 def cmd_index(args) -> None:
@@ -486,3 +634,121 @@ def cmd_impact(args) -> None:
         print(f"hop {i}" + ("" if i == 1 else f" (after hop {i - 1} is quarantined)"))
         for (s, t), ids in h.items():
             print(f"  {','.join(ids)}  →  genome move {','.join(ids)} {s} --evidence {t}" if s[0] != "(" else f"  {','.join(ids)}  {s}")
+
+
+def dir_roles(cfg) -> dict[str, str]:
+    """ops.dir_roles as {subtree → role}, with the derived roles merged UNDER it.
+
+    The declared map wins: a repo that has written a policy gets exactly the policy it
+    wrote, the way `legal_root_files` honours ops.root_files. The derived half adds the
+    genome's own role directories, so `atlas` still says what a role dir IS on a repo
+    that never heard of dir_roles.
+    """
+    out: dict[str, str] = {}
+    for r, p in cfg.paths.items():
+        if not p:
+            continue
+        rel = cfg.rel(Path(str(p))).rstrip("/")
+        # a FILE role (AGENTS.md for `agents`) names a file, not a directory: putting it in
+        # this map makes `atlas` list `AGENTS.md/` as a directory and `place --file` rank a
+        # file as a home. Only a role that IS a directory belongs here.
+        if rel and "/" not in rel and rel and (cfg.root / rel).is_dir():
+            out[rel] = r
+    # `scripts` is a place every repo has and `place --file` must answer for, yet no genome
+    # [paths] role claims it — the roles describe what genome manages, not every directory a
+    # build lives in. Without this, `place --file validate-xml.py` ranks only the [paths]
+    # dirs, names docs/ for a script, and its own naming hint ("{slug}.py") points nowhere.
+    # Read it from what the repo already declared: ops.code_roots when written, else the
+    # conventional dir when it exists on disk. A declared dir_roles entry overrides both.
+    src_root = None
+    for c in (cfg.get("ops", "code_roots") or []):
+        rel = cfg.rel(Path(str(c))).rstrip("/")
+        if rel and (cfg.root / rel).is_dir():
+            src_root = rel
+            break
+    if src_root is None and (cfg.root / "scripts").is_dir():
+        src_root = "scripts"
+    if src_root:
+        out.setdefault(src_root, "scripts")
+    out.update({k: v for k, v in (cfg.get("ops", "dir_roles") or {}).items()})
+    return out
+
+
+def _owner_of(cfg, rel: str, roles: dict[str, str], globs) -> str:
+    """Who owns this subtree: ops.owner_globs wins, then the nearest declaring role."""
+    if globs:
+        for g, owner in globs.items():
+            if gmatch(rel, str(g), cfg):
+                return str(owner)
+    for d in [rel] + ["/".join(rel.split("/")[:i]) for i in range(len(rel.split("/")) - 1, 0, -1)]:
+        if d in roles:
+            return roles[d]
+    return "—"
+
+
+def _files_under(cfg, rel: str) -> list[str]:
+    if not rel:
+        return [f for f in sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard", "-z").split("\0") if f]
+    f = sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard", "-z", "--", rel).replace("\0", "\n")
+    return [x for x in f.splitlines() if x and (cfg.root / x).exists() and not x.lower().endswith(tuple(HEAVY_DIRS))]
+
+
+def role_homes(cfg) -> set[Path]:
+    return {Path(str(cfg.path(r))).resolve() for r in cfg.paths}
+
+
+def atlas_rows(cfg, base: str, depth: int) -> list[dict]:
+    """One row per directory under `base`, to `depth`: role, live files, entrypoints, owner.
+
+    Read-only and derived: the role is what the repo DECLARED (ops.dir_roles or a role
+    path), the owner is who answers for it (ops.owner_globs), and the counts come from
+    `git ls-files` so an ignored build dir never inflates them. Nothing here is stored,
+    so there is no zone to drift.
+    """
+    roles = dir_roles(cfg)
+    globs = cfg.get("ops", "owner_globs") or {}
+    auto = cfg.get("ops", "code_globs") or []
+    root = (cfg.root / base).resolve() if base else cfg.root.resolve()
+    rows: list[dict] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        # a dot dir is state (`.pytest_cache`, `.venv`) or tool output (`dist/` is not, so
+        # it stays): a map that lists every cache dir hides the directories a reader
+        # actually asks about.
+        dirnames[:] = sorted(d for d in dirnames
+                             if d not in HEAVY_DIRS and not d.startswith((".", "__")))
+        d = Path(dirpath)
+        rel = cfg.rel(d) if d != cfg.root else ""
+        # how deep, counted FROM `base`: `--path docs --depth 1` asks for docs' children,
+        # so the bound is the depth inside the subtree, not the depth of the whole path.
+        sub = "" if not base else rel[len(base.rstrip("/")):].lstrip("/")
+        if sub.count("/") >= depth - (1 if base else 0) and not (base and rel == base.rstrip("/")):
+            dirnames[:] = []
+            continue    # `--path names its own row always, then `depth` levels under it
+        if rel and (d.resolve() in role_homes(cfg) or rel in roles) and base and rel != base.rstrip("/"):
+            continue    # asked for a subtree: a role dir inside it is a column, not a folder
+        # the root row counts files AT the root, not the whole tree: a "198" under a dot
+        # is the repo total, and a reader comparing two rows would compare a sum to a part.
+        files = _files_under(cfg, rel) if rel else [f for f in _files_under(cfg, "") if "/" not in f]
+        rows.append({
+            "path": (rel + "/") if rel else ".",
+            "role": roles.get(rel, "—") if rel else "root",
+            "files": len(files),
+            "entrypoints": sum(1 for f in files if f.lower().endswith((".py", ".sh", ".ps1"))
+                               and any(gmatch(f, g, cfg) for g in auto)) if auto else 0,
+            "owner": _owner_of(cfg, rel, roles, globs),
+        })
+    return rows
+
+
+def cmd_atlas(args) -> None:
+    """The directory map: one line per directory, the role it plays and who owns it. Nothing is written."""
+    cfg = find_cfg()
+    rows = atlas_rows(cfg, getattr(args, "path", "") or "", args.depth or 2)
+    if args.json:
+        jprint({"root": cfg.root.name, "rows": rows})
+        return
+    print(f"{'directory':32} {'role':12} {'files':>6} {'entry':>6}  owner")
+    for r in rows:
+        print(f"{r['path'][:32]:32} {r['role'][:12]:12} {r['files']:>6} {r['entrypoints']:>6}  {r['owner']}")
+    print(f"{len(rows)} director{'y' if len(rows) == 1 else 'ies'} — roles come from ops.dir_roles and the "
+          f"[paths] role map, owners from ops.owner_globs; `genome place --file <path>` names a canonical home")

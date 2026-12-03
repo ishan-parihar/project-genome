@@ -1,6 +1,8 @@
 # ---------------------------------------------------------------- constants
 
-JSON_CMDS = {"ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact"}  # commands with a --json form
+import json
+JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
+            "close", "installs", "kb", "transients", "wf", "feed", "wake"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
@@ -104,7 +106,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.11.22-7"
+VERSION = "2026.12.02-83"
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide
@@ -177,15 +179,19 @@ CONFIG_KEYS = {
     "federation": {"repos", "cache", "status_into", "exclude"},
     "index": {"embed"},
     "drift": {"mode", "paths", "warn_until"},
-    "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist", "dated_pattern",
+    "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist",
+             "context_bytes", "context_for", "dated_pattern",
              "emitters", "gate", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
-             "resume_lines", "toc_lines", "vendored_cli_patch", "wake_lines", "worklog_form", "worklog_index", "worklog_width"},
+             "resume_lines", "toc_lines", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
+             "worklog_index", "worklog_width"},
+    "agents": {"claim_ttl_minutes"},
     "records": {"archive", "mode", "prefix", "recon_hours", "width", "zones", "required", "governed_by"},
     "research": {"classes", "figure_pattern", "hyp_prefix", "hyp_statuses", "surfaces", "quarantine_surfaces"},
     "ops": {"bulk_allow", "bulk_globs", "code_globs", "code_roots", "jobs", "link_prefixes", "link_surfaces",
             "max_bytes", "owner_exempt", "owner_globs", "py_paths", "secrets", "root_files", "dir_suffixes",
             "dir_requires", "dir_globs", "stale_terms", "stale_exempt", "external_ok",
-            "dir_name_patterns", "dir_name_exempt"},
+            "dir_name_patterns", "dir_name_exempt", "dir_roles", "max_flat_files", "forbid_db_tracked",
+            "doc_dup_threshold"},
     # `app` is the language-agnostic application/system-integrity declaration. A repo
     # writes what its toolchain IS (python, cargo, npm...) and genome runs the check
     # that toolchain defines, instead of the operator hand-writing one shell string
@@ -198,7 +204,7 @@ CONFIG_KEYS = {
     # `genome init --surface` scaffolds writes; `state` moves by `genome seed
     # --reviewed`; a `custom.<name>` table extends the registry without forking the CLI.
     "project": {"surfaces", "state", "custom"},
-    "docs": {"required", "sections", "max_lines", "require_toc"},
+    "docs": {"required", "sections", "max_lines", "min_lines", "require_toc"},
     "outline": {"zones"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
@@ -233,9 +239,30 @@ def today() -> str:
 
 DIE_PREFIX = ""  # context for an error raised deep in a loop (e.g. "batch line 3: ")
 
+JSON_ON = False  # set by `main()` once it knows `--json` was passed; `die()` reads it
+
+
+def json_mode(on: bool) -> None:
+    """Remember the mode for the rest of this process."""
+    global JSON_ON
+    JSON_ON = bool(on)
+
+
 
 def die(msg: str, code: int = 1):
-    print(f"genome: {DIE_PREFIX}{msg}", file=sys.stderr)
+    """Fail. Under `--json` the failure is a JSON document on STDOUT, not prose on stderr.
+
+    A caller doing `genome lint --json | jq .errors` got nothing but a broken pipe when
+    the command died: `die()` wrote text to stderr, which `jq` does not read, so the
+    pipeline looked like an empty result rather than a failure. Measured 2026-12-02
+    over every command in JSON_CMDS on a fresh repo: 7 of 13 emitted no stdout on error.
+    The envelope keeps the exit code, so a shell still sees the failure — only the
+    channel changes, and only when the caller asked for one document.
+    """
+    if JSON_ON:
+        print(json.dumps({"error": f"{DIE_PREFIX}{msg}", "exit_code": code}, sort_keys=True))
+    else:
+        print(f"genome: {DIE_PREFIX}{msg}", file=sys.stderr)
     raise SystemExit(code)
 
 
@@ -248,6 +275,25 @@ def sh(root: Path, *cmd: str, timeout: int = 30) -> str:
         return subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout).stdout
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return ""
+
+
+def sh_checked(root: Path, *cmd: str, timeout: int = 30) -> tuple[int, str, str]:
+    """`sh` for a command whose failure is itself the fact the caller must report.
+
+    `sh` swallows a non-zero exit and returns stdout, which is right for a
+    command whose failure means "nothing to report". It is wrong for git
+    inside a broken checkout: measured 2026-12-02, `genome wake` printed
+    `(0 dirty)` while `git status` exited 128 because `.git/config` carried a
+    stale `core.worktree`. A caller that cannot tell an empty result from an
+    error prints a clean lie, so the return code and stderr travel with it.
+    """
+    try:
+        r = subprocess.run(cmd, cwd=root, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except FileNotFoundError:
+        return 127, "", f"{cmd[0]}: not found"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"{cmd[0]}: timed out after {timeout}s"
 
 
 def atomic_write(p: Path, text: str) -> None:

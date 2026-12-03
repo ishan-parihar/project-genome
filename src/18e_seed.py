@@ -12,7 +12,6 @@
 # it, which is what lets 64 live repositories upgrade the CLI without going red.
 
 import re as _re
-from pathlib import Path as _Path
 
 
 def seed_surfaces(cfg) -> dict[str, dict]:
@@ -65,25 +64,12 @@ def seed_required_docs(cfg, surfaces: dict | None = None) -> dict[str, tuple[str
     return {p: tuple(s) for p, s in sections.items()}
 
 
-def _seed_lines(text: str) -> list[str]:
-    """Lines with the generated zones blanked, so a zone body is never read as prose."""
-    body = text
-    for _, (_, content) in _zones(text).items():
-        body = body.replace(content, "")
-    return body.splitlines()
-
-
-def _zones(text: str) -> dict[str, tuple[str, str]]:
-    """{zone name: (sha, body)} — a dict, because a caller reads the bodies to blank them."""
-    return {m.group(1): (m.group(2), m.group(3)) for m in ZONE_RE.finditer(text)}
-
-
 def _section_names(lines: list[str]) -> set[str]:
     return {_re.sub(r"\s+", " ", ln.lstrip("# ").strip().lower()) for ln in lines if ln.startswith("#")}
 
 
 def lint_seed(cfg) -> list[str]:
-    """E659/E660/W656/W657: the project contract a repo declares, kept true.
+    """E659/E660/W659/W660: the project contract a repo declares, kept true.
 
     The four states a seeded project's foundation can be in, and why each is an error
     rather than a warning:
@@ -127,7 +113,7 @@ def lint_seed(cfg) -> list[str]:
         if SEED_MARK in text:
             out.append(f"{err}659 {path} still carries `{SEED_MARK}` — run `genome seed` "
                        f"after replacing its scaffold statements with project-specific content")
-        lines = _seed_lines(text)
+        lines = blank_zones(text).splitlines()
         names = _section_names(lines)
         # A required section is satisfied by its heading OR by a table whose header
         # column carries it. The scaffold's runbook answers "commands" and "environment
@@ -166,7 +152,7 @@ def lint_seed(cfg) -> list[str]:
                        f"docs/ARCHITECTURE.md verification map — a claim no check proves is a statement")
         # a check that names a path which does not exist is a declaration pointing at nothing
         evidence_col = 4
-        for ln in _seed_lines(arch):
+        for ln in blank_zones(arch).splitlines():
             cells = ln.split("|")
             if len(cells) > evidence_col and _re.search(r"`[\w./-]+", cells[evidence_col]):
                 for tok in _re.findall(r"`([\w./@+-]+)`", cells[evidence_col]):

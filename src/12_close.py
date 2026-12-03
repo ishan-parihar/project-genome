@@ -92,10 +92,47 @@ def collapse_paths(files: list[str], excluded: list[str], prefix: str = "") -> l
     return out
 
 
+def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
+    """Did THIS session actually write a worklog entry?
+
+    A changed path is not a written entry. Measured 2026-12-02 on a fresh
+    `genome init`: the path list holds the worklog because the scaffold CREATED
+    it, so the old `bool(entries)` tick printed `[x] worklog entry written` while
+    the file was still the three-line template (`WORKLOG_TPL`) the tool itself
+    wrote. For a file-form worklog the question is the file's own diff, and
+    for a dir-form one it is whether a new entry line appeared.
+    """
+    if not entries:
+        return False
+    wl = str(cfg.path("worklog"))
+    if wl.endswith(".md"):
+        f = cfg.root / wl
+        if not f.exists():
+            return False
+        d = sh(cfg.root, "git", "diff", "HEAD", "--", wl, timeout=60) + sh(cfg.root, "git", "diff", "--cached", "--", wl, timeout=60)
+        if any(l.startswith("+") and not l.startswith("+++") for l in d.splitlines()):
+            return True
+        # untracked: content beyond the template the scaffold wrote
+        body = f.read_text()
+        return bool(body.strip()) and "Append-only:" not in body.splitlines()[0]
+        
+
+
 def cmd_close(args) -> None:
     """Mechanical iteration close: emit, lint, secrets, gate; print the judgement left."""
     cfg = find_cfg()
     red = False
+    findings = run_lint(cfg) if "records" in cfg.modules else []
+    unapplied = [f for f in findings if f.startswith("W013")]
+    if unapplied and not getattr(args, "allow_unapplied", False):
+        # `logged != adopted`. A ruling recorded without an owner it amends is
+        # invisible to every later session, so closing over one publishes a decision
+        # nobody acts on. 2026-12-02, Walkthrough 3: close printed `green`, exit 0.
+        red = True
+        print("cannot close: a ruling is logged but not applied")
+        for f in unapplied:
+            print("  " + f)
+        print("  fix: `genome q apply <QID> --applied <owner path>`, or --allow-unapplied to close anyway")
     if cfg.get("card", "privacy") == "local" and is_git(cfg) and sh(cfg.root, "git", "remote").strip():
         die("privacy = \"local\" and this repo has a git remote: subjective data never leaves the machine. "
             "Remove the remote (`git remote remove <name>`) or change [card] privacy deliberately.", ERR)
@@ -118,6 +155,10 @@ def cmd_close(args) -> None:
     print(f"lint   {', '.join(counts)}")
     for f in errs[:20]:
         print(f"       {f}")
+    # The cache `wake` reads for its [app] verdict: this command ran the build/test
+    # phases for real, so it is the one that may name the verdict for them.
+    if "integrity" in cfg.modules:
+        write_app_cache(cfg, lint, head_sha(cfg))
     red |= bool(errs)
     manuals = list(manual_docs(cfg))  # the judgement the drift check cannot make: did this change alter a manual?
     if manuals:
@@ -155,9 +196,17 @@ def cmd_close(args) -> None:
     wl_index = cfg.rel(worklog_index(cfg)) if worklog_numbered(cfg) else None  # a re-emitted index is not an entry
     status = dict((p, st) for st, p in changed_paths(cfg))
     entries = [p for p in paths if p.startswith(wl) and p != wl_index and not status.get(p, " ").startswith("R")]
-    checks.append(("worklog entry written", bool(entries)))  # a renamed old entry is not this session's entry
+    # A `.gitkeep` is an empty directory's placeholder, not an entry. Measured 2026-12-02
+    # on a fresh `genome init`: `close` ticked `[x] worklog entry written` while the
+    # worklog was still `genome init`'s three-line template, so the checklist told a
+    # session its iteration was logged when nothing had been written.
+    wl_body = _worklog_gained(cfg, entries)
+    checks.append(("worklog entry written", _worklog_gained(cfg, entries)))  # a renamed old entry is not this session's entry
     rec_dirs = [cfg.paths[r].rstrip("/") for r in ("decisions", "regressions")] if "records" in cfg.modules else []
-    touched = [p for p in paths if any(p.startswith(d) for d in rec_dirs)]
+    # `.gitkeep` and a record's empty scaffolding are not records: counting them made the
+    # checklist claim "records changed (2)" on a repo whose only change was the scaffold.
+    touched = [p for p in paths if any(p.startswith(d) for d in rec_dirs) and p != ".gitkeep"
+               and Path(p).name != ".gitkeep" and (cfg.root / p).suffix == ".md"]
     if touched:
         ids = [r["id"] for p in touched if (cfg.root / p).is_file() and (r := parse_record(cfg, cfg.root / p))]
         text = "\n".join(read(cfg.root / e) for e in entries)
@@ -180,6 +229,14 @@ def cmd_close(args) -> None:
     if skipped:
         print(f"  ({skipped} path(s) left out by core.never_commit)")
     print(f"\nclose: {'RED — fix before commit' if red else 'green'}")
+    if getattr(args, "json", False):
+        # One document for the caller that runs close in a pipeline. Measured 2026-12-02:
+        # `close` had no `--json`, so an agent had to parse the checklist prose to learn the
+        # verdict, and the same numbers were already computed here.
+        jprint({"red": red, "errors": [f[5:] for f in errs[:20]], "warnings": len(warns),
+               "unapplied": [f[5:] for f in unapplied], "named": named, "misplaced": sorted(misplaced),
+               "checks": [{"check": t, "ok": ok} for t, ok in checks],
+               "exit_code": ERR if red else 0})
     raise SystemExit(ERR if red else 0)
 
 

@@ -15,6 +15,8 @@ import traceback
 from pathlib import Path
 
 G = str(Path(os.environ.get("GENOME_UNDER_TEST") or Path(__file__).with_name("genome")))
+# This repo's root: the counts gate reads docs/kb/WORKLOG.md, not a scratch repo.
+REPO_ROOT = Path(__file__).resolve().parent.parent
 CASES: dict = {}
 
 
@@ -4572,6 +4574,63 @@ def e021_flags_two_active_rows_for_one_agent(root: Path) -> None:
     out = run(root, "lint", "--code", "E021", "--all", ok=False).stdout
     assert "E021" in out and "tester" in out, out
 
+@case
+def ask_ranks_the_owner_above_the_diary(base: Path) -> None:
+    """Authority weighting, both directions: the owner outranks the diary, and the diary
+    is still findable when the question names it.
+
+    The defect this pins, measured 2026-12-02 on this repo: `ask "how is it built"`
+    returned WORKLOG.md:313-343 at 11.2 against AGENTS.md's Architecture at 3.8, and
+    never returned docs/ARCHITECTURE.md — it was not in the corpus at all, because
+    `corpus()` enumerated DEFAULT_PATHS' file roles and backtick-pointed docs, and no
+    role claims ARCHITECTURE.md. So the retrieval could not see the doc that answers
+    the question, and reported the worklog as the answer.
+
+    Both halves are load-bearing: a weighting that suppressed history would pass the
+    first assertions while losing the ability to find an old entry, which is why the
+    second half asks a question that names an entry and demands the worklog.
+    """
+    root = base / "askauthority"
+    root.mkdir()
+    git(root, "init", "-q"); git(root, "config", "user.email", "t@t"); git(root, "config", "user.name", "t")
+    run(root, "init", "--profile", "software")
+    # a repo declares the docs that must exist; `[docs] required` is the declaration
+    # `corpus()` reads, and without it the architecture doc is nobody's role, nobody's
+    # pointer and nobody's required file — three ways to be invisible to `ask`.
+    (root / "genome.toml").write_text(
+        (root / "genome.toml").read_text().replace(
+            '[core]', '[docs]\nrequired = ["docs/ARCHITECTURE.md"]\n\n[core]', 1))
+    # the canonical owner, answering the question in one line
+    (root / "docs/ARCHITECTURE.md").write_text(
+        "# ARCHITECTURE\n\nHow project-genome is built: the CLI is one file and the "
+        "modules are the parts.\n")
+    # an append-only diary that repeats the same words over and over
+    wl = root / "docs/kb/WORKLOG.md"
+    if wl.is_file():
+        wl.write_text(wl.read_text() + "\n- 2026-11-05T10:00 — the build was built again, "
+                     "and the built thing built was rebuilt\n" * 4)
+    else:
+        (root / "docs/kb").mkdir(exist_ok=True)
+        wl.write_text("# Worklog\n\n- 2026-11-05T10:00 — the build was built again\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "seed")
+
+    r = run(root, "ask", "how is it built", "--json")
+    hits = json.loads(r.stdout)["hits"]
+    top = [Path(h["path"]).name for h in hits]
+    assert "ARCHITECTURE.md" in top[:3], f"the architecture doc must be in the top 3, got {top}"
+    assert top[0] == "ARCHITECTURE.md", f"the owner must outrank the diary, got {top}"
+    owner = next(h for h in hits if h["path"].endswith("ARCHITECTURE.md"))
+    diary = next((h for h in hits if h["path"].endswith("WORKLOG.md")), None)
+    assert diary is None or owner["score"] >= diary["score"], (
+        f"owner {owner['score']} must not lose to diary {diary['score'] if diary else 0}")
+
+    # the append-only history stays reachable: a question that names an entry finds it
+    r2 = run(root, "ask", "when was the build rebuilt", "--json")
+    h2 = json.loads(r2.stdout)["hits"]
+    assert any(Path(h["path"]).name == "WORKLOG.md" for h in h2), (
+        f"an explicit history question must still reach the worklog, got {[h['path'] for h in h2]}")
+
+
 def main() -> None:
     jobs = _jobs()
     argv = [a for i, a in enumerate(sys.argv[1:], 1)
@@ -4610,6 +4669,116 @@ def main() -> None:
     print(f"test_genome: {len(names) - len(failed)}/{len(names)} cases ok"
           + (f"; FAILED: {', '.join(failed)}" if failed else ""))
     sys.exit(1 if failed else 0)
+
+
+
+
+@case
+def ops_topology(root: Path) -> None:
+    """The four anti-sprawl codes, on the sprawl fixture the plan names.
+
+    Each one answers a question only a directory policy can answer, and each
+    is negative-proofed: the tree is built clean first, so a finding means the
+    check fired on the defect and not on the scaffold.
+    """
+    new_repo(root)
+    run(root, "init")
+    toml = (root / "genome.toml").read_text()
+    # `init` writes no [ops] section at all, so the keys are injected above [core]
+    # rather than appended to a section that does not exist yet.
+    ops = ('[ops]\nmax_flat_files = 20\ndir_roles = { scripts = "scripts", docs = "docs" }\n'
+           'doc_dup_threshold = 0.6\n\n')
+    toml = toml.replace("[core]", ops + "[core]", 1)
+    (root / "genome.toml").write_text(toml)
+    # a runtime database tracked in git. E022 lives in lint_layout so it runs
+    # without the ops module: few repos enable it, and a binary blob in git is
+    # a defect whether or not the repo wrote a directory policy.
+    (root / "state.db").write_bytes(b"SQLite format 3\x00" + bytes(100))
+    (root / ".gitignore").write_text("state.db\n!state.db\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "db")
+    out = run(root, "lint", "--code", "E022", "--all", ok=False).stdout
+    assert "E022" in out and "state.db" in out and "git rm --cached state.db" in out, out
+    # ... and untracking it is the remedy the row names
+    git(root, "rm", "--cached", "state.db")
+    assert "E022" not in run(root, "lint", "--code", "E022", "--all", ok=False).stdout
+    git(root, "add", "state.db")
+    # a flat directory with no index
+    (root / "misc").mkdir()
+    for i in range(25):
+        (root / "misc" / f"f{i:02}.txt").write_text("x\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "flat")
+    out = run(root, "lint", "--code", "W015", "--all", ok=False).stdout
+    assert "W015" in out and "misc/" in out and "25 files" in out, out
+    # ... and it goes away when the dir gets an index, which is the remedy the row names
+    (root / "misc" / "INDEX.md").write_text("# misc\n\nWhat belongs here.\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "index")
+    assert "W015" not in run(root, "lint", "--code", "W015", "--all", ok=False).stdout
+    # two live docs answering the same question, at the root where sprawl lands first
+    (root / "deploy-guide.md").write_text("# Deployment guide\n\n## Steps\n\nRun it.\n")
+    (root / "deployment.md").write_text("# Deployment guide\n\n## Steps\n\nRun it differently.\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "dups")
+    out = run(root, "lint", "--code", "W016", "--all", ok=False).stdout
+    assert "W016" in out and "deploy-guide.md" in out and "deployment.md" in out, out
+    # a stray root script and an unmapped top-level dir
+    (root / "stray_script.py").write_text("print(1)\n")
+    (root / "tools").mkdir(exist_ok=True)
+    (root / "tools" / "bar.py").write_text("print(1)\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "stray")
+    out = run(root, "lint", "--code", "W017", "--all", ok=False).stdout
+    assert "W017" in out and "stray_script.py" in out and "tools/" in out, out
+    assert "genome place --file stray_script.py" in out, ("the row must name the exact remedy:\n" + out)
+
+
+@case
+def wake_git_error(root: Path) -> None:
+    """`wake` prints (? git-error), never a 0-dirty lie, when the checkout is broken.
+
+    Measured 2026-12-02: a stale `.git/config` `core.worktree` made `git status --porcelain`
+    exit 128, `sh()` returned empty, and wake printed `(0 dirty)`. A resuming agent reads
+    that as clean.
+    """
+    full_repo(root)
+    (root / ".git/config").write_text((root / ".git/config").read_text() + "\n[core]\n\tworktree = /nope\n")
+    out = run(root, "wake").stdout
+    assert "git-error" in out and "(0 dirty)" not in out, out
+    assert "UNKNOWN, not zero" in out, out
+    (root / ".git/config").write_text(
+        "\n".join(ln for ln in (root / ".git/config").read_text().splitlines()
+                  if not ln.strip().startswith("worktree =")) + "\n")
+    assert "git-error" not in run(root, "wake").stdout
+
+
+@case
+def counts_gate_exempts_the_pre_marker_era(root: Path) -> None:
+    """The counts gate must flag a CURRENT claim and exempt a pre-marker-era record.
+
+    Measured 2026-12-03, both directions: docs/kb/WORKLOG.md:85 states
+    "the live catalogue is 14 E-codes and 10 W-codes" under `## 2026-10-30`,
+    which predates the `- **YYYY-MM-DDThh:mm**` marker convention and has no
+    dated marker of its own, so the line-scoped exemption could never reach it
+    and the gate reported it on every run. The exemption now also accepts a
+    claim under a dated section heading, but ONLY before the file's first
+    dated marker: without that bound an undated paragraph written today, after
+    the last marker, is silently exempted (negative control: an appended
+    "44 E-codes and 21 W-codes" was swallowed; with the bound it is flagged).
+    """
+    worklog = REPO_ROOT / "docs" / "kb" / "WORKLOG.md"
+    original = worklog.read_text()
+    try:
+        # a current claim in an undated block after the last marker is flagged
+        worklog.write_text(original + "\nA paragraph written today: the live catalogue "
+                                    "is 44 E-codes and 21 W-codes.\n")
+        r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "check_suite_counts.py")],
+                           capture_output=True, text=True, cwd=REPO_ROOT)
+        assert r.returncode == 1, r.stdout
+        assert "E-codes and 21 W-codes" in r.stdout, r.stdout
+        # the pre-marker-era record under `## 2026-10-30` stays exempt
+        worklog.write_text(original)
+        r = subprocess.run([sys.executable, str(REPO_ROOT / "scripts" / "check_suite_counts.py")],
+                           capture_output=True, text=True, cwd=REPO_ROOT)
+        assert r.returncode == 0, r.stdout
+    finally:
+        worklog.write_text(original)
 
 
 if __name__ == "__main__":

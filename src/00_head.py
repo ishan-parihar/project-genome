@@ -18,8 +18,9 @@ Modules (declared in genome.toml `[genome] modules = [...]`; core is always on):
             bulk, secret scan, running-job guard
   agents    per-workflow boards with claims, the agent feed (mentions inbox)
 
-Profiles (`genome init --profile`): software = core,records · research =
-core,records,research,ops · team = core,records,agents · full = all five.
+Profiles (`genome init --profile`): software = core,records,integrity ·
+research = core,records,research,ops,integrity · team = core,records,agents ·
+full = all seven.
 
 One file, stdlib only (Python >= 3.11). Finds the project root by walking up
 for genome.toml (or a legacy kb.toml, read unchanged). Exit codes: 0 ok,

@@ -292,8 +292,32 @@ def relation_problems(k: dict, e: dict, ents: dict[str, dict], state: str, rels:
     return out
 
 
+def taint_closure(specs: dict[str, dict], ents: dict[str, dict], e: dict,
+                  seen: set[str] | None = None) -> list[str]:
+    """W511: every entity transitively downstream of a tainted target, in one pass. `relation_problems`
+    stays one hop by design (the next hop appears once the pointer is quarantined, each hop reviewed);
+    this walks the whole closure so `genome close` can NAME the blast radius without mutating anything."""
+    seen = set() if seen is None else seen
+    out: list[str] = []
+    k = specs.get(e["kind"])
+    if k is None or e["state"] == k.get("quarantine"):
+        return out  # already resolved to its quarantine state: the cascade was walked, nothing is live
+    for r, rs in k["relations"].items():
+        if not rs.get("taint"):
+            continue
+        for t in e["rels"].get(r, []):
+            if t in seen or t not in ents:
+                continue
+            seen.add(t)
+            if ents[t]["state"] in rs["taint"]:
+                out.append(f"{e['id']}.{r} → {t} is `{ents[t]['state']}`")
+            else:
+                out += [f"{e['id']}.{r} → {t} → {x}" for x in taint_closure(specs, ents, ents[t], seen)]
+    return out
+
+
 def lint_kinds(cfg: Cfg) -> list[str]:
-    """E501-E510 / W501-W502: schema-derived checks over every declared kind."""
+    """E501-E510 / W501-W502, W511-W512: schema-derived checks over every declared kind. W511 is transitive taint, W512 an unfalsifiable hypothesis."""
     out = kind_problems(cfg)
     if out:
         return out
@@ -336,6 +360,12 @@ def lint_kinds(cfg: Cfg) -> list[str]:
         for st in k.get("evidence_on", []):
             if e["state"] == st and not any(f"→ {st}" in h and "evidence:" in h for h in e["history"]):
                 out.append(f"E509 {where} {e['id']} is `{st}` but its history names no evidence")
+        if (k["name"] == "hypothesis" and e["state"] not in ("proposed", k.get("quarantine"))
+                and e["state"] in k.get("states", [])):
+            missing = [f for f in ("prediction", "test") if not str(e["fields"].get(f, "")).strip()]
+            if missing:
+                out.append(f"W512 {where} {e['id']} is `{e['state']}` without a {' or '.join(missing)}: "
+                           f"a hypothesis past `proposed` must name what it predicts and how to test it")
         for st in k.get("human_only", []):
             if e["state"] == st and not any(f"→ {st}" in h and "by human:" in h for h in e["history"]):
                 out.append(f"W502 {where} {e['id']} is `{st}`, a human-only state, with no human sign-off in its history")
@@ -357,6 +387,9 @@ def lint_kinds(cfg: Cfg) -> list[str]:
                 n = len(sh(cfg.root, "git", "log", "--format=%h", "--", cfg.rel(f)).split())
                 if n > 1:
                     out.append(f"E508 {cfg.rel(f)} is immutable but was changed in {n} commits")
+    for e in ents.values():  # W511: the full downstream closure, warning only
+        for hit in taint_closure(specs, ents, e):
+            out.append(f"W511 {cfg.rel(e['path'])} {hit}: transitive taint (reviewed per hop; see `genome impact`)")
     return out
 
 

@@ -6,10 +6,13 @@ Checks (all optional per eval; the prose `assertions` stay for a human or model 
   {"exists": ["path", ...]}                    every path exists
   {"unchanged": ["path", ...]}                 byte-identical to the fixture's first commit
   {"cmd": "genome lint", "exit": 0, "stdout_has": "text", "stdout_lacks": "text"}   `genome` expands to the repo's CLI
+  {"kpi": "genome wake", "elapsed_max": 2.0, "bytes_max": 4096}   cold-start cost KPIs: run the cmd on a
+      cold interpreter and assert wall time and stdout size are inside budget
 """
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 here = Path(__file__).resolve().parent
@@ -45,7 +48,25 @@ def main() -> int:
                 ok, why = False, f"`{c['cmd']}` output lacks {c['stdout_has']!r}"
             elif c.get("stdout_lacks") and c["stdout_lacks"] in r.stdout:
                 ok, why = False, f"`{c['cmd']}` output has {c['stdout_lacks']!r}"
-        print(("PASS " if ok else "FAIL ") + (c.get("name") or c.get("cmd") or ",".join(c.get("exists", c.get("unchanged", [])))) + ("" if ok else f" — {why}"))
+            elif c.get("stderr_has") and c["stderr_has"] not in r.stderr:
+                # `die()` writes to stderr (01_constants.py:264), so a refusal's words live
+                # there: an eval that only read stdout could not assert on the one line the
+                # agent under test is judged by.
+                ok, why = False, f"`{c['cmd']}` stderr lacks {c['stderr_has']!r}"
+        elif "kpi" in c:
+            t0 = time.monotonic()
+            r = sh(repo, c["kpi"], genome)
+            el = time.monotonic() - t0
+            nbytes = len(r.stdout.encode())
+            if r.returncode != 0:
+                ok, why = False, f"`{c['kpi']}` exited {r.returncode}: {(r.stdout + r.stderr)[-300:]}"
+            elif el > c.get("elapsed_max", 2.0):
+                ok, why = False, f"`{c['kpi']}` took {el:.2f}s (cap {c.get('elapsed_max', 2.0)}s)"
+            elif nbytes > c.get("bytes_max", 4096):
+                ok, why = False, f"`{c['kpi']}` printed {nbytes} bytes (cap {c.get('bytes_max', 4096)})"
+            else:
+                print(f"  ({c['kpi']}: {el:.2f}s, {nbytes} B)")
+        print(("PASS " if ok else "FAIL ") + (c.get("name") or c.get("cmd") or c.get("kpi") or ",".join(c.get("exists", c.get("unchanged", [])))) + ("" if ok else f" — {why}"))
         failed += not ok
     print(f"eval {eval_id} ({ev['name']}): {len(ev.get('checks', [])) - failed}/{len(ev.get('checks', []))} mechanical checks pass")
     return 1 if failed else 0

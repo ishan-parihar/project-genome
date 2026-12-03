@@ -100,9 +100,15 @@ def load_installs() -> dict:
 def save_installs(data: dict) -> None:
     p = installs_manifest()
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n")
-    tmp.replace(p)
+    text = json.dumps(data, indent=2, sort_keys=True) + "\n"
+    # A FIXED `.tmp` name is the defect: two concurrent runs write the same temp file,
+    # so the second clobbers the first mid-write and `.replace()` publishes the other
+    # run's JSON — silently, because the file is valid. The guard serialises the
+    # read-render-write; the per-process temp name keeps the rename atomic.
+    with Guarded(p):
+        tmp = p.with_name(p.name + f".{os.getpid()}.tmp")
+        tmp.write_text(text)
+        tmp.replace(p)
 
 
 def _version_key(v: str) -> tuple:
@@ -112,7 +118,23 @@ def _version_key(v: str) -> tuple:
     return tuple(int(g) for g in m.groups()) if m else (0, 0, 0, 0)
 
 
-def _verify_against_shipped(rows: list, refresh: bool = False) -> None:
+def current_release(rows: list | None = None) -> str:
+    """The release everything is measured against: max(running CLI, registered floor).
+
+    The registered floor is the freshest skill/bin copy, which install.sh refreshes
+    only at publish time: on a development day the floor sits one release behind the
+    CLI actually running, and a comparison against it names a target that no longer
+    exists. So the running CLI wins when it is newer, and a registry with no skill/bin
+    row falls back to the running CLI alone — `genome kb list` and
+    `_dispatch_upgrade` ask this same question and get the same answer."""
+    skill_bin = [r for r in (rows if rows is not None else load_installs()["installs"])
+                if r.get("kind") in ("skill", "bin")]
+    floor = max((_version_of(Path(r["path"])) for r in skill_bin), key=_version_key, default="-")
+    me = _file_version(Path(__file__).read_text())
+    return me if not floor or _version_key(me) >= _version_key(floor) else floor
+
+
+def _verify_against_shipped(rows: list, refresh: bool = False, as_json: bool = False) -> None:
     """The check the registry clause actually needs: every registered install against the
     SHIPPED reference, not against its own registration record. The reference is the
     freshest live version among the skill/bin rows — the copies install.sh manages —
@@ -141,11 +163,19 @@ def _verify_against_shipped(rows: list, refresh: bool = False) -> None:
     if _version_key(me) > _version_key(ref):
         ref = me
     behind, unknown, tampered, patched = [], [], [], []
+    missing = []
     for r in rows:
         v = live[r["path"]]
         if v in ("missing", "none"):
-            continue
-        if _version_key(v) < _version_key(ref):
+            # A row whose path is gone. Skipping it here is what made `verify
+            # --against-shipped` report 28 behind / 0 corrupted while 62 registered
+            # paths did not exist: the rows that would have made the fleet verdict
+            # honest were the rows this line dropped. A row whose copy is absent
+            # tells the operator nothing about the SHIPPED comparison, so it is not
+            # BEHIND — but it is the fleet losing a registered install, which is a
+            # verdict of its own, printed and counted.
+            missing.append((r, v))
+        elif _version_key(v) < _version_key(ref):
             behind.append((r, v))
         elif _version_key(v) == (0,) * 4:
             unknown.append((r, v))
@@ -176,6 +206,10 @@ def _verify_against_shipped(rows: list, refresh: bool = False) -> None:
                 tampered.append((r, v))
     for r, v in behind:
         print(f"BEHIND  {r['kind']:8} {r['path']} — {v}, shipped is {ref}")
+    for r, v in missing:
+        print(f"MISSING  {r['kind']:8} {r['path']} — the registered path does not exist; "
+              f"`genome installs register {r['kind']} {r['path']}` re-registers it, "
+              f"or `genome installs unregister {r['path']}` forgets a row whose install is gone")
     for r, v in unknown:
         print(f"UNKNOWN {r['kind']:8} {r['path']} — version {v!r} does not compare (a local stamp?)")
     for r, v in tampered:
@@ -265,14 +299,21 @@ def _verify_against_shipped(rows: list, refresh: bool = False) -> None:
         print(f"note: {len(unpushed)} row(s) hold a commit the remote does not — "
               f"verify reads the disk, the remote holds what everyone else gets, and only the owner "
               f"knows whether that commit belongs there")
-    if not behind and not unknown and not tampered:
+    if not behind and not unknown and not tampered and not missing:
         if patched:
             print(f"verify: all {len(rows)} registered install(s) at the shipped version {ref} "
                   f"({len(patched)} carrying a declared local patch)")
         else:
             print(f"verify: all {len(rows)} registered install(s) at the shipped version {ref}")
+        if as_json:
+            jprint({"release": ref, "rows": len(rows), "ok": True,
+                   "behind": [], "unknown": [r["path"] for r, _ in unknown],
+                   "corrupted": [], "missing": [r["path"] for r, _ in missing],
+                   "patched": [r["path"] for r, _ in patched],
+                   "uncommitted": [], "unpushed": []})
         return
-    die(f"{len(behind)} behind, {len(unknown)} unknown, {len(tampered)} corrupted (shipped {ref})", ERR)
+    die(f"{len(behind)} behind, {len(unknown)} unknown, {len(tampered)} corrupted, "
+        f"{len(missing)} missing (shipped {ref})", ERR)
 
 
 def _declares_local_patch(root: Path) -> bool:
@@ -801,13 +842,7 @@ def _dispatch_upgrade(rows: list, apply: bool, roots: list | None = None) -> Non
     if not skill_bin:
         die("no skill/bin copy registered to use as the shipped reference — "
             "run install.sh first", ERR)
-    # The running CLI is the newest thing the operator can name, and it beats a
-    # registered floor that a publish has not yet caught up with. A hand-edited
-    # working tree still wins, which is intended: it is what the fleet is converging
-    # toward, and operator hands are on the wheel.
-    floor = max((_version_of(Path(r["path"])) for r in skill_bin), key=_version_key)
-    me = _file_version(Path(__file__).read_text())
-    ref = me if _version_key(me) >= _version_key(floor) else floor
+    ref = current_release(rows)
     if roots:
         wanted = {r.strip().rstrip("/") for r in roots if r.strip()}
         before = len(rows)
@@ -910,6 +945,18 @@ def _dispatch_upgrade(rows: list, apply: bool, roots: list | None = None) -> Non
                 landed_rows.append(r)
             else:
                 broken = broken or f"the copy is {landed} on disk, not {ref}"
+            # THE DISPATCHER LINTS WITH THE NEW CLI, NOT THE CHILD'S VERDICT. The child
+            # that just swapped its own vendored copy is running the OLD kernel — it
+            # was started before the swap — so its post-upgrade lint is the OLD lint,
+            # which cannot find what only the NEW kernel checks. Measured 2026-11-27 on
+            # aportal: child said `lint: clean`, the new kernel on the identical tree
+            # reported six E020 errors. This process holds the new code, so it is the
+            # one place a fresh verdict is possible without a second upgrade pass.
+            fresh = _new_cli_findings(Path(r["path"]) / "scripts" / "genome")
+            if fresh:
+                errs_n = sum(1 for f in fresh if f.startswith("E"))
+                if errs_n:
+                    broken = broken or f"{errs_n} error(s) under the new CLI: {fresh[0][:80]}"
         if res.returncode == 0:
             if not broken:
                 ok += 1
@@ -1034,11 +1081,18 @@ def cmd_installs(args) -> None:
         rows = data["installs"]
         if not rows:
             print(f"no installs registered — install.sh registers them, or `genome installs register <kind> <path>`")
+            if getattr(args, "json", False):
+                jprint({"installs": []})
             return
         for r in rows:
             print(f"{r['kind']:8} {r['path']}")
             print(f"         version {_version_of(Path(r['path']))} · registered {r.get('registered', '?')}"
                   + (f" · {r['note']}" if r.get("note") else ""))
+        if getattr(args, "json", False):
+            jprint({"installs": [{"kind": r["kind"], "path": r["path"],
+                                 "version": _version_of(Path(r["path"])),
+                                 "registered": r.get("registered"), "note": r.get("note", "")}
+                                for r in rows]})
         return
     if args.installs_cmd == "register":
         kind = args.kind
@@ -1111,8 +1165,10 @@ def cmd_installs(args) -> None:
             die("no installs registered — this machine has proven nothing: run install.sh "
                 "(it registers everything it creates), or `genome installs scan`", ERR)
         if getattr(args, "against_shipped", False):
-            _verify_against_shipped(rows, refresh=getattr(args, "refresh", False))
+            _verify_against_shipped(rows, refresh=getattr(args, "refresh", False),
+                                    as_json=getattr(args, "json", False))
             return
+        stale, broken, unreadable = [], [], []
         stale, broken, unreadable = [], [], []
         for r in rows:
             p = Path(r["path"])

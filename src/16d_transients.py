@@ -83,7 +83,11 @@ def _write_transients(cfg, rows: list[dict]) -> Path:
     for r in rows:
         body.append(f"| `{r['path']}` | {r['status']} | {r['target'] or '—'} "
                     f"| {r['evidence'] or '—'} | {r['adopted'] or '—'} |")
-    p.write_text("\n".join(body) + "\n")
+    # `write_text` truncates in place: a concurrent `tadopt` that reads between the
+    # truncate and the write sees a half-file, and a crash leaves a 0-byte table with
+    # no error. `atomic_write` + `Guarded` is what the rest of the CLI already does.
+    with Guarded(p):
+        atomic_write(p, "\n".join(body) + "\n")
     return p
 
 
@@ -187,13 +191,21 @@ def cmd_transients(args) -> None:
     cfg = find_cfg()
     rows = load_transients(cfg)
     if args.transients_cmd == "list":
+        j = getattr(args, "json", False)
         if not rows:
-            print("no transients adopted")
+            if j:
+                jprint({"adopted": [], "dated": len(dated_transients(cfg))})
+            else:
+                print("no transients adopted")
             return 0
         for r in rows:
             print(f"{r['status']:15} {r['path']}"
                   + (f" -> {r['target']}" if r["target"] else "")
                   + (f"  ({r['evidence']})" if r["evidence"] else ""))
+        if j:
+            jprint({"adopted": [{"path": r["path"], "status": r["status"],
+                                 "target": r["target"], "evidence": r["evidence"]} for r in rows],
+                   "dated": len(dated_transients(cfg))})
         return 0
     # lint: every dated file needs a row, every row needs a file, every terminal row needs
     # its disposition. Three questions, and the register is the only place the answers meet.
@@ -203,6 +215,9 @@ def cmd_transients(args) -> None:
         print(p)
     print(f"transients: {len(rows)} adopted, {len(dated)} dated file(s), "
           f"{len(problems)} problem(s)")
+    if getattr(args, "json", False):
+        jprint({"adopted": len(rows), "dated": len(dated), "problems": problems,
+               "exit_code": ERR if problems else 0})
     # `cmd_*` return values are discarded by the dispatcher, so a non-zero exit is
     # signalled the same way every other command signals it: die(), which prints to
     # stderr and exits. Returning 1 here would have printed the problems and exited 0.

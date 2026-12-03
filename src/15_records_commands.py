@@ -54,34 +54,37 @@ def cmd_rec(args) -> None:
         kind = args.kind.upper()
         d = cfg.require("decisions" if kind == "AD" else "regressions", "genome rec new")
         d.mkdir(parents=True, exist_ok=True)
-        lock = Guarded(d / ".genome-rec")  # released at exit: two agents never mint one ID
-        lock.__enter__()
-        known = records(cfg) + records(cfg, True)
-        nums = [r["num"] for r in known if r["kind"] == kind]
-        # an ID anyone ever cited is spent, even when its file is gone (a retired record not yet imported)
-        cited = re.compile(rf"\b{re.escape(rec_prefix(cfg))}{kind}-(\d+)\b")
-        nums += [int(x) for r in known for x in cited.findall(r["text"])]
-        if cfg.has("records_index"):
-            nums += [int(x) for x in cited.findall(read(cfg.path("records_index")))]
-        width = cfg.get("records", "width", 3)
-        top = max((r["num"] for r in known if r["kind"] == kind), default=0)
-        if max(nums, default=0) > top + 1:  # a typo'd citation spends a number for good; say so
-            print(f"note: {kind}-{max(nums):0{width}d} is cited but has no record, so numbering continues after it "
-                  f"(a typo? `genome lint` lists unknown citations as W105)", file=sys.stderr)
-        rid = f"{rec_prefix(cfg)}{kind}-{max(nums, default=0) + 1:0{width}d}"
-        p = d / f"{rid}-{slugify(args.title)}.md"
-        fm = {"ID": rid, "Title": args.title, "Status": "Active", "Date": today(),
-              "Description": args.description or args.title}
-        if kind == "RG":
-            fm["Severity"] = args.severity
-        body = (AD_BODY if kind == "AD" else RG_BODY).replace("{{ID}}", rid).replace("{{TITLE}}", args.title)
-        mode = cfg.get("records", "mode", "immutable")
-        body = body.replace("{{MODE}}", "Amended only by dated `## Amendment` sections (`genome rec amend`)."
-                            if mode == "amendable" else "Immutable once numbered: a correction is a new record that supersedes this one.")
-        body += f"\n## Orthogonality\n\n{args.orthogonal} (recon {args.recon}: {rc.get('kw', '')})\n\n## Revisions\n\n- {today()}: created\n"
-        with open(p, "x") as f:
-            f.write("---\n" + "\n".join(f'{k}: "{yq(v)}"' for k, v in fm.items()) + "\n---\n\n" + body)
-        emit_records(cfg)
+        # Two agents in one repo must never mint one ID. `Guarded` used to be
+        # `__enter__`-ed by hand here and released only at interpreter exit, so a
+        # `rec new` that DIED left the lock held for the rest of the process that
+        # caused it — the next agent waited 30 s for a lock nobody still held.
+        with Guarded(d / ".genome-rec"):
+            known = records(cfg) + records(cfg, True)
+            nums = [r["num"] for r in known if r["kind"] == kind]
+            # an ID anyone ever cited is spent, even when its file is gone (a retired record not yet imported)
+            cited = re.compile(rf"\b{re.escape(rec_prefix(cfg))}{kind}-(\d+)\b")
+            nums += [int(x) for r in known for x in cited.findall(r["text"])]
+            if cfg.has("records_index"):
+                nums += [int(x) for x in cited.findall(read(cfg.path("records_index")))]
+            width = cfg.get("records", "width", 3)
+            top = max((r["num"] for r in known if r["kind"] == kind), default=0)
+            if max(nums, default=0) > top + 1:  # a typo'd citation spends a number for good; say so
+                print(f"note: {kind}-{max(nums):0{width}d} is cited but has no record, so numbering continues after it "
+                      f"(a typo? `genome lint` lists unknown citations as W105)", file=sys.stderr)
+            rid = f"{rec_prefix(cfg)}{kind}-{max(nums, default=0) + 1:0{width}d}"
+            p = d / f"{rid}-{slugify(args.title)}.md"
+            fm = {"ID": rid, "Title": args.title, "Status": "Active", "Date": today(),
+                  "Description": args.description or args.title}
+            if kind == "RG":
+                fm["Severity"] = args.severity
+            body = (AD_BODY if kind == "AD" else RG_BODY).replace("{{ID}}", rid).replace("{{TITLE}}", args.title)
+            mode = cfg.get("records", "mode", "immutable")
+            body = body.replace("{{MODE}}", "Amended only by dated `## Amendment` sections (`genome rec amend`)."
+                                if mode == "amendable" else "Immutable once numbered: a correction is a new record that supersedes this one.")
+            body += f"\n## Orthogonality\n\n{args.orthogonal} (recon {args.recon}: {rc.get('kw', '')})\n\n## Revisions\n\n- {today()}: created\n"
+            with open(p, "x") as f:
+                f.write("---\n" + "\n".join(f'{k}: "{yq(v)}"' for k, v in fm.items()) + "\n---\n\n" + body)
+            emit_records(cfg)  # the index is a shared file: its writer locks too
         print(cfg.rel(p))
         return
     if a == "amend":

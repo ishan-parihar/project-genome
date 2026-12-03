@@ -123,7 +123,7 @@ store = "jsonl"
 id = "CL-{n:05}"
 fields = { quote = "text!", locator = "text!", effect = "text", direction = "enum:increases|decreases|no-effect|associated|inverse|mixed|unclear", population = "text" }
 states = ["extracted", "verified", "disputed", "quarantined"]
-transitions = { extracted = ["verified", "disputed"], disputed = ["verified", "extracted"], verified = ["disputed"] }
+transitions = { extracted = ["verified", "disputed", "quarantined"], disputed = ["verified", "extracted", "quarantined"], verified = ["disputed", "quarantined"] }
 evidence_on = ["verified"]
 quarantine = "quarantined"
 [kinds.claim.relations]

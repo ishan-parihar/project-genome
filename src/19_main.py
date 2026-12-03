@@ -31,6 +31,9 @@ def main() -> None:
     s.add_argument("--only", choices=MODULES)
     s.add_argument("--code", nargs="+", help="only these codes, e.g. E303 W007")
     s.add_argument("--all", action="store_true", help="print every finding (default: 5 per code)")
+    s.add_argument("--fast", action="store_true", dest="fast",
+                   help="skip the [app] toolchain phases (build/test of the app itself) — "
+                        "`wake` reads their cached verdict, so this is the check that does not pay for them")
     # The remediation plan. Read-only: it joins live findings to the class table in
     # 09c_remediation.py and prints what each finding asks for and who may do it.
     # `add` RETURNS the new subparser, so it must be bound to `s` before any
@@ -48,12 +51,23 @@ def main() -> None:
     s = add("seed", cmd_seed, "scaffold or certify the project contract (intent, architecture, capabilities)")
     s.add_argument("--reviewed", action="store_true",
                    help="mark `[project] state = \"seeded\"` once the documents carry project-specific content")
-    add("doctor", cmd_doctor, "staleness, append-only violations, unapplied rulings, running-job edits")
+    s = add("doctor", cmd_doctor, "staleness, append-only violations, unapplied rulings, running-job edits")
+    s.add_argument("--strict", action="store_true",
+                   help="exit ERR when any finding is reported (a gate built on doctor can fail)")
     add("emit", cmd_emit, "regenerate every genome zone (records, ID map, worklog index, outline); close does this too")
     add("outline", cmd_outline, "emit the stack outline zone (derived facts; the prose is docs/OUTLINE.md)")
     add("outline-check", cmd_outline_check, "exit 2 when the stack outline zone is stale (a gate)")
     s = add("wake", cmd_wake, "one-call orientation: state, resume, asks, jobs, inbox, health")
     s.add_argument("--write", action="store_true", help="regenerate the handoff zone (was `handoff --write`)")
+    s.add_argument("--full", action="store_true", help="do not cap the worklog dump (capped to 200 chars/line otherwise)")
+    s = add("context", cmd_context, "the packed sections for one job, bounded by bytes")
+    s.add_argument("query", nargs="*")
+    s.add_argument("--path", help="a file or section range to pack instead of a question")
+    s.add_argument("--budget", type=int, default=None, help="bytes of body text to print (a section is all or nothing; default core.context_bytes, else 6000)")
+    s.add_argument("--k", type=int, default=6)
+    s.add_argument("--for", dest="for_name", help="reweight these core.context_for_<name> surfaces first")
+    s.add_argument("--index", action="store_true", help="pack from BM25 in .genome/index.db instead of the in-memory rank")
+    s.add_argument("--show", type=int, nargs="?", const=60, default=0, help="print the best section (N lines)")
     s = add("ask", cmd_ask, "question → the owning sections (path:lines)")
     s.add_argument("question", nargs="+")
     s.add_argument("--k", type=int, default=6)
@@ -89,13 +103,28 @@ def main() -> None:
     s.add_argument("--depth", type=int, default=2); s.add_argument("--top", type=int, default=10)
     s.add_argument("--kind", help="project onto one kind: K nodes linked directly or through one non-K node")
     s.add_argument("--across", metavar="REL|FIELD", help="namespace nodes by a relation's target or a field; keep only what crosses namespaces")
+    s.add_argument("--max-degree", type=int, default=0, metavar="N", help="gaps: drop via-nodes whose degree exceeds N (hub suppression)")
+    s.add_argument("--signed", action="store_true", help="gaps: drop a via-node whose two claim polarities oppose (inhibitor vs activator)")
     s = add("blueprint", cmd_blueprint, "blueprints: list | show NAME | new NAME [--from BASE] | check [NAME|FILE]")
     s.add_argument("bp_cmd", choices=["list", "show", "new", "check"]); s.add_argument("name", nargs="?")
     s.add_argument("--from", dest="base", metavar="BASE", help="new: extend this blueprint")
     s.add_argument("--toml", action="store_true", help="show: the raw file"); s.add_argument("--playbook", action="store_true", help="show: the loop only")
     s.add_argument("--keep", action="store_true", help="check: keep the scratch genome")
     s = add("place", cmd_place, "where does this text land: candidate kinds, nearest entities, proposed edges")
-    s.add_argument("text", nargs="+"); s.add_argument("--k", type=int, default=8)
+    # `text` is OPTIONAL because `--file` is a whole other question asked through the same
+    # command: `genome place --file plan` has no prose to place, and requiring it would force
+    # a dummy argument.
+    s.add_argument("text", nargs="*"); s.add_argument("--k", type=int, default=8)
+    # `place --file` answers a different question from `place "<text>"`: it names the
+    # canonical FILE for a thing, consulting the directory policy the repo declared.
+    # The two share a command because someone asking "where does this go" should not
+    # have to guess which verb to use; `--file` picks the branch, it does not add one.
+    s.add_argument("--file", metavar="NAME",
+                   help="name a FILE: the canonical directory for this name or kind, its naming "
+                        "pattern, and a near-duplicate warning — e.g. `genome place --file plan")
+    s = add("atlas", cmd_atlas, "the directory map: role, live files, entrypoints and owner per directory")
+    s.add_argument("--path", default="", help="start at this sub-path (default: the repo root)")
+    s.add_argument("--depth", type=int, default=2, help="how many directory levels to print (default: 2)")
     s = add("index", cmd_index, "build or refresh the search/graph cache (.genome/index.db)")
     s.add_argument("--rebuild", action="store_true")
     s = add("card", cmd_card, "write this repo's card (a small summary) to the cards cache")
@@ -111,6 +140,8 @@ def main() -> None:
     add("migrate", cmd_migrate, "bring genome.toml to this CLI's schema_version")
     s = add("close", cmd_close, "iteration close: emit, lint, secrets, gate, named paths")
     s.add_argument("--no-gate", action="store_true")
+    s.add_argument("--allow-unapplied", action="store_true", dest="allow_unapplied",
+                   help="close over a `W013` ruling that is logged but not applied to an owner")
     s = add("handoff", cmd_handoff, "alias of `wake --write`: the state snapshot from git + register + worklog")
     s.add_argument("--write", action="store_true")
     s = add("status", cmd_status, "supervised register transition")
@@ -227,6 +258,10 @@ def main() -> None:
     s.add_argument("item", nargs="?")
     s = add("claim", cmd_claim, "claim a board item")
     s.add_argument("item"); s.add_argument("--agent")
+    s.add_argument("--steal", action="store_true", dest="steal",
+                   help="take an item whose claim is older than agents.claim_ttl_minutes (audit trail to the feed)")
+    s = add("unclaim", cmd_unclaim, "release a board item you hold")
+    s.add_argument("item"); s.add_argument("--agent")
     s = add("done", cmd_done, "move a board item")
     s.add_argument("item"); s.add_argument("new_status", choices=STATUS_VOCAB)
     s.add_argument("--evidence"); s.add_argument("--note"); s.add_argument("--agent")
@@ -239,7 +274,22 @@ def main() -> None:
     s.add_argument("--wf", dest="workflow"); s.add_argument("--to"); s.add_argument("--since")
 
     apply_overrides(Path.cwd().resolve())
-    args = p.parse_args()
+    try:
+        args = p.parse_args()
+    except SystemExit as e:
+        # A bad argument is a failure like any other. Under `--json` the caller asked for
+        # ONE document, and argparse's default is prose on stderr with exit 2 — so
+        # `genome ask --json` with a typo'd flag produced a usage wall and no stdout for
+        # `jq` to read, which looks to the caller like "the command printed nothing".
+        # The document keeps the exit code, so the failure is still a failure.
+        if "--json" in sys.argv and e.code not in (0, None):
+            print(json.dumps({"error": "argument error: " + " ".join(sys.argv[1:]),
+                              "exit_code": int(e.code)}, sort_keys=True))
+        raise
+    # Every command that can take `--json` now also FAILS as JSON, so a pipeline never
+    # sees prose on a channel it does not read. Set before dispatch: a command that dies
+    # during argument checks needs the mode already in effect.
+    json_mode(getattr(args, "json", False))
     if args.cmd == "hyp" and args.hyp_cmd == "verdict":
         args.status = args.status or (args.text[0] if args.text else None)
     args.fn(args)

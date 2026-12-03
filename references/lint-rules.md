@@ -26,6 +26,7 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E019 | a tombstone in `docs/plans/` or `docs/audit/` points at an archived file that does not exist | restore the archived file, or re-archive it (`genome archive` writes the target) |
 | E020 | a dated file under `docs/plans/` or `docs/audit/` has no transients row, a row names a file that does not exist, or an `archived` row has neither a consolidation target nor evidence | `genome tadopt <path>` to adopt it, `--target <path>` or `--nothing-durable "<why>"` to close it, or delete the file |
 | E021 | one agent holds more than one active (`open` / `in-progress`) workflow row | finish or release one — one agent, one active row |
+| E022 | a runtime database (`*.db`, `*.sqlite`, `*.sqlite3`) is tracked in git — it changes every run, so a commit is an unreviewable binary diff and a merge nobody can resolve | `git rm --cached <file>` (keeps the file), then move it outside the repo, under `.genome/`, or into a gitignored state dir |
 
 > **E019 was reserved for something else, and the reservation lost.** The KB-management
 > protocol (`docs/plans/2026-11-01-remaining-implementation-gaps-outline.md`, Tier 1) reserved
@@ -49,6 +50,9 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | W012 | living plan has no "Resume here" section | write one: order of work, in-flight state, next entry points |
 | W013 | ruling not applied to any owner | `genome q apply <id> --applied <owner path>` after amending the owner |
 | W014 | operator question open longer than `core.ask_days` | re-ask or withdraw |
+| W015 | a directory holds more than `ops.max_flat_files` files and has no `README.md` / `INDEX.md` | write the index that says what belongs here, or split it into sub-directories |
+| W016 | two living docs answer the same question: matching H1 words, or `>= ops.doc_dup_threshold` shared section headings | keep one owner and link the other; `ops.dir_roles` may name the survivor |
+| W017 | a script or a top-level directory that no role points at (`ops.dir_roles` is declared) | `genome place --file <path>` names the canonical home, or add it to `ops.root_files` / `ops.dir_roles` |
 
 ## records
 
@@ -113,7 +117,8 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | Code | Meaning | Fix |
 |---|---|---|
 | E501–E511, W501–W502, W506–W507 | a declared kind or one of its entities breaks its schema (E510 an edge to a tainted target, E511 a required relation missing); W506 a membership glob that matches at any depth on an old `schema_version`, W507 a retired `[paths]` key still declared | `references/kinds.md` lists each; W506/W507 name the `genome migrate` rewrite |
-| W401 / E401 | a manual's covered paths changed after its `verified` sha | review the manual, then `genome verify <doc> --reviewed` |
+| W511–W512 | an entity transitively downstream of a tainted target (W511), or a hypothesis past `proposed` with no prediction or test (W512) | W511: review each hop, or clear the taint (`genome impact` shows the closure); W512: record the prediction or the test, or rewind the state |
+| W401 / E401 | a manual's `covers` paths changed after its `verified` sha | review the manual, then `genome verify <doc> --reviewed` |
 | W402 | `covers` without `verified` | review, then `genome verify` |
 | W403 | the `verified` sha is not in this repo's history | re-verify at a current commit |
 | W404 | `covers` matches no tracked file | fix the glob, or the code moved |
@@ -139,6 +144,22 @@ repo states its own integrity law rather than inheriting a linter's opinion.
 | E657 | a declared or inferred install script does not exist | fix `app.install_script` |
 | E658 | an install script is not executable | `chmod +x` it |
 | W655 | an install script names no verification step | add a `verify` / `--version` probe |
+
+### Project seed
+
+The codes the `[project]` contract section emits. A repo that has run `genome seed --reviewed`
+asserts its foundation documents say what the project does, so every one of these is `E`;
+before that promotion the same finding is a `W`, because a fresh scaffold is still filling in.
+The prefix is computed as `f"{err}659"` / `f"{err}660"`, which is why a static
+code scan cannot see them — `check_code_frontier.py` reads the runtime prefix form.
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E659 | a declared project-contract document is absent, still carries `<!-- seed:unfilled -->`, or is missing a required section | write it, or run `genome seed` to re-scaffold |
+| E660 | a declared project-contract document holds nothing beyond its headings, or an acceptance claim has no verification-map row, or the map names evidence that does not exist | write the content; map the claim; fix the path |
+| W656 | a seed document names a claim without a prediction or a test | add the prediction, then the test (reserved — no emitter yet) |
+| W659 | a required document for a declared surface is absent (scaffolded project) | write it |
+| W660 | the E660 shape on a project that has not reviewed its seed yet (scaffolded) | write the content |
 
 ### Which toolchain, and how it is found
 
@@ -174,5 +195,7 @@ the suite instead of quietly reading as "no build".
 
 A genome ROLE directory is exempt from E656: `genome init` creates those empty and they
 fill as the work happens, so its emptiness is a project's lifecycle, not a defect.
+
+
 
 

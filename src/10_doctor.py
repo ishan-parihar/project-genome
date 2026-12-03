@@ -172,7 +172,7 @@ def _append_only_paths(cfg: Cfg, role: str) -> list[str]:
     return [rel]
 
 
-def _append_only_violations(cfg: Cfg, window: int, head: str) -> list[str]:
+def _append_only_violations(cfg: Cfg, window: int, head: str) -> tuple[list[str], list[str]]:
     """Append-only violations, attributed to the commit that made them.
 
     The rule, validated on 2026-11-05 against a repo whose doctor was red on a
@@ -204,16 +204,21 @@ def _append_only_violations(cfg: Cfg, window: int, head: str) -> list[str]:
     removed in the window long after it was published).
     """
     findings: list[str] = []
+    # EVIDENCE, not findings: `wake` prints `len(findings)` as the doctor's verdict, so a
+    # commit-attribution line indented into the same list made wake report "doctor 5
+    # finding(s)" for two real problems, and a reader skimming five never finds the three
+    # that matter. Attribution is still printed, by `doctor`, under `info`.
+    detail: list[str] = []
     if not head:
-        return findings
+        return findings, detail
     window_commits = set(sh(cfg.root, "git", "rev-list", f"--max-count={window}", "HEAD").split())
     if not window_commits:
-        return findings
+        return findings, detail
     # The append-only roles that live as plain paths in this repo.  A native or
     # overlay role is owned by another organ, so the law does not apply here.
     roles = {r: p for r in APPEND_ONLY for p in _append_only_paths(cfg, r)}
     if not roles:
-        return findings
+        return findings, detail
     # Every append-only path the window touched.  A numbered worklog entry may
     # be RENAMED freely (R4), so the window's file names are followed, not compared.
     touched = sh(cfg.root, "git", "log", f"--max-count={window}", "--name-only", "--format=", "--",
@@ -235,8 +240,17 @@ def _append_only_violations(cfg: Cfg, window: int, head: str) -> list[str]:
             findings.append(f"append-only violation: {len(lost)} line(s) removed from {path} "
                             f"in the last {window} commits")
             for sha, subj in lost:
-                findings.append(f"    committed {sha[:8]}: {subj[:70]}")
-    return findings
+                # EVIDENCE, not a second finding. `wake` prints `len(findings)` as the
+                # doctor's verdict, so a detail line indented into the same list made
+                # wake report "doctor 5 finding(s)" for two real problems, and the
+                # reader skims past five to find the three that do not matter.
+                # EVIDENCE, not a second finding. `wake` prints `len(findings)` as
+                # the doctor's verdict, so a detail line indented into the same list made
+                # wake report "doctor 5 finding(s)" for two real problems, and a reader
+                # skimming five never finds the three that matter. `doctor --json` puts
+                # each one under `info`, where a tool can read it and a human can ignore it.
+                detail.append(f"    committed {sha[:8]}: {subj[:70]}")
+    return findings, detail
 
 
 def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
@@ -275,7 +289,9 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
     # The rule is per-commit and publication-aware (see _append_only_violations): a compliant
     # repair is silent and an in-place rewrite is still caught.
     window = int(cfg.get("core", "append_window", 10))
-    finds += _append_only_violations(cfg, window, head)
+    ac_finds, ac_info = _append_only_violations(cfg, window, head)
+    finds += ac_finds
+    info += ac_info
     # The working tree: a published line removed but not yet committed.  Judged
     # against the same publication reference, so restoring a published line in
     # the working tree (the compliant repair, staged or not) is silent.
@@ -342,8 +358,19 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
                          f"`worklog_form = \"file\"`")
     d = cfg.coord(cfg.path("workflows"))
     if "agents" in cfg.modules and cfg.form("workflows")[0] == "file" and d.is_dir():
+        ttl = cfg.get("agents", "claim_ttl_minutes", 120)
         for f in sorted(d.glob("*.md")):
-            info += [f"live claim {f.stem}: {r[0]} {r[3]}" for r in rows(f) if len(r) > 3 and r[1] == "in-progress"]
+            for r in rows(f):
+                if len(r) > 3 and r[1] == "in-progress":
+                    # A claim past the TTL is a crashed agent's: `wake` must name it
+                    # as a finding, or the operator learns of it only when a fresh agent
+                    # cannot take the item the crashed one still holds.
+                    age = claim_age_min(r[3])
+                    if age is not None and age > ttl:
+                        finds.append(f"stale claim: `{r[0]}` held by {claim_holder(r[3])} for {age:.0f} m — "
+                                    f"`genome unclaim {r[0]}` releases it, `genome claim {r[0]} --steal` takes it")
+                    else:
+                        info.append(f"live claim {f.stem}: {r[0]} {r[3]}")
     if "agents" in cfg.modules and shutil.which("wt") is None and shutil.which("git-wt") is None:
         mgr = ("brew install worktrunk" if sys.platform == "darwin"
                else "sudo pacman -S worktrunk" if Path("/etc/arch-release").exists()
@@ -403,5 +430,10 @@ def cmd_doctor(args) -> None:
     print(f"doctor: {len(finds)} finding(s)" if finds else "doctor: healthy")
     for f in finds:
         print(f"  - {f}")
+    # `doctor` printed its findings and exited 0 whatever it found, so a gate built on
+    # it — a cron line, a CI step — read "healthy" as an exit code. Measured 2026-12-02:
+    # `wake`'s [app] verdict came from a doctor that could not fail.
+    if getattr(args, "strict", False) and finds:
+        die(f"doctor --strict: {len(finds)} finding(s)", ERR)
 
 

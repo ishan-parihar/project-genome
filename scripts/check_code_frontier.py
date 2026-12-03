@@ -34,16 +34,44 @@ RULES = ROOT / "references" / "lint-rules.md"
 # from being read as an emitter.
 _LITERAL = re.compile(r'(?:"([EWM]\d{3})")|(?:f"([EWM]\d{3})\b)')
 # A row in the rules table: `| E651 | ... |`
-_ROW = re.compile(r'^\|\s*`?([EWM]\d{3})`?\s*\|')
-_RESERVED = re.compile(r'\(reserved\)', re.I)
+_ROW = re.compile(r'^\|\s*`?([A-Z]\d{3}(?:\s*/\s*[A-Z]\d{3})*|`?[A-Z]\d{3}\s*[–-]\s*`?[A-Z]?\d{3}`?|[A-Z]+)`?\s*\|')
+_RESERVED = re.compile(r'reserved', re.I)
 # A range row: `| E501–E511, W501–W502, W506–W507 | ... |` — one row documenting whole
 # families, with per-code detail deferred to another reference (`references/kinds.md`).
 # The first version read only single-code rows and reported all 13 codes of the E5xx family
 # as undocumented; the table does document them, one row for the family. The second read
 # exactly two ranges and missed the third on this row. A row may name as many as it likes:
 # split on commas, and each part is either one code or a `LO–HI` range.
-_RANGE_PART = re.compile(r'^`?([EWM])(\d{3})\s*[–-]\s*`?[EWM]?(\d{3})`?$')
-_RANGE_ONE = re.compile(r'^`?([EWM]\d{3})`?$')
+_RANGE_PART = re.compile(r'^`?([A-Z])(\d{3})\s*[–-]\s*`?[A-Z]?(\d{3})`?$')
+_SLASH = re.compile(r'([A-Z]\d{3})')
+_RANGE_ONE = re.compile(r'^`?([A-Z]\d{3})`?$')
+
+
+# Any severity letter, not just E/W/M. Measured 2026-12-02: `references/lint-rules.md`
+# documents I651 (the toolchain-probe info line), `src/09b_integrity.py` emits it as
+# `f"I651 ..."`, and the E/W/M-scoped detectors could not see either side — the row
+# read as a phantom while the code was live. The one gate that asks "is this code
+# documented" must read every letter a finding can start with, and I is one: it is a
+# severity in this CLI's own vocabulary (SEVERITY, src/01_constants.py).
+_CODE = re.compile(r'^[A-Z]\d{3}$')
+
+
+def _prefix_letters(text: str, pre: str) -> list[str]:
+    """The severity letters a computed prefix variable can hold.
+
+    `err = "E" if state == "seeded" else "W"` is the shape that defeats a literal scan,
+    so the letters are read from the assignment rather than guessed: every quoted
+    `"E"`/`"W"`/`"M"` on the file's assignment lines for that name is a value it can
+    carry. A name that is never assigned (a parameter, a closure free variable) falls
+    back to both E and W, which is the honest superset for a severity prefix.
+    """
+    found = re.findall(rf'\b{re.escape(pre)}\s*=\s*["\']([EWM])["\']', text)
+    found += re.findall(rf'\b{re.escape(pre)}\s*=\s*["\'][EWM]["\']\s+if\b', text)
+    # the ternary shape: `err = "E" if cond else "W"` — grab the second arm too.
+    for m in re.finditer(rf'\b{re.escape(pre)}\s*=\s*["\']([EWM])["\']\s+if\s+.*?else\s*["\']([EWM])["\']', text):
+        found += [g for g in m.groups() if g]
+    out = sorted({x for x in found if isinstance(x, str) and x in "EWM"} or {"E", "W"})
+    return out
 
 
 def emitted() -> dict[str, list[str]]:
@@ -66,22 +94,36 @@ def emitted() -> dict[str, list[str]]:
         text = f.read_text(errors="replace")
         # f-string form, wherever it sits (`out.append(f"E501 ...")` and
         # `out += [f"W507 ..." for k in ...]` are both emissions)
-        for m in re.finditer(r'f"([EWM]\d{3})\b', text):
+        for m in re.finditer(r'f"([A-Z]\d{3})\b', text):
             out.setdefault(m.group(1), []).append(f.name)
         # the plain-string form, where the code is the whole payload
         # (`out.append("W000 no agent contract ...")`)
-        for m in re.finditer(r'(?:append|extend|out \+=)\s*\(?\s*"([EWM]\d{3})\b', text):
+        for m in re.finditer(r'(?:append|extend|out \+=)\s*\(?\s*"([A-Z]\d{3})\b', text):
             out.setdefault(m.group(1), []).append(f.name)
-        # and the `code = "E..."` form where the code IS the payload
-        for m in re.finditer(r'=\s*"([EWM]\d{3})"', text):
+        # the `code = "E..."` form where the code IS the payload
+        for m in re.finditer(r'=\s*"([A-Z]\d{3})"', text):
             out.setdefault(m.group(1), []).append(f.name)
+        # the runtime-prefix form: `f"{err}659 {path} ..."` and `f"{err}660 ..."`.
+        # A check whose severity depends on repo state computes the prefix from a variable,
+        # so a literal-only scan reads it as emitting nothing at all. Measured 2026-12-02:
+        # `lint_seed` emits E659/W659/E660/W660 this way and the frontier check passed it
+        # clean — the four codes were live, emitted on every unseeded contract repo, and
+        # invisible to the one gate that asks "is this code documented".
+        for m in re.finditer(r'f"\{([\w.]+)\}(\d{3})\b', text):
+            pre, code = m.group(1), m.group(2)
+            for sev in _prefix_letters(text, pre):
+                out.setdefault(sev + code, []).append(f.name)
+        # `_prefix_letters` matches the ternary text itself when a variable is named
+        # after its own value (`err = "E" if ...`); that fragment can never be a
+        # severity followed by a code, so drop it before it reaches the frontier.
+        out = {c: fs for c, fs in out.items() if _CODE.match(c)}
     return out
 
 
 def _expand(first_cell: str) -> list[str]:
     """Every code one table cell covers: `E501–E511, W501–W502, W506–W507`."""
     out: list[str] = []
-    for part in first_cell.split(","):
+    for part in re.split(r'[,;/|]', first_cell):
         part = part.strip()
         if not part:
             continue
@@ -104,7 +146,11 @@ def documented() -> dict[str, bool]:
     for line in RULES.read_text(errors="replace").splitlines():
         m = _ROW.match(line)
         if m:
-            out[m.group(1)] = bool(_RESERVED.search(line))
+            # the first cell may name several codes (`| W401 / E401 | …`) or a
+            # family range (`| W511–W512 | …`); each is its own documented code.
+            reserved = bool(_RESERVED.search(line))
+            for code in _expand(m.group(1)) or [m.group(1)]:
+                out.setdefault(code, reserved)
             continue
         # a table row whose FIRST cell is a code/range list: `| E501–E511, … | ... |`
         if not line.startswith("|"):
@@ -113,7 +159,9 @@ def documented() -> dict[str, bool]:
         if not cells:
             continue
         first = cells[0].strip("` ")
-        if not re.match(r'^[EWM]', first):
+        # `^[A-Z]\d{3}` not `^[EWM]`: a row whose code uses any other severity letter
+        # reaches no branch at all and silently passes, the same hole W656 left open.
+        if not re.match(r'^[A-Z]\d{3}', first):
             continue
         reserved = bool(_RESERVED.search(line))
         for code in _expand(cells[0]):
@@ -141,8 +189,12 @@ def main() -> None:
 
     for p in problems:
         print(p)
+    # a declared reservation is documented, so it is not a phantom — the count line
+    # said "1 phantom" and exited 0 on a repo whose only doc-only code was reserved,
+    # which reads like a failure that did not happen. Measured 2026-12-03 on W656.
+    phantoms = [c for c in sorted(set(doc) - set(emit)) if not doc[c]]
     print(f"check_code_frontier: {len(emit)} emitted, {len(doc)} documented, "
-          f"{len(set(doc) - set(emit))} phantom, {len(set(emit) - set(doc))} undocumented")
+          f"{len(phantoms)} phantom, {len(set(emit) - set(doc))} undocumented")
     sys.exit(1 if problems else 0)
 
 

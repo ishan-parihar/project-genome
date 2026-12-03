@@ -171,6 +171,24 @@ def claim_holder(cell: str) -> str | None:
     return m.group(1) if m else None
 
 
+def claim_age_min(cell: str) -> float | None:
+    """Minutes since the claim in `cell` was taken, or None when it names no timestamp.
+
+    A crashed agent's claim is indistinguishable from a working agent's until the age is
+    known, so the age is read from the SAME `claim_text` stamp that records the holder.
+    """
+    m = re.search(r"since (\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}(:\d{2})?)", cell)
+    if not m:
+        return None
+    stamp_txt = f"{m.group(1)} {m.group(2)}"
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S"):
+        try:
+            return (dt.datetime.now() - dt.datetime.strptime(stamp_txt, fmt)).total_seconds() / 60.0
+        except ValueError:
+            continue
+    return None
+
+
 def claim_text(agent: str) -> str:
     return f"claimed-by `{agent}` since {now()}"
 

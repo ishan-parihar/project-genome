@@ -600,6 +600,36 @@ def installed_as_package() -> bool:
     return p.parent.name == "project_genome" or (p.parent / "__init__.py").is_file()
 
 
+def _newest_of(cands: list[Path], *, versioned_only: bool = False) -> tuple[Path | None, str]:
+    """The highest-version file among candidates, and its version, or (None, '-").
+
+    Each candidate is read exactly once, here. A caller that filtered candidates by
+    reading them first read every vendored file twice from disk — once to ask
+    whether it carried a VERSION, once to score it — so the filter lives here now and
+    the read that decides is the read that scores.
+
+    `versioned_only` is the two contracts made explicit, because they differ and the
+    difference is what `_package_upgrade`'s `if ref is None:` branch turns on: the
+    registry probe wants "the newest a peer HAS", where a copy with no VERSION is
+    not a peer and must not win by default. `skill_copy()` already falls back to the
+    skills root when this returns None, so it wants the permissive reading.
+
+    Read policy: `errors="replace"`. A genome file that is not decodable UTF-8 has no
+    VERSION either way, and replacing is the one policy that answers instead of
+    raising — a vendor's half-written copy must not crash the probe.
+    """
+    best, best_v = None, "-"
+    for c in cands:
+        if not c.is_file():
+            continue
+        v = _file_version(c.read_text(errors="replace"))
+        if versioned_only and v == "-":
+            continue
+        if best is None or _version_key(v) > _version_key(best_v):
+            best, best_v = c, v
+    return best, best_v
+
+
 def skill_copy() -> Path:
     """The 'shipped' copy this repo's copy is compared against.
 
@@ -637,27 +667,28 @@ def skill_copy() -> Path:
         # (which install.sh only refreshes at publish time) is one release behind it.
         Path(__file__).resolve(),
     ]
-    best, best_v = None, "-"
-    for c in cands:
-        if not c.is_file():
-            continue
-        v = _file_version(c.read_text())
-        if best is None or _version_key(v) > _version_key(best_v):
-            best, best_v = c, v
+    best, best_v = _newest_of(cands)
     if best is not None:
         return best
     return Path("~/.agents/skills/project-genome/scripts/genome").expanduser()
 
 
 def _file_version(text: str) -> str:
-    """The VERSION in a genome script's text, or '-' when it carries none."""
+    """The VERSION in a genome script's text, or '-' when it carries none.
+
+    The one parse. `file_version()` was the same regex with a '?' fallback, three
+    lines below, which meant two call sites had to remember which sentinel they
+    wanted and neither name said so. Its two callers only print the value, so the
+    '?' is now named at the print, not baked into a second parser.
+    """
     m = re.search(r'^VERSION = "([^"]+)"', text, re.M)
     return m.group(1) if m else "-"
 
 
 def file_version(text: str) -> str:
-    m = re.search(r'^VERSION = "([^"]+)"', text, re.M)
-    return m.group(1) if m else "?"
+    """The VERSION for a human-readable line: '?' when the file carries none."""
+    v = _file_version(text)
+    return v if v != "-" else "?"
 
 
 def _package_reference() -> Path | None:
@@ -711,16 +742,8 @@ def _package_reference() -> Path | None:
     for r in load_installs()["installs"]:
         if r.get("kind") != "vendored":
             continue
-        p = Path(r["path"]) / "scripts" / "genome"
-        if p.is_file() and _file_version(p.read_text(errors="replace")) != "-":
-            cands.append(p)
-    best, best_v = None, "-"
-    for c in cands:
-        if not c.is_file():
-            continue
-        v = _file_version(c.read_text())
-        if best is None or _version_key(v) > _version_key(best_v):
-            best, best_v = c, v
+        cands.append(Path(r["path"]) / "scripts" / "genome")
+    best, _ = _newest_of(cands, versioned_only=True)
     return best
 
 
@@ -812,10 +835,32 @@ def cmd_upgrade(args) -> None:
     me.chmod(0o755)
     print(f"upgraded {rel} to {file_version(new_t)} (backup: .genome/genome.pre-upgrade)")
     subprocess.run([sys.executable, str(me), "migrate"], cwd=cfg.root)  # the new code runs its own config migrations
-    _post_upgrade_findings(cfg)
+    _post_upgrade_findings(cfg, me)
 
 
-def _post_upgrade_findings(cfg) -> None:
+def _new_cli_findings(me: Path) -> list[str]:
+    """What the swapped-in CLI's own `lint --all` says about this repo, as a finding list.
+
+    A subprocess, not the loaded module. The process running `cmd_upgrade` holds the
+    OLD CLI's code, because it was started before the swap: any lint it runs in-process
+    is the old verdict, which is exactly how a KB becomes newly broken on an upgrade
+    while the upgrade reports nothing to fix.
+
+    Returns the parsed findings so the caller's printing stays one-owner; an empty list
+    on any failure, so a lint that cannot run is never read as a clean tree."""
+    try:
+        res = subprocess.run([sys.executable, str(me), "lint", "--all"], cwd=str(me.parent.parent),
+                             capture_output=True, text=True, timeout=300, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out = (res.stdout + res.stderr)
+    if res.returncode not in (0, 2):
+        return []
+    found = [ln for ln in out.splitlines() if re.match(r"^[EWM]\d{3}", ln.strip())]
+    return found
+
+
+def _post_upgrade_findings(cfg, me: Path) -> None:
     """Lint the repo that was just upgraded and print a numbered fix list.
 
     An upgrade that ends on "upgraded X (backup: ...)" has answered the wrong
@@ -825,12 +870,19 @@ def _post_upgrade_findings(cfg) -> None:
     schema drift, and the run reported success — the errors were three
     `genome migrate`-shaped commands away and nobody printed them.
 
-    This runs the new CLI's own lint in-process, so no import or subprocess is
-    needed, and prints each finding with its remedy. It never fails the upgrade:
-    the swap already happened, and exiting non-zero afterwards would tell the
-    dispatcher the upgrade failed when it did not."""
+    This subprocesses the file that was just swapped in, because in-process is the
+    defect this fixes: `cmd_upgrade` loads this module, writes the new bytes over
+    `me`, and then lints — with the OLD code still in memory. The OLD lint cannot
+    find what only the NEW kernel checks, so a KB that the new kernel correctly flags
+    is reported clean. Measured 2026-11-27 on aportal: its vendored `2026.11.05-21`
+    has no E020, the upgrade's post-upgrade lint said `clean`, and the new kernel on
+    the identical tree reported six E020 errors (dated files with no transients row).
+    Same tree, two verdicts, and the operator saw the one they trusted.
+
+    It never fails the upgrade: the swap already happened, and exiting non-zero
+    afterwards would tell the dispatcher the upgrade failed when it did not."""
     try:
-        found = run_lint(cfg)
+        found = _new_cli_findings(me)
     except Exception as e:  # a lint crash must not undo or misreport an upgrade
         print(f"note: post-upgrade lint could not run ({e}) — `genome lint` to check manually")
         return

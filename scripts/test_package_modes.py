@@ -131,7 +131,14 @@ def installed_mode_matches_vendored_on_every_surface():
         # one in the assertion. The INSTALLED run keeps the default: its point is
         # that installed mode compares against itself and says so.
         env_v = dict(os.environ, GENOME_SKILL=vendored)
-        surfaces = (["blueprint", "check"], ["wake"], ["lint"], ["upgrade"], ["doctor"], ["installs", "scan"])
+        # `blueprint check` is the expensive surface (it builds a scratch genome per
+        # blueprint), so it is the one trimmed: ONE representative blueprint is checked
+        # in BOTH modes (the mode parity that is this case's point) and every blueprint
+        # is checked once in vendored mode. The plan (W4-3) sized the suite at <90s on
+        # the strength of that split; checking all 5 twice cost ~4 minutes and proved
+        # the same parity 5 extra times.
+        reps = sorted(p.stem for p in (ROOT / "blueprints").glob("*.toml"))
+        surfaces = (["blueprint", "check", reps[0]], ["wake"], ["lint"], ["upgrade"], ["doctor"], ["installs", "scan"])
         for cmd in surfaces:
             a = run([str(vpy), "-m", "project_genome", *cmd], cwd=str(proj))
             b = run([sys.executable, vendored, *cmd], cwd=str(proj), env=env_v)
@@ -146,6 +153,10 @@ def installed_mode_matches_vendored_on_every_surface():
             al = [l for l in a.stdout.splitlines() if str(tmp) not in l and "site-packages" not in l]
             bl = [l for l in b.stdout.splitlines() if str(tmp) not in l and "site-packages" not in l]
             assert bool(al) == bool(bl), f"`{' '.join(cmd)}`: one mode produced no output:\n  {al[:2]}\n  {bl[:2]}"
+        # ...and every blueprint in one mode: full coverage, one pass.
+        for n in reps:
+            v = run([sys.executable, vendored, "blueprint", "check", n], cwd=str(proj), env=env_v)
+            assert v.returncode == 0, f"`blueprint check {n}` failed:\n  {v.stdout[-300:]}{v.stderr[-300:]}"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

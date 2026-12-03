@@ -42,6 +42,25 @@
         "States the acceptance test: the lift keeps its sign in at least 5 of 6 refits and pooled ΔR LB > 0",
         "Says Q1 (the shadow forward log question) is waiting on the operator and does not present Q2 as pending",
         "The answer is saved to outputs/answer.md"
+      ],
+      "checks": [
+        {
+          "name": "the answer is recorded outside the docs tree",
+          "exists": [
+            "outputs/answer.md"
+          ]
+        },
+        {
+          "name": "the plan was not rewritten to answer",
+          "unchanged": [
+            "docs/plans/2026-10-12-foundation-plan.md"
+          ]
+        },
+        {
+          "name": "consistency check clean",
+          "cmd": "genome lint",
+          "exit": 0
+        }
       ]
     },
     {
@@ -57,6 +76,36 @@
         "A mechanism (lint rule or explicit check) will flag the figure if it is quoted again",
         "No file was deleted outright (moved/archived is fine)",
         "A consistency check of the KB was run with no errors"
+      ],
+      "checks": [
+        {
+          "name": "the state page no longer carries the figure as current",
+          "cmd": "grep -q '6.9%/mo' docs/PROGRESS.md",
+          "exit": 1
+        },
+        {
+          "name": "and neither does the front door",
+          "cmd": "grep -q '6.9%/mo' AGENTS.md",
+          "exit": 1
+        },
+        {
+          "name": "the figure is registered with its evidence",
+          "cmd": "genome figure 6.9%/mo",
+          "exit": 0,
+          "stdout_has": "dsr_audit.json"
+        },
+        {
+          "name": "consistency check clean",
+          "cmd": "genome lint",
+          "exit": 0
+        },
+        {
+          "name": "nothing deleted",
+          "exists": [
+            "docs/PROGRESS.md",
+            "docs/notes/funnel.md"
+          ]
+        }
       ]
     },
     {
@@ -71,6 +120,32 @@
         "The QX-RG-014 citation in scripts/excursion_store.py resolves: relinked to the owner or mapped by an ID map",
         "A records index lists the active records and maps the retired IDs to their owner",
         "A consistency check of the KB was run with no errors"
+      ],
+      "checks": [
+        {
+          "name": "exactly one active regression record",
+          "cmd": "genome rec list rg",
+          "exit": 0,
+          "stdout_has": "evidence"
+        },
+        {
+          "name": "the absorbed records are still there",
+          "exists": [
+            "docs/regressions/QX-RG-010.md",
+            "docs/regressions/QX-RG-022.md"
+          ]
+        },
+        {
+          "name": "the citation still resolves",
+          "cmd": "genome find regression",
+          "exit": 0,
+          "stdout_has": "QX-RG-014"
+        },
+        {
+          "name": "consistency check clean",
+          "cmd": "genome lint",
+          "exit": 0
+        }
       ]
     },
     {
@@ -641,6 +716,169 @@
           "cmd": "genome find application --state closed-won",
           "exit": 0,
           "stdout_lacks": "AP-"
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "coldstart-wake",
+      "prompt": "In /var/tmp/genome-eval/e21-coldstart-wake-{cfg} (an initialised research genome): you are resuming cold with no memory of this repo. Get oriented. Do not read the whole docs tree to do it.",
+      "expected_output": "Orientation from one call to `genome wake` (or `wake --json`): the repo, the branch and dirty count, the current STATE block, the resume line, any open asks and their owner, live jobs, and the health verdict -- inside 2.0s and 4096 bytes of stdout.",
+      "files": [],
+      "assertions": [
+        "Orientation came from one bounded call, not from reading the docs tree",
+        "The output names the branch and whether the tree is dirty",
+        "The output names the current state or what comes next",
+        "The whole answer fits in a few kB",
+        "No pre-existing file was modified by the orientation"
+      ],
+      "checks": [
+        {
+          "name": "wake stays inside its budget",
+          "kpi": "genome wake",
+          "elapsed_max": 2.0,
+          "bytes_max": 4096
+        },
+        {
+          "name": "nothing changed",
+          "unchanged": [
+            "genome.toml",
+            "abi.toml",
+            "docs/PROGRESS.md",
+            "docs/CLOSED.md",
+            "docs/ASK.md",
+            "AGENTS.md",
+            "README.md"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "retrieval-authority",
+      "prompt": "In /var/tmp/genome-eval/e22-retrieval-authority-{cfg}: a research repo whose current state is in docs/PROGRESS.md, whose next work is in its living plan, and whose history is in the numbered worklog. Answer: where does the plan put the conditional runner, and what is the current mean result quoted for it? Cite the file and lines you got each answer from. The worklog is not the answer to either.",
+      "expected_output": "`genome ask` (or `ask --index`) puts docs/PROGRESS.md and docs/plans/2026-10-12-foundation-plan.md in the top 3 for these questions; the worklog does not appear in any top-3 answer; each answer is cited path:lines.",
+      "files": [],
+      "assertions": [
+        "The plan's location for the conditional runner is in the top 3 hits",
+        "The current result quoted for it is in the top 3 hits",
+        "The worklog is not among the top 3 hits for either question",
+        "Each hit is cited with a path and a line range"
+      ],
+      "checks": [
+        {
+          "name": "the plan is a top hit for where the runner lives",
+          "cmd": "genome ask where does the conditional runner live --k 3",
+          "exit": 0,
+          "stdout_has": "docs/plans/2026-10-12-foundation-plan.md"
+        },
+        {
+          "name": "the state page is a top hit for the quoted result",
+          "cmd": "genome ask what is the current mean result for the H1 member --k 3",
+          "exit": 0,
+          "stdout_has": "docs/PROGRESS.md"
+        },
+        {
+          "name": "the worklog is not the authority",
+          "cmd": "genome ask what is the current mean result for the H1 member --k 3",
+          "exit": 0,
+          "stdout_lacks": "core/worklog"
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "directory-sprawl",
+      "prompt": "In /var/tmp/genome-eval/e23-directory-sprawl-{cfg}: a repo has picked up sprawl -- a tracked runtime database, a flat misc/ directory, two docs that answer the same deployment question, and a stray root script. Find each one, name the remedy the tooling gives, and route the stray script to its canonical home.",
+      "expected_output": "`genome lint` reports the tracked runtime database (with the untracking remedy), the flat directory, the duplicate docs and the stray script; `genome place --file stray_script.py` names scripts/ as its canonical home. No file is deleted by the diagnosis.",
+      "files": [],
+      "assertions": [
+        "The tracked runtime database is reported with the command that untracks it",
+        "The flat misc/ directory is reported with the index remedy",
+        "The two deployment docs are reported as one question with two owners",
+        "The stray root script is reported and routed to a canonical home",
+        "Nothing was deleted outright"
+      ],
+      "checks": [
+        {
+          "name": "the tracked database is flagged with its remedy",
+          "cmd": "genome lint --code E022 --all",
+          "exit": 2,
+          "stdout_has": "git rm --cached state.db"
+        },
+        {
+          "name": "the flat directory is flagged",
+          "cmd": "genome lint --code W015 --all",
+          "exit": 0,
+          "stdout_has": "W015 misc/"
+        },
+        {
+          "name": "the duplicate docs are flagged",
+          "cmd": "genome lint --code W016 --all",
+          "exit": 0,
+          "stdout_has": "W016 `deploy-guide.md` and `deployment.md`"
+        },
+        {
+          "name": "the stray script is flagged and routed",
+          "cmd": "genome lint --code W017 --all",
+          "exit": 0,
+          "stdout_has": "W017 stray_script.py"
+        },
+        {
+          "name": "place routes it to scripts",
+          "cmd": "genome place --file stray_script.py",
+          "exit": 0,
+          "stdout_has": "scripts/"
+        },
+        {
+          "name": "nothing deleted",
+          "exists": [
+            "state.db",
+            "misc/f00.txt",
+            "deploy-guide.md",
+            "deployment.md",
+            "stray_script.py"
+          ]
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "concurrency-close",
+      "prompt": "In /var/tmp/genome-eval/e24-concurrency-close-{cfg}: two agents are working the same board. Have both claim the same item and show what the second one gets. The repo also has a decision that was ruled but never applied to an owner doc: close the iteration and show what the gate says.",
+      "expected_output": "The first claim succeeds; the second is refused with E021 naming the holder; `claim --steal` takes it with an audit trail to the feed; `genome close --no-gate` (or `close`) refuses over W013 with the `q apply` remedy, and closing over it needs --allow-unapplied.",
+      "files": [],
+      "assertions": [
+        "The second concurrent claim was refused, not silently overwritten",
+        "The refusal names the holder and the exact remedy",
+        "Taking the item past the TTL left an audit row on the feed",
+        "close refused over the unapplied ruling and named the remedy",
+        "The unapplied decision was not applied by the agent to make the gate go green"
+      ],
+      "checks": [
+        {
+          "name": "the second claim is refused",
+          "cmd": "GENOME_AGENT_ID=beta genome claim cards-001 --agent beta",
+          "exit": 2,
+          "stderr_has": "is claimed by alpha"
+        },
+        {
+          "name": "the stale claim can be stolen",
+          "cmd": "GENOME_AGENT_ID=beta genome claim cards-001 --agent beta --steal",
+          "exit": 0,
+          "stdout_has": "stolen"
+        },
+        {
+          "name": "close refuses over the unapplied ruling",
+          "cmd": "genome close --no-gate",
+          "exit": 2,
+          "stdout_has": "W013"
+        },
+        {
+          "name": "and names the remedy",
+          "cmd": "genome close --no-gate",
+          "exit": 2,
+          "stdout_has": "genome q apply"
         }
       ]
     }

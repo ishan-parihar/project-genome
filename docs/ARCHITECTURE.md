@@ -18,9 +18,9 @@ renamed here without the config is **E604**, which is how the two stay honest.
 | `records` | E101–E107 | decisions and regressions, recon-gated, immutable or amendable |
 | `research` | E201–E206, W201 | hypotheses, pre-registration, quarantined figures |
 | `ops` | E301–E309 | the tree's shape: ownership, links, dead code, bulk, layout, names |
-| `agents` | E008 | the workflow board's claims |
+| `agents` | E009 | the workflow board's claims |
 | `outline` | E104 | a stale zone outline |
-| `integrity` | E601–E608, W601–W605, I601 | the app, its docs, its dirs |
+| `integrity` | E651–E659, W651–W655, W659, I651 | the app, its docs, its dirs |
 
 `core` always runs: it is what makes a repo a genome rather than a folder with a
 `genome.toml` in it.

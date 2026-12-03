@@ -81,6 +81,10 @@ REMEDIATION: dict[str, str] = {
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation
     "E658": "G",   # an install script is not executable
     "W655": "G",   # an install script names no verification step
+    "E022": "G",   # a runtime database is tracked in git
+    "W015": "A",   # a flat directory with no index
+    "W016": "A",   # two living docs answer the same question
+    "W017": "G",   # a script or a top-level directory no role points at
     "E651": "G",   # a declared build/test/typecheck/lint phase failed
     "W654": "G",   # an advisory fmt/doc phase failed
     "E655": "G",   # a declared directory does not exist
@@ -121,6 +125,7 @@ REMEDIATION: dict[str, str] = {
     "E659": "T",   # a declared project-contract doc is absent (surfaces)
     "E660": "T",   # a declared project-contract doc holds nothing beyond its heading
     "W659": "T",   # a required doc for a declared surface is absent
+    "W660": "T",   # the E660 shape on a project that has not reviewed its seed yet
     # A `[kinds]` schema defect is plumbing: E501 alone leaves graph/show/card/impact/place
     # unable to run at all, so it is the most mechanical G in the catalogue.
     "E501": "G",   # a declared kind breaks its schema
@@ -135,6 +140,9 @@ REMEDIATION: dict[str, str] = {
     "E510": "G",   # an edge to a tainted target
     "E511": "G",   # a required relation is missing
     "W501": "G",   # a declared kind's schema is not wired
+    # T: the text does not exist yet — an agent can write the prediction or the test.
+    "W511": "X",   # transitive taint: the hop order is a reviewed decision, never automatic
+    "W512": "T",   # a hypothesis past `proposed` without a prediction or a test
     # V: the reviewer's own judgement is the control, so an agent may prepare but not pass it.
     "W502": "V",
     # H: vocabulary and evidence hygiene — the declared status word, the real evidence path.

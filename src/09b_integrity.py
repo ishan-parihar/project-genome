@@ -1,4 +1,5 @@
-# ---------------------------------------------------------------- integrity
+import json
+import os
 
 APP_KINDS = {
     # The manifest that identifies a toolchain, and the command that checks it. A repo
@@ -86,6 +87,50 @@ def _run_ok(cmd, cwd: Path) -> tuple[bool, str]:
         return (False, str(e)[:200])
     tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
     return (r.returncode == 0, "\n       ".join(t for t in tail if t.strip()))
+
+
+APP_CACHE = ".genome/app-health.json"
+
+
+def read_app_cache(cfg: Cfg) -> dict:
+    """The last full app-health verdict, or an empty dict.
+
+    `wake` is the fast path and the [app] phases are not: on this repo its own
+    `test_genome.py` costs ~84s. Caching the verdict decouples them without
+    pretending the check ran: an absent or unreadable stamp says "not run",
+    which is a fact wake reports rather than a silence that reads as clean.
+
+    The stamp is written only by a command that ran the phases for real: `genome lint`
+    and `genome close`, both of which call `run_lint` unfiltered with the app phases on.
+    A filtered lint (`--only`) named this verdict without earning it, which is why the
+    writers are those two commands and not every caller of run_lint. Measured 2026-12-02:
+    the writer existed and nothing called it, so wake printed "not run" forever.
+    """
+    p = cfg.root / APP_CACHE
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def write_app_cache(cfg: Cfg, findings: list[str], head: str) -> None:
+    errs = sum(1 for f in findings if f.startswith("E"))
+    warns = sum(1 for f in findings if f.startswith("W"))
+    payload = {"sha": head, "ok": errs == 0, "errors": errs, "warnings": warns,
+               "at": dt.datetime.now().isoformat(timespec="seconds")}
+    p = cfg.root / APP_CACHE
+    p.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write(p, json.dumps(payload, indent=2) + "\n")
+
+
+def cached_app_health(cfg: Cfg) -> str:
+    d = read_app_cache(cfg)
+    if not d:
+        return "not run (run `genome lint` for the [app] build/test phases)"
+    stamp = f"cached {'pass' if d.get('ok') else 'FAIL'} @ {d.get('sha') or '?'}"
+    detail = f" ({d.get('errors') or 0} error(s), {d.get('warnings') or 0} warning(s))"
+    return stamp + (detail if not d.get("ok") else "")
 
 
 def lint_app(cfg: Cfg) -> list[str]:
@@ -241,9 +286,12 @@ def lint_docs_required(cfg: Cfg) -> list[str]:
             for sec in need_sections[path] if isinstance(need_sections[path], list) else [need_sections[path]]:
                 if not re.search(rf"^#+\s+.*{re.escape(str(sec))}", text, re.M):
                     out.append(f"E654 {path} is missing the required section `{sec}`")
-        if max_lines and len(text.splitlines()) > max_lines and not re.search(r"^##+ +Contents", text, re.M):
+        if max_lines and len(text.splitlines()) > max_lines and not (
+            re.search(r"^##+ +Contents", text, re.M)
+            or not cfg.get("docs", "require_toc", True)):
             out.append(f"W651 {path} is {len(text.splitlines())} lines with no table of contents "
-                       f"(over [docs] max_lines = {max_lines})")
+                       f"(over [docs] max_lines = {max_lines}; set [docs] require_toc = false if this "
+                       f"document is a flat register that a contents list would only shadow)")
     return out
 
 

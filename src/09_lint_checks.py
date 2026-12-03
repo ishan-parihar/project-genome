@@ -1,7 +1,55 @@
 # ---------------------------------------------------------------- lint checks
 
+import difflib
+
+def _owner_row_hint(cfg: Cfg) -> str:
+    """An E301 row, ready to paste — because writing the map row by hand is the whole fix.
+
+    The check fires, names the file, and leaves the reader to invent a 5-column row in a
+    house shape they must re-derive from the rows above it. This prints the row and the
+    two questions the two free cells must answer, so the fix is a paste.
+    """
+    return "\n        | `<file>` | LIVE | what it owns | what it is NOT for |"
+
+
+def _place_hint(cfg: Cfg, rel: str) -> str:
+    """Where a misplaced file goes, per the declarations the repo already made.
+
+    E306 said "move it under docs/, or give it a role" — a restatement of the rule, not
+    the target. A reader with `stray_script.py` in hand needs the ONE place, the naming
+    pattern and a warning when a near-duplicate already exists; that is what
+    `genome place --file` answers, so the finding names the command that answers it.
+    """
+    try:
+        rows = place_file_rows(cfg, rel)
+        if rows:
+            top = rows[0]
+            tgt = f"{top['dir']} ({top['role']}, named {top['naming']})"
+        else:
+            tgt = "no declared home — add an `ops.dir_roles` entry"
+    except Exception:
+        tgt = "?"
+    return f" — `genome place --file {rel} \"what belongs here\"` says: {tgt}"
+
+
+def _key_hint(cfg: Cfg, key: str) -> str:
+    """`[docs] min_line = 5` → `did you mean min_lines?`.
+
+    An unknown key is a check switched off by a typo, and the reader's next step is
+    always the same: find the name they meant. src/02_config.py:22-30 counts it as an
+    error precisely because the config is where a check silently goes dark, so the
+    finding owes the name — asking the operator to guess `min_line` vs `min_lines`
+    against CONFIG_KEYS by hand is the turn this removes.
+    """
+    k = key.split("] ")[-1].strip()
+    sec = key.split("]")[0].lstrip("[")
+    near = difflib.get_close_matches(k.replace("-", "_"), sorted(CONFIG_KEYS.get(sec, ())), 1, 0.6)
+    return f" — did you mean `[sec] {near[0]}`?".replace("[sec]", f"[{sec}]") if near else ""
+
+
 def lint_core(cfg: Cfg) -> list[str]:
     out: list[str] = [f"E017 genome.toml: unknown key {k} (a typo here switches a check off silently)"
+                      f"{_key_hint(cfg, k)}"
                       for k in cfg.unknown]
     # AN UNMIGRATED SCHEMA IS AN ERROR, NOT A WARNING. A repo at schema_version 1 with a
     # CLI that knows schema 2 reads every membership glob with the WRONG dialect — it
@@ -76,18 +124,10 @@ def lint_core(cfg: Cfg) -> list[str]:
                 # path, and all of them the evidence a careful row is supposed to cite.
                 # One grammar for one question: the strict one, plus the repo's own
                 # pointer_ignore list (a repo that names a path in prose says so once).
-                for tok in re.findall(r"`([^`]+)`", r[2]):
-                    if "/" not in tok or PTR_BAD.search(tok):
+                for tok, t in evidence_tokens(r[2], ign, split_ws=False):
+                    if "/" not in tok or (cfg.root / t).exists():
                         continue
-                    t = tok.rstrip(".,:;)").split("#")[0].split("::")[0]
-                    t = re.sub(r":\d+(-\d+)?$", "", t)
-                    if not t or t in ign or not re.fullmatch(r"[\w./@+-]+", t):
-                        continue
-                    if not (re.search(FILE_EXT + r"$", t)
-                            or (re.search(FILE_EXT + r"\.[A-Za-z_]\w*$", t) and "/" in t)):
-                        continue
-                    if not (cfg.root / t).exists():
-                        out.append(f"E010 register {rid}: evidence `{tok}` missing")
+                    out.append(f"E010 register {rid}: evidence `{tok}` missing")
     # ledger evidence
     if cfg.has("ledger"):
         for n, t in pointers(read(cfg.path("ledger")), ign):
@@ -425,7 +465,8 @@ def lint_ops(cfg: Cfg) -> list[str]:
             for f in files:
                 if gmatch(f, g, cfg) and f not in exempt and not is_archived(cfg, f) \
                         and f not in mp and f"`{Path(f).name}`" not in mp:
-                    out.append(f"E301 {f} is in an owner location but not listed in {cfg.paths['ownership_map']}")
+                    out.append(f"E301 {f} is in an owner location but not listed in {cfg.paths['ownership_map']}"
+                                f"{_owner_row_hint(cfg)}")
     # links across surfaces
     for rel in sorted(set(cfg.rel(p) for p in cfg.globs(cfg.get("ops", "link_surfaces", []))) |
                       ({cfg.paths["ownership_map"]} if cfg.has("ownership_map") else set())):
@@ -557,8 +598,109 @@ def lint_root_placement(cfg: Cfg) -> list[str]:
     `close` must agree — a file the lint calls misplaced and a file `close`
     refuses to name for commit are the same set, or the lint is advisory.
     """
-    return [f"E306 {f}: no role points here — move it under docs/, or give it a role"
-            for f in misplaced_paths(cfg)]
+    return [f"E306 {rel}: no role points here{_place_hint(cfg, rel)}"
+            for rel in misplaced_paths(cfg)]
+
+
+def lint_dir_state(cfg: Cfg) -> list[str]:
+    """W015 a flat directory with no index; W016 near-duplicate live docs; W017 a stray script or unmapped dir.
+
+    All three ask "where does this live, and can a reader tell?", and all three are
+    answered from declarations the repo already made — never from a second policy that
+    could disagree with the first. W015 reuses E656's `role_homes` exemption
+    (src/09b_integrity.py): a genome role directory is created empty and fills as the
+    work happens, so treating one as fan-out would fire on `docs/` and `blueprints/`
+    of every repo on earth. W017 reuses `legal_root_files`, the same derived
+    allow-list `misplaced_paths` reads, so the lint and `close` can never disagree
+    about what is stray. W016 generalises the duplicate-title rule `lint_core`
+    already applies to dated plans (line ~206), because a repo that must keep one
+    owner per question among `docs/plans/` must not keep two owners elsewhere.
+
+    The `ops` keys are what gate these three, and they are absent by default: a repo
+    that has declared no directory policy is not lectured about one.
+    """
+    out: list[str] = []
+    # -- W015: fan-out. Counted from the filesystem, because a directory that holds
+    #    25 untracked scratch files is exactly the one this check exists for.
+    cap = int(cfg.get("ops", "max_flat_files", 20) or 20)
+    roles = cfg.get("ops", "dir_roles", {}) or {}
+    role_homes = {Path(str(cfg.path(r))).resolve() for r in cfg.paths}
+    legal = legal_root_files(cfg)
+    for dirpath, dirnames, filenames in os.walk(cfg.root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "__")))
+        d = Path(dirpath)
+        rel = cfg.rel(d)
+        if rel in ("", ".") or d.resolve() in role_homes or rel.startswith(("docs/archive", "docs/kb")):
+            continue
+        live = [f for f in filenames if not f.startswith((".", "..."))]
+        if len(live) > cap and not (d / "README.md").exists() and not (d / "INDEX.md").exists():
+            out.append(f"W015 {rel}/ holds {len(live)} files with no README.md or INDEX.md (> "
+                       f"ops.max_flat_files = {cap}) — write an index that says what belongs here, "
+                       f"or split it into sub-directories")
+    # -- W017: a file or a top-level directory no role points at.
+    for f in sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard", "-z").split("\0"):
+        if not f or "/" in f or not (cfg.root / f).is_file():
+            continue
+        name = f.rsplit("/", 1)[-1]
+        if name.startswith(".") or name in legal or not name.lower().endswith((".py", ".sh", ".ps1")):
+            continue
+        if is_tombstone(read(cfg.root / f)):
+            continue    # a pointer into docs/archive is where it belongs
+        if roles:
+            out.append(f"W017 {f} is a script no role points at — `genome place --file {f}` names "
+                       f"its canonical home (ops.dir_roles is declared)")
+        else:
+            out.append(f"W017 {f} is a script no role points at — move it under the directory that "
+                       f"owns its question, or declare it in ops.root_files")
+    for dirpath, dirnames, _ in os.walk(cfg.root):
+        dirnames[:] = [d for d in dirnames if not d.startswith((".", "__"))]
+        for dn in dirnames:
+            d = Path(dirpath) / dn
+            if cfg.rel(d).count("/") != 0:
+                continue
+            rel = cfg.rel(d)
+            if rel in ("", ".") or rel in roles or d.resolve() in role_homes:
+                continue
+            out.append(f"W017 {rel}/ is a top-level directory no role points at — "
+                       f"`genome place --file {rel}/` names its canonical home, or add it to "
+                       f"ops.dir_roles")
+    # -- W016: near-duplicate live docs. Archive, worklog and record dirs hold
+    #    history by design, so they are exempt; a living doc with a twin is the defect.
+    thr = float(cfg.get("ops", "doc_dup_threshold", 0.6) or 0.6)
+    docs = cfg.path("docs")
+    # Both the docs tree and the root: a stray `deploy-guide.md` beside `deployment.md`
+    # in the repo root is the same duplication, and the root is where sprawl lands first.
+    cands = sorted(docs.rglob("*.md")) if docs.is_dir() else []
+    cands += [f for f in sorted(cfg.root.glob("*.md")) if f.is_file()]
+    live_docs = []
+    _recs = cfg.path("records") if "records" in cfg.paths else None
+    _rec_rel = cfg.rel(_recs).rstrip("/") if _recs is not None else None
+    for f in cands:
+        rel = cfg.rel(f)
+        if rel.startswith(("docs/archive", "docs/kb")):
+            continue
+        if _rec_rel and (rel == _rec_rel or rel.startswith(_rec_rel + "/")):
+            continue
+        if rel.rsplit("/", 1)[-1] in ("INDEX.md", "RECORDS.md"):
+            continue
+        body = read(f)
+        if is_tombstone(body):
+            continue
+        h1 = next((ln for ln in body.splitlines() if ln.startswith("# ")), "")
+        heads = {re.sub(r"\s+", " ", re.sub(r"[^a-z0-9 ]+", "", ln.lstrip("# ").lower())).strip()
+                 for ln in body.splitlines() if ln.startswith(("## ", "### "))} - {""}
+        words = set(re.findall(r"[a-z0-9]{4,}", h1.lower()))
+        live_docs.append((rel, words, heads))
+    for i in range(len(live_docs)):
+        for j in range(i + 1, len(live_docs)):
+            a, b = live_docs[i], live_docs[j]
+            if a[1] and b[1] and (a[1] & b[1]) and len(a[1] & b[1]) / len(a[1] | b[1]) >= thr:
+                out.append(f"W016 `{a[0]}` and `{b[0]}` answer the same question — keep one owner, "
+                           f"link the other")
+            elif a[2] and b[2] and len(a[2] & b[2]) / len(a[2] | b[2]) >= thr:
+                out.append(f"W016 `{a[0]}` and `{b[0]}` share {len(a[2] & b[2])} section headings "
+                           f"(>= {thr:.0%}) — they are one document split in two")
+    return out
 
 
 def lint_dir_names(cfg: Cfg) -> list[str]:
@@ -675,15 +817,31 @@ def lint_tracked_but_ignored(cfg: Cfg) -> list[str]:
 def lint_layout(cfg: Cfg) -> list[str]:
     """Where files may live: root allow-list, per-directory suffixes, required per-directory files, stale terms."""
     out = []
+    # A runtime database tracked in git is a binary diff nobody reviews and a merge
+    # nobody can resolve, and it changes on every run. It is unconditional on purpose:
+    # when it lived in `lint_ops` it never ran, because few repos enable the `ops`
+    # module — measured on this repo, whose `modules` are core/records/integrity.
+    # `.genome/` is the tool's own state dir and is already ignored, so it needs no
+    # exemption here; `ops.bulk_allow` exempts a state dir the repo chose on purpose.
+    allow = set(cfg.get("ops", "bulk_allow", []))
+    for f in sh(cfg.root, "git", "ls-files", "-c", "--exclude-standard", "-z").split("\0"):
+        f = f.strip()
+        if not f or not (cfg.root / f).exists() or f.lower().endswith(tuple(HEAVY_DIRS)):
+            continue
+        if f in allow or any(gmatch(f, g, cfg) for g in allow):
+            continue
+        if f.lower().endswith((".db", ".sqlite", ".sqlite3")):
+            out.append(f"E022 {f} is a runtime database tracked in git — it changes on every run and "
+                       f"merges as a conflict nobody can resolve; `git rm --cached {f}` (keeps the "
+                       f"file) and move it outside the repo, under `.genome/`, or into a gitignored "
+                       f"state dir")
+    out += lint_root_placement(cfg)   # its legal set is derived, so it runs with no config
     roots, suf = cfg.get("ops", "root_files"), cfg.get("ops", "dir_suffixes", {})
     req, stale = cfg.get("ops", "dir_requires", {}), cfg.get("ops", "stale_terms", [])
-    # the root-placement check needs no config: the legal set is derived, so it
-    # runs on every repo. the ops-only checks stay gated on their keys.
+    # the ops-only half stays gated on its keys: a repo that declares no directory
+    # policy is never lectured about one, and root placement runs regardless above.
     if not (suf or req or stale):
-        return lint_root_placement(cfg)
-    # and it runs even when the ops-only checks do: the placement findings
-    # come from the same function `close` uses, so the two can never disagree
-    out += lint_root_placement(cfg)
+        return out
     files = [f for f in sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard", "-z").split("\0") if f]
     files = [f for f in files if (cfg.root / f).is_file()]
     for f in files:
@@ -734,22 +892,41 @@ CHECKS = {"core": lint_core, "records": lint_records, "research": lint_research,
           "agents": lint_agents, "outline": lint_outline}
 
 
-def run_lint(cfg: Cfg, only: str | None = None) -> list[str]:
+def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> list[str]:
+    """Every enabled module's findings.
+
+    `include_app=False` skips the [app] toolchain phases — build/test/lint of the app
+    itself. Those phases are the slowest part of a lint (this repo's own `test_genome.py`
+    is ~84s) and they answer a gate question, so `wake` — whose whole job is to be fast —
+    reads the cached verdict instead of re-running them.
+    """
     out = []
     for mod in MODULES:
         if mod in cfg.modules and (only is None or only == mod):
+            # `integrity` is the module that owns lint_app; skipping it skips the app
+            # phases, and nothing else in that module is app-relative.
+            if mod == "integrity" and not include_app:
+                continue
             out += CHECKS[mod](cfg)
     if only is None:
         out += lint_kinds(cfg) if cfg.kinds else []
         out += lint_drift(cfg)
+        # the directory-topology checks are `ops`-owned but gated on their own keys, so
+        # a repo that declares no `[ops]` directory policy is never lectured about one.
+        # They run here rather than inside `lint_ops` because they are the half of the
+        # ops module that must be paid for only when something was declared.
+        if cfg.get("ops", "max_flat_files") is not None or cfg.get("ops", "dir_roles") is not None \
+                or cfg.get("ops", "doc_dup_threshold") is not None:
+            out += lint_dir_state(cfg)
     return out
 
 
 def cmd_lint(args) -> None:
     cfg = find_cfg()
+    fast = getattr(args, "fast", False)
     if args.only:
         cfg.need(args.only)
-    found = run_lint(cfg, args.only)
+    found = run_lint(cfg, args.only, include_app=not fast)
     unfiltered_n = len(found)  # pre-filter total; a --code filter must not be able to claim "clean"
     hidden_counts = None      # set only when a filter hid actionable findings; carried in --json
     if args.code:
@@ -832,6 +1009,13 @@ def cmd_lint(args) -> None:
         parts.append(f"{len(warns)} warning(s)")
     if infos:
         parts.append(f"{len(infos)} info")
+    # The [app] verdict is cached here, and ONLY here or in `close`: those are the two
+    # commands that ran the build/test phases unfiltered, so they are the ones that may
+    # name the verdict for them. A `--only`/`--code` run did not see the whole tree and
+    # must not stamp it. Measured 2026-12-02: `write_app_cache` had zero callers, so
+    # wake's cached line read "not run" forever and the ~84s phase ran for no reader.
+    if not args.only and not args.code:
+        write_app_cache(cfg, found, head_sha(cfg))
     # "clean" is a claim about the tree, not about the filter. When a --code filter is
     # in force and something was hidden by it, saying "clean" is a lie a gate log will be
     # read as truth — the exact failure this path is documented against. Measured 2026-11-03.

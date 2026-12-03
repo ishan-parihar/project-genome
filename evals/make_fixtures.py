@@ -22,6 +22,80 @@ def write(root: Path, rel: str, text: str) -> None:
     p.write_text(textwrap.dedent(text).lstrip("\n") if not text.startswith("RAW") else text[3:])
 
 
+def read_bytes_file(root: Path, rel: str, data: bytes) -> None:
+    """Binary fixture bytes, for the runtime-database row: a text fixture cannot be tracked."""
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(data)
+
+
+def sprawl_repo(root: Path) -> None:
+    """E23's repo: every defect the W015/W016/W017 and E022 rows are written for, in one tree
+    -- a tracked runtime database, a flat directory with no index, two living docs that
+    answer the same question, and a stray root script. No directory policy is declared,
+    so the rows that gate on `ops.dir_roles` stay quiet and the unowned-DB row -- which
+    needs no policy -- is the one that must fire."""
+    write(root, "pyproject.toml", '[project]\nname = "sprawl"\nversion = "0.1"\n')
+    write(root, "README.md", "# sprawl\n\nWhat this repo is.\n")
+    read_bytes_file(root, "state.db", b"SQLite format 3\x00" + b"x" * 64)
+    write(root, ".gitignore", "state.db\n!state.db\n")
+    for i in range(25):
+        write(root, f"misc/f{i:02}.txt", "scratch\n")
+    write(root, "deploy-guide.md", "# Deployment guide\n\n## Steps\n\nRun it.\n")
+    write(root, "deployment.md", "# Deployment guide\n\n## Steps\n\nRun it slowly.\n")
+    write(root, "stray_script.py", "print(1)\n")
+    here = Path(__file__).resolve().parent
+    cli = here.parent / "scripts" / "genome"
+    # `research` carries `ops`, which is what the fan-out / duplicate / stray rows gate on:
+    # a repo with no declared directory policy is not lectured about one, so the fixture
+    # must declare a policy for the rows it is testing to fire.
+    r = subprocess.run([sys.executable, str(cli), "init", "--profile", "research"], cwd=root, capture_output=True, text=True)
+    assert r.returncode == 0, f"E23 fixture init failed: {r.stderr[-300:]}"
+    # and the policy the W015/W016/W017 rows gate on: `init` writes no [ops] keys, so a
+    # fixture that declares none would be silently exempt from exactly the rows it tests.
+    write(root, "genome.toml", (root / "genome.toml").read_text().replace(
+        'bulk_globs = ["*.parquet", "*.pkl", "*.npz"]',
+        'bulk_globs = ["*.parquet", "*.pkl", "*.npz"]\nmax_flat_files = 20\n'
+        'dir_roles = { scripts = "scripts", docs = "docs" }\ndoc_dup_threshold = 0.6', 1))
+
+
+def coldstart_genome(root: Path) -> None:
+    """E21's repo: an initialised genome, so `wake` has a real state page and asks to
+    report. A cold-start KPI on a bare directory would measure `init`'s absence."""
+    here = Path(__file__).resolve().parent
+    cli = here.parent / "scripts" / "genome"
+    r = subprocess.run([sys.executable, str(cli), "init", "--profile", "research"],
+                       cwd=root, capture_output=True, text=True)
+    assert r.returncode == 0, f"E21 fixture init failed: {r.stderr[-300:]}"
+
+
+def concurrency_repo(root: Path, cli: Path) -> None:
+    """E24's repo: a git repo with a board, so concurrent claims and the close gate can be
+    driven. The lifecycle decision (Q1) is left RULED but UNAPPLIED on purpose: that is the
+    state the close gate must catch, and the one W013 exists for."""
+    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    cp = root / "scripts" / "genome"
+    cp.parent.mkdir(parents=True, exist_ok=True)
+    cp.write_bytes(cli.read_bytes()); cp.chmod(0o755)
+    env = dict(os.environ, GENOME_AGENT_ID="fixture")
+    TODAY = __import__("datetime").datetime.now().strftime("%Y-%m-%d")
+    env_alpha = dict(os.environ, GENOME_AGENT_ID="alpha")
+    for args in (["init", "--profile", "team"],
+                 ["plan", "a-plan"],
+                 ["tadopt", (root / f"docs/plans/{TODAY}-a-plan.md").as_posix()],
+                 ["wf", "new", "cards"],
+                 ["wf", "add", "cards", "review the routing table"],
+                 ["claim", "cards-001", "--agent", "alpha"],
+                 ["q", "add", "Q1", "which routing row ships first?"],
+                 ["q", "rule", "Q1", "the cheap one"]):
+        r = subprocess.run([sys.executable, str(cp), *args], cwd=root, capture_output=True, text=True, env=env_alpha)
+        assert r.returncode == 0, f"E24 fixture `{' '.join(args)}` failed: {r.stderr[-300:]}"
+    # the stale-claim path only exists at TTL 0: a freshly taken claim is honoured, so the
+    # refusal and the `--steal` takeover this eval measures need `alpha` past the limit.
+    p = root / "genome.toml"
+    p.write_text(p.read_text() + "\n[agents]\nclaim_ttl_minutes = 0\n")
+
+
 def commit(root: Path) -> None:
     git(root, "init", "-q")
     git(root, "config", "user.email", "e@e"); git(root, "config", "user.name", "e")
@@ -273,7 +347,11 @@ def main():
                             ("e18-retraction", lambda r: mind_repo(r)),
                             ("e19-ontology-axiom", lambda r: ontology_axiom_repo(r, skill / "scripts" / "genome")),
                             ("e11-upgrade", lambda r: legacy_vendored_repo(r, skill / "evals" / "fixtures" / "genome-2026.10.17-4")),
-                            ("e20-venture-pipeline", lambda r: pipeline_repo(r))]:
+                            ("e20-venture-pipeline", lambda r: pipeline_repo(r)),
+                            ("e21-coldstart-wake", lambda r: coldstart_genome(r)),
+                            ("e22-retrieval-authority", lambda r: research_repo(r, cli)),
+                            ("e23-directory-sprawl", lambda r: sprawl_repo(r)),
+                            ("e24-concurrency-close", lambda r: concurrency_repo(r, skill / "scripts" / "genome"))]:
             root = out / f"{name}-{cfg}"
             if root.exists():
                 subprocess.run(["rm", "-rf", str(root)], check=True)

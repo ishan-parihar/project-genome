@@ -42,20 +42,6 @@ def kb_rows() -> list[dict]:
     return out
 
 
-def _current_release() -> str:
-    """The release a KB is measured against: max(running CLI, registered floor).
-
-    The same rule `_dispatch_upgrade` uses, re-derived rather than imported so this
-    module does not reach into the dispatcher's scope. It is the answer to "behind
-    what?", and answering it with any single root would reintroduce the defect the
-    dispatch already fixed: one lagging root pinning the whole fleet's definition of
-    current. A registry with no skill/bin row falls back to the running CLI."""
-    skill_bin = [r for r in load_installs()["installs"] if r.get("kind") in ("skill", "bin")]
-    floor = max((_version_of(Path(r["path"])) for r in skill_bin), key=_version_key, default="-")
-    me = _file_version(Path(__file__).read_text())
-    return me if not floor or _version_key(me) >= _version_key(floor) else floor
-
-
 def _kb_label(path: Path, root: Path | None = None) -> str:
     """A KB's short name, disambiguated when two KBs share a basename.
 
@@ -148,7 +134,7 @@ def kb_lint_one(path: Path) -> tuple[int, int, int, list[str]]:
 def _remedies_for(codes) -> str:
     """The commands that clear each finding CODE, as one line.
 
-    The remedy is the point of a findings list: `E117` and `genome emit` are the same
+    The remedy is the point of a findings list: a code and `genome emit` are the same
     sentence to a reader who already knows them, and an unknowing one has to go and
     find out. This table is shared with `_post_upgrade_findings`, so a single KB's
     post-upgrade list and the estate's aggregate name the same fix for the same code
@@ -162,8 +148,9 @@ def _remedies_for(codes) -> str:
     Each entry is the remedy the code's own lint text already names."""
     seen = {c for c in codes if c and c[0] in "EW"}
     fixes = []
-    if "E117" in seen:
-        fixes.append("`genome emit` (worklog zone is stale)")
+    if "E015" in seen:
+        fixes.append("`genome emit` (the numbered worklog's index zone is stale — "
+                     "09_lint_checks emits E015 for it)")
     if "E006" in seen:
         fixes.append("`genome emit` (a generated zone was hand-edited or has broken markers)")
     if "E104" in seen:
@@ -202,6 +189,8 @@ def cmd_kb(args) -> None:
         rows = kb_rows()
         if not rows:
             print("no knowledge bases registered — `genome installs register kb <path>`")
+            if getattr(args, "json", False):
+                jprint({"knowledge_bases": []})
             return
         # THE VERSION IS THE POINT OF THIS LIST. A list of 79 names and paths answers
         # "where are they" and cannot answer "which are behind", which is the question
@@ -214,13 +203,18 @@ def cmd_kb(args) -> None:
             p = Path(r["path"])
             v = _version_of(p)
             if v not in ("none", "missing"):
-                ref = _current_release()
+                ref = current_release()
                 if _version_key(v) < _version_key(ref):
                     print(f"{_kb_label(p):34} {r['path']:56} {v:14} behind {ref}")
                     behind += 1
                     continue
             print(f"{_kb_label(p):34} {r['path']:56} {v:14} [{r.get('kind','?')}]")
         print(f"\n{len(rows)} knowledge base(s) registered, {behind} behind the current release")
+        if getattr(args, "json", False):
+            jprint({"knowledge_bases": [{"label": _kb_label(Path(r["path"])), "path": r["path"],
+                                         "kind": r.get("kind"), "version": _version_of(Path(r["path"]))}
+                                        for r in sorted(rows, key=lambda r: r["path"])],
+                   "behind": behind, "release": current_release()})
         return
     if cmd == "show":
         p = resolve_kb(args.target)
@@ -341,7 +335,7 @@ def _fleet_list() -> None:
     if not rows:
         die("no installs registered — this machine has proven nothing: run install.sh "
             "(it registers everything it creates), or `genome installs scan`", ERR)
-    ref = _current_release()
+    ref = current_release()
     behind, current, sources, no_cli = [], [], [], []
     for r in sorted(rows, key=lambda r: (r.get("kind", ""), r["path"])):
         p = Path(r["path"])

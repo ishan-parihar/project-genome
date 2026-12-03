@@ -67,9 +67,46 @@ def cmd_wf(args) -> None:
         print(f"{args.name}-{n:03d} added (open)")
     else:
         d = cfg.coord(cfg.path("workflows"))
+        boards = []
         for f in sorted(d.glob("*.md")) if d.is_dir() else []:
             rs = rows(f)
+            boards.append({"board": f.stem, "rows": len(rs),
+                           "open": sum(r[1] == 'open' for r in rs if len(r) > 1)})
             print(f"{f.stem:24} {len(rs):3} rows, {sum(r[1] == 'open' for r in rs if len(r) > 1)} open")
+        if getattr(args, "json", False):
+            jprint({"boards": boards})
+
+
+def cmd_unclaim(args) -> None:
+    """Release a board item, or release it on behalf of a crashed holder.
+
+    An agent that died holding a claim blocked the item forever until an operator edited the
+    board by hand — there was no command to say "this claim is gone", so the recovery path
+    was outside the tool that owns the state.
+    """
+    cfg = find_cfg()
+    cfg.need("agents")
+    p = _board_of(cfg, args.item) if hasattr(args, "item") else None
+    if p is None:
+        die(f"no workflow board holds `{args.item}` — `genome wf list`")
+    aid = agent_identity(cfg, args)
+    ttl = cfg.get("agents", "claim_ttl_minutes", 120)
+    with Guarded(p):
+        r = list(find_row(p, args.item))
+        held = claim_holder(r[3] if len(r) > 3 else "")
+        age = claim_age_min(r[3] if len(r) > 3 else "")
+        if not held:
+            die(f"`{args.item}` is not claimed — nothing to release")
+        mins = "unknown" if age is None else f"{age:.0f}"
+        if held != aid and not (age is not None and age > ttl):
+            die(f"`{args.item}` is held by {held} for {mins} m — release your own, or wait "
+                f"past claim_ttl_minutes ({ttl}) to release a crashed one", ERR)
+        r[3] = ""
+        if r[1] == "in-progress":
+            r[1] = "open"
+        replace_row(p, args.item, r)
+    _post(cfg, aid, f"releasing `{args.item}`" + (f" (held by {held}, stale {age:.0f} m)" if age is not None and age > ttl else ""), p.stem)
+    print(f"{args.item}: released" + (f" (from {held}, stale {age:.0f} m)" if age else ""))
 
 
 def cmd_claim(args) -> None:
@@ -77,15 +114,28 @@ def cmd_claim(args) -> None:
     cfg.need("agents")
     p = _board_of(cfg, args.item)
     aid = agent_identity(cfg, args)
+    ttl = cfg.get("agents", "claim_ttl_minutes", 120)
     with Guarded(p):
         r = list(find_row(p, args.item))
         held = claim_holder(r[3] if len(r) > 3 else "")
+        age = claim_age_min(r[3] if len(r) > 3 else "")
         if held and held != aid:
-            die(f"`{args.item}` is claimed by {held} — post to the feed or take another item", ERR)
+            # E021 lives here, not in the lint: an agent that asks twice for the same
+            # item must be told at the moment of asking, before it burns the session.
+            stale = age is not None and age > ttl
+            if stale and getattr(args, "steal", False):
+                _post(cfg, aid, f"stealing `{args.item}` from {held}, stale {age:.0f}m > {ttl}m", p.stem)
+                held = None
+            elif stale:
+                msg = (f"`{args.item}` is claimed by {held} for {age:.0f} m — past claim_ttl_minutes "
+                       f"({ttl}): take it with `genome claim {args.item} --steal` (audit trail to the feed)")
+                die(f"E021: {msg}", ERR)
+            elif held:
+                die(f"`{args.item}` is claimed by {held} — post to the feed or take another item", ERR)
         r[1], r[3] = "in-progress", claim_text(aid)
         replace_row(p, args.item, r)
     _post(cfg, aid, f"claiming `{args.item}` on board `{p.stem}`", p.stem)
-    print(f"{args.item}: claimed by {aid}")
+    print(f"{args.item}: claimed by {aid}" + (" (stolen)" if held is None and age is not None and age > ttl else ""))
 
 
 def cmd_done(args) -> None:
@@ -147,8 +197,11 @@ def cmd_feed(args) -> None:
             die(f"--since {args.since}: no such feed id")
         lines = lines[idx + 1:]
     to = args.to.lstrip("@") if args.to else None
-    for ln in lines:
-        if (not args.workflow or f"wf:{args.workflow}" in ln) and (not to or f"@{to}" in ln or f"`{to}`" in ln):
-            print(ln)
+    shown = [ln for ln in lines
+             if (not args.workflow or f"wf:{args.workflow}" in ln) and (not to or f"@{to}" in ln or f"`{to}`" in ln)]
+    for ln in shown:
+        print(ln)
+    if getattr(args, "json", False):
+        jprint({"entries": shown})
 
 

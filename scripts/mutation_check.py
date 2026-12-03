@@ -44,12 +44,22 @@ ROOT = REPO          # rebound to the worktree by main()
 
 
 def _version_at_head() -> str:
+    """The VERSION the throwaway worktree BUILDS — its own src, not the live checkout's.
+
+    Measured 2026-12-03: this read the live `src/01_constants.py`, which is dirty and
+    already on the next version (77) while the worktree is a detached copy of HEAD
+    (still 66m). The ledger fallback in rebuild() then dropped the line for a version
+    the build never produces, leaving the worktree's own released row in place and
+    build.py's checksum guard firing on it. `FATAL` from a harness, not from the
+    product.
+
+    Resolved per call, not at import: main() rebinds the global ROOT to the worktree
+    AFTER this module is imported, so a module-level constant would read the live
+    checkout again.
+    """
     import re
-    text = (REPO / "src" / "01_constants.py").read_text()
+    text = (ROOT / "src" / "01_constants.py").read_text()
     return re.search(r'^VERSION = "([^"]+)"', text, re.M).group(1)
-
-
-VERSION_AT_HEAD = _version_at_head()
 
 
 def sh(*args, cwd=None, check=True):
@@ -93,7 +103,7 @@ def rebuild() -> None:
         # the guard fired: drop the stale line for this version, rebuild, put it back
         text = original.decode()
         kept = [ln for ln in text.splitlines()
-                if not ln.startswith(f"{VERSION_AT_HEAD} ")]
+                if not ln.startswith(f"{_version_at_head()} ")]
         rel.write_text("\n".join(kept) + "\n")
         sh(sys.executable, str(ROOT / "scripts" / "build.py"))
     finally:

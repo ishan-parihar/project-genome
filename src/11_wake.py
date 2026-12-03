@@ -18,11 +18,25 @@ def cmd_wake(args) -> None:
     if getattr(args, "write", False):  # the handoff zone lives here now; `handoff` is its alias
         return cmd_handoff(args)
     cfg = find_cfg()
-    br = sh(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD").strip()
-    head = sh(cfg.root, "git", "rev-parse", "--short", "HEAD").strip()
-    dirty = len(sh(cfg.root, "git", "status", "--porcelain").splitlines())
-    print(f"# genome wake — {cfg.root.name} @ {br or '-'} {head or '-'} ({dirty} dirty) "
-          f"[{', '.join(sorted(cfg.modules))}]")
+    rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
+    rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
+    br, head = br.strip(), head.strip()
+    if rc != 0 or rc2 != 0:
+        # A git failure is not "clean": measured 2026-12-02, `git status --porcelain`
+        # exited 128 in a repo whose `.git/config` carried a stale `core.worktree`, and
+        # `sh()` returned empty, so wake printed `(0 dirty)`. The error path is the
+        # state a resuming agent most needs to see and the one easiest to hide.
+        print(f"# genome wake — {cfg.root.name} @ {br or '-'} {head or '-'} (? git-error) "
+              f"[{', '.join(sorted(cfg.modules))}]")
+        print(f"git: `git status` failed (exit {rc or rc2}) — the dirty count is UNKNOWN, not zero; "
+              f"repair the checkout before trusting this line")
+    else:
+        rc3, porc, _ = sh_checked(cfg.root, "git", "status", "--porcelain")
+        dirty = len(porc.splitlines()) if rc3 == 0 else -1
+        print(f"# genome wake — {cfg.root.name} @ {br} {head} ({dirty if dirty >= 0 else '? git-error'} dirty) "
+              f"[{', '.join(sorted(cfg.modules))}]")
+        if rc3 != 0:
+            print("git: `git status --porcelain` failed — the dirty count is UNKNOWN, not zero")
     if cfg.coord_root() != cfg.root:
         print(f"coordination: linked worktree — boards, feed and claims live in the main checkout "
               f"({cfg.coord_root()}); finish code with `wt merge`, commit records from the main worktree")
@@ -31,10 +45,38 @@ def cmd_wake(args) -> None:
         lines = read(cfg.path("state")).splitlines()
         start = next((i for i, ln in enumerate(lines) if ln.startswith("## ")), 0)
         end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
-        print(f"\n## STATE  {cfg.paths['state']}:{start + 1}-{end}")
-        print("\n".join(lines[start:min(end, start + cap)]))
-        if end - start > cap:
-            print(f"... ({end - start - cap} more lines in the top block)")
+        # A line is not a size. Measured 2026-12-02: this block was 9 lines and 2.6 kB,
+        # because the top of a STATE section is full paragraphs, and wake's promise is
+        # "one call, a few kB" — the line cap above never held it. Truncate by bytes, and
+        # keep the shape of the section: the FIRST bullet (what is being worked on) and
+        # the LAST (where it stands now), with the middle collapsed. Reading only the
+        # first bullet tells a resuming agent what a past session intended; reading only
+        # the last tells it nothing of what changed since.
+        bcap = int(cfg.get("core", "wake_bytes", 1100))
+        shown = lines[start:min(end, start + cap)]
+        # the block starts at the section's own heading, so `shown[0]` is "## State ..."
+        # and `shown[1]` is the blank line that separates it: both are shape, keep them.
+        head = [ln for ln in shown if ln.startswith("- ")]
+        if not head:
+            body, used = [], 0
+            for ln in shown:
+                if body and used + len(ln) > bcap:
+                    break
+                body.append(ln)
+                used += len(ln) + 1
+            out, dropped = body, (end - start) - len(body)
+        else:
+            first, last = head[0], head[-1]
+            out = [ln for ln in shown[:2]]
+            out += [first]
+            if last != first:
+                out.append(last)
+            dropped = (end - start) - sum(1 for ln in out if ln.strip())
+        print(f"\n## STATE  {cfg.rel(cfg.path('state'))}:{start + 1}-{end}")
+        print("\n".join(out))
+        if dropped > 0:
+            print(f"... ({dropped} more line(s) in the top block — "
+                  f"`genome show {cfg.rel(cfg.path('state'))} --section` reads the whole thing)")
     res = cfg.get("core", "resume")
     if res:
         path, _, needle = res.partition("#")
@@ -76,8 +118,15 @@ def cmd_wake(args) -> None:
         if wf:
             print(f"\n## LAST WORKLOG  {cfg.rel(wf[-1])}")
     elif cfg.has("worklog"):
+        # The append-only worklog is the largest thing in wake and the least informative:
+        # its most recent 3 lines are usually a mid-sentence fragment, while full history
+        # costs kilobytes. One capped line per entry keeps the fact (what was last done)
+        # without the bloat, and `wake --full` still dumps everything.
+        wl_lines = read(cfg.path("worklog")).splitlines()
+        wl_lines = [l for l in wl_lines if l.strip()][-3:] if getattr(args, "full", False) \
+            else [l[:200] + ("..." if len(l) > 200 else "") for l in wl_lines if l.strip()][-3:]
         print("\n## LAST WORKLOG")
-        print("\n".join(read(cfg.path("worklog")).splitlines()[-3:]))
+        print("\n".join(wl_lines))
     if "agents" in cfg.modules and (cfg.has("feed") or cfg.coord(cfg.path("feed")).exists()):
         # the identity is per-checkout (agent_identity), so the inbox and its read mark are too:
         # an agent that never exported GENOME_AGENT_ID still gets its own inbox, not the host's
@@ -116,15 +165,49 @@ def cmd_wake(args) -> None:
         if queue:
             print("\n## QUEUE")
             print("\n".join(queue))
-        pbs = sorted((cfg.root / "docs" / "playbooks").glob("*.md"))
+        # A tombstone is not a playbook: `genome archive` leaves a pointer file behind, and
+        # routing an agent to read it wastes the one read it gets. Skip archived stubs.
+        pbs = sorted(p for p in (cfg.root / "docs" / "playbooks").glob("*.md")
+                     if "tombstone" not in read(p).lower()[:400])
         if pbs:
             print("playbook (read once per task): " + ", ".join(cfg_rel(cfg.root, p) for p in pbs))
     finds, _ = doctor_findings(cfg)
-    lint = run_lint(cfg)
+    # `wake` used to call the full lint, which runs the [app] toolchain phases — on this
+    # repo `python3 scripts/test_genome.py` alone takes ~84s, so the one command whose
+    # job is to start work fast was the slowest command in the CLI. The app phases are
+    # a gate question, not a wake question: wake now reports the cached app verdict
+    # written by `lint`/`close`, or says plainly that it did not run.
+    lint = run_lint(cfg, include_app=False)
     errs = sum(1 for f in lint if f.startswith("E"))
-    print(f"\n## HEALTH  doctor {len(finds)} finding(s) · lint {errs} error(s), {len(lint) - errs} warning(s)")
+    warns = [f for f in lint if f.startswith("W")]
+    print(f"\n## HEALTH  doctor {len(finds)} finding(s) · lint {errs} error(s), {len(warns)} warning(s)")
     for f in finds[:5]:
         print(f"- {f}")
-    print("\nNext: `genome ask \"<question>\"` → the owning section; read only that range.")
+    # Warnings were counted and never shown, so a reader who fixed every error still
+    # could not see the warnings the count promised.
+    for f in warns[:3]:
+        print(f"- {f}")
+    if len(warns) > 3:
+        print(f"  (+{len(warns) - 3} more — `genome lint`)")
+    cached = cached_app_health(cfg)
+    print(f"app: {cached}")
+    print("\nNext: `genome ask \"<question>\"` → the owning section; `genome context \"<question>\"` → the "
+          "owning sections AND their text, up to core.context_bytes.")
+    if getattr(args, "json", False):
+        # The whole wake document as one line an agent can parse, and nothing else on
+        # stdout. Measured 2026-12-02: `--json` was registered at src/19_main.py but
+        # cmd_wake never read it, so the flag parsed and changed nothing — the text form
+        # is a multi-section document and a JSON consumer got a SyntaxError instead of
+        # an answer. The text output stays the default: wake is read by humans first.
+        doc = {"repo": cfg.root.name, "branch": br, "head": head, "dirty": dirty,
+               "modules": sorted(cfg.modules),
+               "doctor": [{"code": f[:4], "text": f[5:]} for f in finds[:5]],
+               "lint": {"errors": errs, "warnings": len(warns)},
+               "app": cached, "git_error": rc != 0 or rc2 != 0}
+        d = read_app_cache(cfg)
+        if d:
+            doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"),
+                                "at": d.get("at")}
+        jprint(doc)
 
 

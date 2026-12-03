@@ -13,14 +13,31 @@ def pointers(text: str, ignore: set[str], prefixes: tuple[str, ...] = ()) -> lis
     refs (`origin/main`), flags and out-of-repo paths are prose."""
     out = []
     for n, ln in enumerate(text.splitlines(), 1):
-        for tok in re.findall(r"`([^`\s]+)`", ln):
-            t = tok.rstrip(".,:;)").split("#")[0].split("::")[0]
-            t = re.sub(r":\d+(-\d+)?$", "", t)
-            if not t or PTR_BAD.search(t) or t in ignore or not re.fullmatch(r"[\w./@+-]+", t):
-                continue
+        for _, t in evidence_tokens(ln, ignore):
             if (prefixes and t.startswith(prefixes)) or re.search(FILE_EXT + r"$", t) \
                     or re.search(FILE_EXT + r"\.[A-Za-z_]\w*$", t) and "/" in t:
                 out.append((n, t))
+    return out
+
+
+def evidence_tokens(line: str, ignore: set[str], split_ws: bool = True) -> list[tuple[str, str]]:
+    """Each backticked entry in one line: (raw token, cleaned path).
+
+    The cleaning pass E009 and E010 share: strip trailing punctuation, drop an
+    `#anchor` or `::symbol` suffix, strip a `:line`/`:line-line` locator, then keep
+    the entry only when what is left is a plain path shape the ignore list does not
+    already name. The raw token comes back with it because a finding quotes the
+    entry as its author wrote it. A register cell can hold a shell command or an API
+    route in backticks, so `split_ws` keeps the whole backticked run there; a ledger
+    line reads one path per token and drops any entry holding whitespace."""
+    rx = re.compile(r"`([^`\s]+)`" if split_ws else r"`([^`]+)`")
+    out = []
+    for tok in rx.findall(line):
+        t = tok.rstrip(".,:;)").split("#")[0].split("::")[0]
+        t = re.sub(r":\d+(-\d+)?$", "", t)
+        if not t or t in ignore or PTR_BAD.search(t) or not re.fullmatch(r"[\w./@+-]+", t):
+            continue
+        out.append((tok, t))
     return out
 
 

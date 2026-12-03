@@ -5,7 +5,8 @@ def scaffold_roles(cfg: Cfg) -> list[str]:
     a native:/overlay: role, or a role the repo's own tooling generates."""
     tpl = {"register": REGISTER_TPL, "entry": ENTRY_TPL, "state": STATE_TPL, "runbook": RUNBOOK_TPL,
            "ledger": CLOSED_TPL, "asks": ASKS_TPL, "records_index": RECORDS_TPL, "hypotheses": HYP_TPL,
-           "quarantine": QUAR_TPL, "prereg": PREREG_TPL, "ownership_map": MAP_TPL, "feed": FEED_TPL}
+           "quarantine": QUAR_TPL, "prereg": PREREG_TPL, "ownership_map": MAP_TPL, "feed": FEED_TPL,
+           "transients": TRANSIENTS_HEADER}
     dirs = ("plans", "audits", "decisions", "regressions", "workflows", "archive")
     made = []
     for m in sorted(cfg.modules):
@@ -174,7 +175,7 @@ def cmd_init(args) -> None:
         "core": [("TODO.md", REGISTER_TPL), ("docs/handoff/README.md", ENTRY_TPL),
                  ("docs/handoff/STATE.md", STATE_TPL), ("docs/RUNBOOK.md", RUNBOOK_TPL),
                  ("docs/kb/CLOSED.md", CLOSED_TPL), ("docs/kb/WORKLOG.md", WORKLOG_TPL),
-                 ("docs/kb/ASKS.md", ASKS_TPL), ("docs/archive/INDEX.md", "| date | original | reason |\n|---|---|---|\n")],
+                 ("docs/kb/ASKS.md", ASKS_TPL), ("docs/kb/TRANSIENTS.md", TRANSIENTS_HEADER), ("docs/archive/INDEX.md", "| date | original | reason |\n|---|---|---|\n")],
         "records": [("docs/RECORDS.md", RECORDS_TPL)],
         "research": [("docs/kb/HYPOTHESES.md", HYP_TPL), ("docs/kb/QUARANTINE.md", QUAR_TPL),
                      ("docs/kb/PREREG.md", PREREG_TPL), ("evidence/README.md", EVIDENCE_TPL)],
@@ -201,6 +202,12 @@ def cmd_init(args) -> None:
     if "records" in mods:
         cfg = find_cfg(root)
         emit_records(cfg)
+    # The outline zone is derived from the tree, so a fresh scaffold that does not run it
+    # ships a stale zone: `genome lint` then fails E104 on the repo the tool itself just
+    # made. emit_outline is cheap and idempotent, so init runs it rather than telling the
+    # operator to.
+    if "outline" in mods:
+        made += emit_outline(find_cfg(root))
     if chain:
         bp_preflight(find_cfg(root), chain)
         made += bp_apply(root, chain)

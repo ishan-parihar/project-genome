@@ -5,7 +5,20 @@ def zone_sha(body: str) -> str:
 
 
 def write_zone(path: Path, name: str, body: str) -> bool:
-    """Replace (or append) a generated zone. Returns True when the text changed."""
+    """Replace (or append) a generated zone. Returns True when the text changed.
+
+    The lock is taken INSIDE the writer rather than at its call sites, because the read
+    and the write are one operation: two agents that each render a whole index and write
+    it whole lose one of the two rows, with no error anywhere. Guarding only
+    `cmd_rec new` would leave `genome log`, `emit`, `view` and `kind set` racing on the
+    same files — 2026-12-02, 8 repos and ~20 agents in the fleet.
+    """
+    body = body if body.endswith("\n") else body + "\n"
+    with Guarded(path):
+        return _write_zone_locked(path, name, body)
+
+
+def _write_zone_locked(path: Path, name: str, body: str) -> bool:
     body = body if body.endswith("\n") else body + "\n"
     block = f"<!-- genome:zone {name} sha={zone_sha(body)} -->\n{body}<!-- genome:end {name} -->"
     text = read(path)

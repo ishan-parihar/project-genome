@@ -60,6 +60,7 @@ and what a retraction invalidates, on write rather than in prose.
 | `intersubjective` | several people's maps: attachment, transactional analysis, patterns; what crosses between maps (`--across of`) |
 | `literature-research` | papers → verbatim claims → graded findings → testable hypotheses; Swanson gaps; retractions cascade |
 | `ontology` | axioms → derivations → theses on a human-gated ladder; witnesses corroborate, never ground |
+| `venture-pipeline` | ventures, pools, rounds, handoffs, and the claims a venture's own evidence must carry |
 
 ## The outward surface: docs, installers, repo metadata
 
@@ -79,6 +80,22 @@ here; the repo-surface rules were written here from the start. Same workflows,
 same validation scripts, one entry point. The depth is unchanged and lives under
 `references/docs/`, `references/installer/`, `scripts/docs/` and
 `assets/installer/`.
+
+**A repo that declares nothing personal lands in it needs that checked, and a
+pasted example is the usual leak.** A secrets scan looks for credentials, so a
+design record that quotes the operator's real rows to explain a mechanism passes
+every gate while carrying exactly what the rule forbids. Before the round closes,
+grep the records you wrote for the live values you quoted — titles, names, ids —
+replace them with placeholders, and re-grep for the id pattern as well as the
+names. Why: the rule is about the repo's contents rather than about credentials,
+so the scan that enforces secrets is silent on the case that actually recurs.
+**A green gate is evidence only for the checks it actually ran.** Before reporting
+one, confirm which families are enabled and which are suppressed, and why: a
+suppression keyed on a condition of the tree — an overlay marker, a legacy flag,
+an archived split — stays true after the condition ends, so the whole family is
+silent while the gate still reports clean. Grep the linter for the predicate that
+disables the family and test it against the present tree, then count the suppressed
+findings separately and say so.
 
 The boundary between docs and the genome is `references/docs/project-genome-seam.md`:
 state, worklog, records and evidence are genome roles; the README and `docs/`
@@ -128,7 +145,16 @@ before authoring one, and a blueprint's own playbook (`docs/playbooks/<name>.md`
    living plan. History stays findable, and live docs stay small.
 4. **Every verdict names its evidence, and every figure its class.** A terminal row without an evidence path is
    unfalsifiable. A figure without `[CERT]` / `[OUT-OF-SAMPLE]` / `[IN-SAMPLE]`… invites being read as an
-   expectation. Docs cite the artefact path rather than retyping the number.
+   expectation. Docs cite the artefact path rather than retyping the number. **A row that
+   names a guard test cites it, so grep the tree for that test before writing the row** — a
+   gate that checks the name resolves fails the row rather than the claim, and a row naming a
+   test nobody wrote is the same unfalsifiable verdict in another form. **Record a defect in
+   the round that found it**, because a defect carried forward to a later ledger is
+   indistinguishable from one never found, and only that round's objective will ask for it.
+   **Make the correction in the same round, in place** — a note that a correction is
+   owed leaves the record contradicting itself, which is the same unfalsifiable claim
+   in prose, and a later reader cannot tell an unmade correction from a retraction
+   that was never needed.
 5. **Feedback reaches its owner the same session.** `genome q rule Qn "<ruling>" --applied <owner path>`. A
    ruling with no applied path is a warning on every lint, because unapplied feedback is how the same mistake
    comes back.
@@ -137,7 +163,10 @@ before authoring one, and a blueprint's own playbook (`docs/playbooks/<name>.md`
    lessons belong as an amendment to an existing owner.
 7. **Cheap to read.** Entry surfaces carry byte budgets. Big docs are reached by section through `ask`, never
    read whole. History moves out of state into the worklog and archive. Every file an agent opens costs context
-   and can mislead it.
+   and can mislead it. **A budget the corpus sets is discovered, not guessed.** Before authoring a value into a field
+   that already holds a body of work — a mission, a summary, a title — measure the existing values' range and
+   land inside it: the convention is visible in one query, and an out-of-range value is refused on create or
+   quietly rewritten to fit.
 8. **A recorded decision is citable; an articulated rule is enforceable — the record is not enough.** When the
    operator asks that every architectural decision be documented so it can be retrieved later as its own
    justification, mint each one as a record (`rec recon <kw>` then `rec new ad "<statement>"`) instead of
@@ -149,6 +178,7 @@ before authoring one, and a blueprint's own playbook (`docs/playbooks/<name>.md`
    the next row being filed in the wrong class, so a corpus of well-formed records can sit beside a
    classification that keeps drifting — the operator's complaint about divergence is about the moment of
    classification, not about the archive.
+9. **A superseded model reaches every surface that mints or checks instances, and no further.** When a decision replaces a model, the template that seeds new instances still carries the old one until someone edits it — the record's own consequence names that template, so treat a stale seed as a real gap rather than a cosmetic one, and change the seed and the copy already applied from it in the same change, because the two are held byte-identical and a one-sided edit fails the check that binds them. A dependency vendored under a checksum pin is the one surface you cannot edit: put a new check in the consuming project's own pack, since the pin exists to overwrite local changes on the next re-vendor. Why: a record read afterwards justifies a choice, while the seed and the pack decide what the next instance and the next run actually do, so a decision that stops at the record leaves the drift it was meant to end.
 
 ## The agent loop
 
@@ -174,21 +204,21 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 
 | Module | Commands |
 |---|---|
-| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake` `ask` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
+| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake` `ask` `context [--path F\|[:A-B]] [--budget B] [--for N] [--index]` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
 | records | `rec recon <kw…>` `rec new ad\|rg "<title>" --recon T --orthogonal "<why>"` `rec amend ID --title --reason --body` `rec supersede ID --by ID` `rec merge IDs --into ID` `rec retire ID` `rec list [--all]` `rec show ID` `rec emit` |
 | research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` |
 | ops | `secrets` (plus the ops lint gates) |
 | integrity | (no commands: it adds the app/docs/dir lint checks under `--only integrity`) |
-| agents | `wf new\|add\|list` `claim` `done` `claim-register` `post` `feed` |
+| agents | `wf new\|add\|list` `claim` `done` `unclaim` `claim-register` `post` `feed` |
 | kinds | `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
 | blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
-| index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `place "<text>"` |
+| index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `place "<text>"` `atlas [--path P] [--depth N]` |
 | federation | `card` `federate` `ask --all` `resolve repo:<n>#<class>` `verify <doc> --reviewed` `upgrade [--apply]` `migrate` |
 | outline | `outline` `outline-check` |
 | estate | `installs list\|verify\|register\|unregister\|scan\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
 | transients | `tadopt <path> [--status S] [--target P] [--nothing-durable W] [--evidence E]` `transients list\|lint` |
 
-`--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place` and `card`: one compact document, ids and line ranges, for piping.
+`--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place`, `atlas` and `card`: one compact document, ids and line ranges, for piping.
 
 Lint prints at most 5 lines per code, with a count of the rest, because the output is read by agents. Every code
 and its fix is in `references/lint-rules.md`.
