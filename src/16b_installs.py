@@ -578,16 +578,6 @@ def _version_by_asking(p: Path) -> str:
     return m.group(1) if m else "?"
 
 
-def _git_sha(path: Path) -> str:
-    """For skills roots: the checked-out commit, or '-' when the copy has no .git (rsync copies)."""
-    try:
-        r = subprocess.run(["git", "-C", str(path), "rev-parse", "--short", "HEAD"],
-                           capture_output=True, text=True, timeout=10)
-        return r.stdout.strip() if r.returncode == 0 else "-"
-    except (OSError, subprocess.TimeoutExpired):
-        return "-"
-
-
 def _uncommitted_cli(repo: Path) -> tuple[Path, str] | None:
     """(cli file, `git status` line) when a repo's vendored CLI is modified but not
     committed, else None.
