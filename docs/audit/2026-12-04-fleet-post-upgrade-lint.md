@@ -99,3 +99,35 @@ scripts/genome close                              # re-checks everything
 - Remaining residuals are owner-side: register evidence paths (technical-authority,
   memory-wire, artificial-route), W006 duplicate plan owners (memory-wire ~19!),
   W008 README paraphrases, W010 TOCs, W014 open asks (operator rulings).
+
+## Execution addendum — 2026-12-05 third pass (warning-level residuals)
+
+Cleared mechanically; each verified `genome lint` clean before push:
+
+- **law-of-one-india**: W009 — `COMMUNITY-AUDIT-2026-11-15.md` added to `docs/INDEX.md`
+  ownership map + `docs/PAGE-INDEX.md`. Lint clean, pushed.
+- **ishanparihar-svelte**: E004×4 — four `research/audits/` files renamed with commit-date
+  stamps, five referencing docs updated, transients adopted; W009 — `REBRAND-FINDINGS.md`
+  added to `docs/PAGE-INDEX.md`; W006 — `2026-11-23-gap-outline-verified.md` archived
+  (superseded by the 11-24 sweep). Lint clean, pushed.
+- **kali-mahabali**: W009×11 — orphaned doc pages linked from `docs/MIGRATION.md`
+  "Related documentation". Remaining W008×3 + W010 are README edits; README carries
+  foreign uncommitted work — owner-side.
+- **ishan-parihar**: W008×10 needs README flagship-section restructuring (README links,
+  not paraphrases, FLAGSHIPS.md) — branding judgement, owner-side.
+- **switchpost**: W010×3 — TOCs generated for three planning outlines; E010 — the
+  `graph.threads.net/debug_token` URL token added to `[core] pointer_ignore`
+  (the designed prose-not-pointer escape). Lint clean, pushed.
+
+### Remaining owner-side
+
+- **technical-authority** (17): E010 evidence tokens are a mix of git refs
+  (`origin/main`, `feature/*`), cross-repo paths (`../holon`, `holon/docs/*`) and
+  possibly-missing `evidence/*` dirs — needs owner judgement per row; candidate for
+  `pointer_ignore` entries or register amendments.
+- **memory-wire** (26): E002/E003/E010 register format + ~19 W006 duplicate plan owners
+  (`2026-11-20/21/22-remaining-gaps-plan*.md` — a real consolidation cluster) + foreign
+  uncommitted rmcp migration in tree.
+- **artificial-route** (34): E002 `partly closed` status + ~15 E003 terminals without
+  evidence + 15 W014 asks open 47 days (operator rulings, not code).
+- **mysterium**: resolved via kernel `-2` (see above addendum); uncommitted with owner work.
