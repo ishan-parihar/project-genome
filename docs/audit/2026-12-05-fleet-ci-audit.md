@@ -78,3 +78,37 @@ predates them.
 - `_git_sha` in `src/16b_installs.py` was dead since introduction (`3ae01b4`) —
   deleted in `6568bf5` (VERSION `2026.12.04-10`). No other unused defs found
   (407 defs scanned; `__exit__` is used implicitly via `with`).
+
+## Execution addendum — 2026-12-05 orchestrated remediation
+
+Follow-up pass executed the mechanical fixes fleet-wide; verified dispatched-run results:
+
+- **E020 sweep**: `genome tadopt` across ~35 repos adopted ~200 dated files; zero failures.
+  Residual lint (~90 findings) is owner debt: technical-authority 13, ishanparihar-svelte 6,
+  ishan-parihar 6×W008, law-of-one-india W009, ishan-parihar-web + the-undercurrent-web E022
+  (tracked `.edges.db`), memory-wire 13, artificial-route 14, switchpost 4, mysterium W105,
+  kali-mahabali 10.
+- **Format-only pushes, all verified or pending**: discord-lyr `48dc9ac` CI **green**;
+  amazon-lyr `93b9d62`, swiggy-lyr `535994d`, etmoney-lyr `910b2d0`+`ea64243` (also fixed a
+  broken `FakeClient` missing `request`/`aclose`; 221 tests pass locally).
+- **twitter-lyr** `d4e789c` format + `63cd804`: smoke tests hit the live API and failed in CI;
+  excluded via `addopts = "-m 'not smoke'"` + authenticated-session fixture (foreign-session
+  work committed as the coherent fix; `.gitignore`/`install.sh`/`cli.py` left uncommitted).
+- **tdg-rust** `57c9b74`+`3285958`: ~25 clippy fixes + `FromStr` impls; fmt gate re-greened.
+- **scorestrata**: clippy clean under Rust 1.100; fix set committed, workspace tests running.
+- **memory-wire**: rmcp 3.5→3.12 test fixes (SEP-2549 cache hints, `MCP-Protocol-Version` +
+  `Mcp-Method` headers); all tests pass locally; commit pending full-suite verify.
+- **automaton**: clippy fixes committed only for clean files; `automaton-mcp` clippy blocked
+  by owner's in-flight rmcp migration; CI now fails deeper — `sqlx-postgres` doesn't compile
+  under new stable Rust (type-inference regression, rust-lang/rust#148922). Needs sqlx bump
+  or pinned toolchain — owner decision.
+
+### Still owner-side (not codeable from here)
+
+- **ecosystem-auth**: `npm ls-remote ssh://git@github.com/...` Permission denied — workflow
+  uses ssh despite archive-URL comment; needs a PAT/deploy key secret.
+- **ishanparihar-svelte**: Cron Digest HTTP 401 — secret/auth, not code.
+- **mysterium**: 3 vitest failures + governance `dist/` not built.
+- **content-management / quant-signals**: stale runs only; verify workflow secrets on next push.
+- **lifeos-ops**: Release runs cancelled (concurrency), not failed.
+- **switchpost**: foreign uncommitted rmcp 1.x→3.x migration + fmt — do not bundle.
