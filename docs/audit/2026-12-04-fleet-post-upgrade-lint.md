@@ -131,3 +131,27 @@ Cleared mechanically; each verified `genome lint` clean before push:
 - **artificial-route** (34): E002 `partly closed` status + ~15 E003 terminals without
   evidence + 15 W014 asks open 47 days (operator rulings, not code).
 - **mysterium**: resolved via kernel `-2` (see above addendum); uncommitted with owner work.
+
+## Addendum — 2026-12-05 (execution wave 3, kernel -6)
+
+- **Kernel -6 shipped two gaps the sweep exposed.** `[core] evidence_roots` lets
+  E010/E013 evidence tokens resolve against declared extra roots (federation cites
+  sibling venture checkouts). `key_fields`/`retired_states` + E513 ported from
+  holon's undeclared vendored patch (`689f2c4`) — a kind can declare a composite
+  identity; live duplicates flag, tombstones don't occupy the key, and a
+  `key_fields` entry naming no field is E501 rather than a silent no-op.
+- **holon** lints 0E/4W under the PATH kernel (was E501). The 4 W006s are duplicate
+  "remaining gaps" plan owners across `docs/design/` + `docs/plans/` — owner
+  content-architecture decision.
+- **paperclip-zeroclaw-adapter**: 5 E013s resolved — applied-to citations repointed
+  to `organism/graveyard/` snapshots (task-grid and platform-infra pools retired).
+  0E/1W, pushed.
+- **stage-diagnostics** W009 fixed (STATUS briefing linked from README + STATE),
+  committed locally — no remote.
+- **self-improve-plugin** E020 adopted, pushed. **operant-testing**/**mindstrata**
+  TRANSIENTS.md adopted, left untracked in owner-active trees.
+- **Final fleet sweep residual (all owner-side):** operant 188E/8W under the new
+  kernel (vendored -15 carries undeclared patches — the declared-patch port
+  decision), pioneer-qf 181E/145W (fork; reconciliation plan staged), federation
+  ~15 W014 + 1 E003, artificial-route 15 W014, holon 4 W006, ishan-parihar 10 W008,
+  kali-mahabali 4W. Six repos have no remote and hold commits locally.
