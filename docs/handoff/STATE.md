@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-04 (night, Q1 ruled + fleet dispatched)](#state--2026-12-04-night-q1-ruled-and-the-fleet-dispatched-to-20261204-7)
 - [State — 2026-12-04 (evening, registry recalibrated)](#state--2026-12-04-evening-registry-recalibrated-and-the-last-codeable-gaps-closed-20261204-7)
 - [State — 2026-12-04 (post-wave audit + gap closure)](#state--2026-12-04-post-wave-audit--gap-closure)
 - [State — 2026-11-05](#state--2026-11-05-after-the-scaffold-stopped-failing-the-kernels-own-docs-gate-20261105-21)
@@ -22,6 +23,39 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-04 (night), Q1 ruled and the fleet dispatched to 2026.12.04-7
+
+- **Q1 is ruled: PATH installs.** The grill-me session ruled vendored copies are
+  the legacy path — `uv tool` / PyPI is the target for every activated genome;
+  vendored `scripts/genome` copies migrate to PATH installs at cutover, with the
+  copy removed and docs/commands rewired then. Ruling recorded via `genome q rule`
+  (applied) and in `docs/PUBLISHING.md` ("Ruled 2026-12-04" under the install-paths
+  table); W014 clears on the next lint. Dispatch still went first, per the ruling's
+  order: upgrade vendored copies to `-7`, migrate later.
+- **The `-7` dispatch landed fleet-wide and every copy is committed.**
+  `installs upgrade --apply`: 59 rows dispatched — **56 landed at
+  `2026.12.04-7`** (27 clean-ok, 29 upgraded-but-BROKEN where the new kernel's
+  lint surfaced each repo's own pre-existing debt, e.g. E020 undated-file rows —
+  owner work, not dispatch failure), **3 skipped on declared local patches**,
+  **0 failed**. Each landed `scripts/genome` was committed per repo
+  (`chore(genome): upgrade vendored CLI to 2026.12.04-7`, 56 commits). Registry
+  rows updated by the dispatch; `installs verify` stays all-68-clean.
+- **Push audit produced, awaiting the operator's go.** 58 repos carry unpushed
+  commits (holon 970, technical-authority 68, pioneer-qf 28 among the largest);
+  5 repos have no upstream at all (operant, c-suite-agents-mcp, lifeos-bot,
+  lifeos-saas, law-of-one-india-website). "Push everything" was ruled — the list
+  was presented for confirmation before any push ran.
+- **pioneer-qf reconciliation is planned, not executed.** The fork
+  (`bin/genome` launcher → `Shared/genome_lib`, 47 commands incl. fork-only
+  `consult`/`slate`) gets an upstream-swap plan at
+  `docs/plans/2026-12-04-pioneer-qf-genome-reconciliation.md`: freeze the fork's
+  unique registers as data, run its own `upgrade --apply`, retire
+  `Shared/genome_lib`. It was deliberately excluded from the `-7` dispatch so the
+  plan owns the cutover.
+- **Gate baseline:** unchanged from the -7 close — `build.py --check` clean,
+  `test_genome` 83/83, docs/ps1/counts/frontier gates green, `genome lint`
+  0E/0W expected once W014's ruling propagates (Q1 now ruled).
 
 ## State — 2026-12-04 (evening), registry recalibrated and the last codeable gaps closed (2026.12.04-7)
 

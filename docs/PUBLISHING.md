@@ -146,6 +146,15 @@ the CLI. The table records what the paths *actually* deliver.
 | `npx skills add` | no — a runnable `scripts/genome` lives inside the skill dir, but no PATH entry and no registry row | yes | registers the skills root on install |
 | a repo that vendors `scripts/genome` | yes, that repo's copy | via `references/` in that repo | `installs register vendored <path>` |
 
+**Ruled 2026-12-04 (ask Q1, operator): the vendored row is being retired fleet-wide.**
+Every activated genome migrates to the PATH install — `uv tool install` from PyPI —
+across all `genome.toml`/`kb.toml` repos, registered or not; each repo's
+`scripts/genome` is removed and its docs/commands rewired to the PATH CLI. The
+sequencing is deliberate: the vendored fleet is upgraded to the current release
+first, so nothing migrates off a stale copy, and `installs verify` keeps reporting
+the vendored rows honestly until each one is unregistered at cutover. pioneer-qf's
+`Shared/genome_lib` fork reconciles to this single-file lineage in the same wave.
+
 **The cold-start asymmetry, stated plainly.** `install.sh` installed the CLI and
 skipped the skill by default; `npx skills add` installed the skill and skipped the
 CLI by default. Neither default was the product. `install.sh --skill` is now both,
