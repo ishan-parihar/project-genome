@@ -10,6 +10,11 @@
 
 ### 1.1 Executed Gate & Suite Results (2026-12-02, Live Repo)
 
+*Dated snapshot, not a live scorecard: every count below was measured on
+2026-12-02 and the wave's own landing moved them (58 registered, 95 emitted,
+79 kernel cases at close). Re-derive before quoting; the live claims live in
+`AGENTS.md`'s gate table, which `check_suite_counts.py` holds honest.*
+
 | Check / Suite | Command | Result | Observed Notes / Bottlenecks |
 |---|---|---|---|
 | Build parity | `python3 scripts/build.py --check` | **PASS (exit 0)** | `scripts/genome` matches `src/*.py` + `blueprints/*.toml` |

@@ -24,3 +24,5 @@ drifts from it is a row that lies.
 | `docs/plans/2026-11-22-kb-protocol-and-guard-wiring-outline.md` | open | — | Tiers 0-3 executed: command-map guard gated, frontier checker, tadopt+E020, M017/E021 minted | 2026-11-22T01:00 |
 | `docs/plans/2026-11-26-remaining-implementation-gaps-outline.md` | open | — | Tiers 0+1+2 executed (frontier gated and proved, lint_app cost measured, version-scan refactor shipped as 2026.11.26-2); Tier 3 open — orphan copy deletion is the operator's call, opencode-link writer unnamed | 2026-11-26T11:36 |
 | `docs/plans/2026-12-02-context-engine-and-directory-upgrade-plan.md` | open | — | Baseline recursive audit (Waves 0-4) | 2026-12-02T01:27 |
+| `docs/plans/2026-12-04-remaining-gaps-after-the-2026-12-02-wave.md` | open | — | A,B,C,D(§1.1),F(docstring) executed 2026-12-04 (VERSION 2026.12.04-6, lint 0E/1W); E and D's plans-exemption remain — E waits on operator ruling Q1 | 2026-12-04T00:07 |
+| `docs/audit/2026-12-04-post-wave-audit.md` | open | — | post-wave recursive audit; its open items live in the 2026-12-04 plan's Status section | 2026-12-04T14:52 |

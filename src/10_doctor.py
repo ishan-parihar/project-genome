@@ -240,15 +240,12 @@ def _append_only_violations(cfg: Cfg, window: int, head: str) -> tuple[list[str]
             findings.append(f"append-only violation: {len(lost)} line(s) removed from {path} "
                             f"in the last {window} commits")
             for sha, subj in lost:
-                # EVIDENCE, not a second finding. `wake` prints `len(findings)` as the
-                # doctor's verdict, so a detail line indented into the same list made
-                # wake report "doctor 5 finding(s)" for two real problems, and the
-                # reader skims past five to find the three that do not matter.
                 # EVIDENCE, not a second finding. `wake` prints `len(findings)` as
-                # the doctor's verdict, so a detail line indented into the same list made
-                # wake report "doctor 5 finding(s)" for two real problems, and a reader
-                # skimming five never finds the three that matter. `doctor --json` puts
-                # each one under `info`, where a tool can read it and a human can ignore it.
+                # the doctor's verdict, so a detail line indented into the same list
+                # made wake report "doctor 5 finding(s)" for two real problems, and
+                # the reader skims past five to find the three that do not matter.
+                # `doctor --json` puts each one under `info`, where a tool can read
+                # it and a human can ignore it.
                 detail.append(f"    committed {sha[:8]}: {subj[:70]}")
     return findings, detail
 

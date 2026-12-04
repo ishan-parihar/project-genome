@@ -100,7 +100,9 @@ def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
     it, so the old `bool(entries)` tick printed `[x] worklog entry written` while
     the file was still the three-line template (`WORKLOG_TPL`) the tool itself
     wrote. For a file-form worklog the question is the file's own diff, and
-    for a dir-form one it is whether a new entry line appeared.
+    for a dir-form one it is whether a new entry file (not the placeholder)
+    appeared — measured 2026-12-03 returning None there, so every numbered-form
+    repo's checklist printed the `[ ? ]` of a check that had never been made.
     """
     if not entries:
         return False
@@ -115,7 +117,16 @@ def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
         # untracked: content beyond the template the scaffold wrote
         body = f.read_text()
         return bool(body.strip()) and "Append-only:" not in body.splitlines()[0]
-        
+    # dir-form (numbered): the caller already computed this session's changed paths under
+    # the worklog, with the re-emitted index and renames excluded, so anything left IS a
+    # new entry — except an empty directory's placeholder, which is not an entry.
+    # Measured 2026-12-03: the function fell through here returning None, so the checklist
+    # printed `[ ? ] worklog entry written` on every numbered-form repo — the one form whose
+    # entries are the most obviously countable.
+    d = Path(wl)
+    if not d.is_dir():
+        return False
+    return bool([p for p in entries if Path(p).name != ".gitkeep"])
 
 
 def cmd_close(args) -> None:
@@ -195,12 +206,12 @@ def cmd_close(args) -> None:
     wl = cfg.paths["worklog"].rstrip("/")
     wl_index = cfg.rel(worklog_index(cfg)) if worklog_numbered(cfg) else None  # a re-emitted index is not an entry
     status = dict((p, st) for st, p in changed_paths(cfg))
-    entries = [p for p in paths if p.startswith(wl) and p != wl_index and not status.get(p, " ").startswith("R")]
+    entries = [p for p in paths if p.startswith(wl) and p != wl_index and not status.get(p, " ").startswith("R")
+               and Path(p).name != ".gitkeep"]
     # A `.gitkeep` is an empty directory's placeholder, not an entry. Measured 2026-12-02
     # on a fresh `genome init`: `close` ticked `[x] worklog entry written` while the
     # worklog was still `genome init`'s three-line template, so the checklist told a
     # session its iteration was logged when nothing had been written.
-    wl_body = _worklog_gained(cfg, entries)
     checks.append(("worklog entry written", _worklog_gained(cfg, entries)))  # a renamed old entry is not this session's entry
     rec_dirs = [cfg.paths[r].rstrip("/") for r in ("decisions", "regressions")] if "records" in cfg.modules else []
     # `.gitkeep` and a record's empty scaffolding are not records: counting them made the
@@ -215,6 +226,14 @@ def cmd_close(args) -> None:
                        + (f" — not cited: {', '.join(missing)}" if missing else ""), bool(entries) and not missing))
     for item in cfg.get("core", "checklist", []):
         checks.append((item, None))
+    if cfg.has("asks"):
+        # An open ask is the operator's, not the session's — it cannot be ticked, but a
+        # close that never names it lets W014's question sit invisible (measured
+        # 2026-12-04: Q1 open 33 days while every close printed green). `[?]` is the
+        # honest mark: yours to answer, not yours to fix.
+        open_asks = [r[0] for r in rows(cfg.path("asks")) if len(r) > 2 and r[2] == "open"]
+        if open_asks:
+            checks.append((f"open asks awaiting the operator: {', '.join(open_asks)}", None))
     for text, ok in checks:
         print(f"  [{'x' if ok else ' ' if ok is False else '?'}] {text}")
     if misplaced:

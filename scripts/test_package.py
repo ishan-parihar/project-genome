@@ -828,6 +828,18 @@ def sdist_ships_the_files_its_own_suites_need():
 
 
 def main():
+    # dist/ must be newer than scripts/genome, or the suites install the BUILD's
+    # state and report a byte-parity failure nobody's change caused. The check has
+    # ONE owner — test_package_modes.fresh_dist_or_die — and both suites call it;
+    # measured 2026-12-04, this suite had no call and failed two cases cryptically
+    # (`bytes differ: vendored … vs packaged …`) on a stale artefact. Exit 2, the
+    # kernel's refusal code, with the guard's own message naming `uv build first`.
+    try:
+        from test_package_modes import fresh_dist_or_die
+        fresh_dist_or_die()
+    except SystemExit as e:
+        print(e.code if isinstance(e.code, str) else e, file=sys.stderr)
+        return 2
     only = sys.argv[1:]
     selected = [c for c in CASES if not only or c.__name__ in only or c.__name__.startswith(tuple(only))]
     failed, ok = [], 0

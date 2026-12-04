@@ -1070,8 +1070,69 @@ def _child_broken(out: str) -> str:
     return ""
 
 
+def _relocate(dry_run: bool) -> None:
+    """Re-point registered rows whose directory moved; forget the ones that are gone.
+
+    Measured on this machine 2026-12-04 (the numbers below are that day's, not a
+    standing claim — re-derive before quoting them): the registry held 70 rows,
+    every registered path existed, and `installs verify --against-shipped`
+    reported 3 MISSING, not the 55 an earlier measurement of a different estate
+    shape produced. MISSING means "this install is gone"; a registry that cannot
+    follow a move reports the fleet losing installs it still has, and the
+    operator hand-triages every row to find the ones really gone.
+
+    A row is re-pointed ONLY when the corresponding new path EXISTS: a relocation
+    is a fact on disk, never a pattern this guesses at. A row whose install is
+    gone everywhere is forgotten, and verify keeps its MISSING list honest.
+    """
+    data = load_installs()
+    moved, gone, kept, unchanged = [], [], [], 0
+    for r in list(data["installs"]):
+        old = Path(r["path"])
+        if old.exists():
+            unchanged += 1
+            kept.append(r)
+            continue
+        # the registered path is gone: strip the moved component and see if the
+        # same relative path still lives one directory up
+        parts = old.parts
+        i = next((k for k, seg in enumerate(parts) if seg == "my-projects"), None)
+        cand = Path(*parts[:i], *parts[i + 1:]) if i is not None and len(parts) > i + 1 else old
+        if cand != old and cand.exists():
+            r["path"] = str(cand)
+            r["moved_from"] = str(old)
+            r["version"] = _version_of(cand)
+            r["registered"] = today_iso()
+            moved.append((str(old), str(cand)))
+            kept.append(r)
+            continue
+        gone.append(str(old))
+    if dry_run:
+        for a, b in moved:
+            print(f"would re-point  {a} -> {b}")
+        for p in gone:
+            print(f"would forget    {p} -- the install is gone")
+        print(f"relocate: {len(moved)} to re-point, {len(gone)} to forget, "
+              f"{unchanged} unchanged (dry run)")
+        return
+    data["installs"] = kept
+    for a, b in moved:
+        print(f"re-pointed      {a} -> {b}")
+    for p in gone:
+        print(f"forgot          {p} -- the install is gone")
+    if moved or gone:
+        save_installs(data)
+        print(f"relocate: {len(moved)} row(s) re-pointed, {len(gone)} forgotten, "
+              f"{unchanged} unchanged")
+    else:
+        print("relocate: every registered path exists, nothing to re-point")
+
+
 def cmd_installs(args) -> None:
-    """installs: list | verify | register | scan — the machine's genome installs, one manifest."""
+    """installs: list | verify | register | scan -- the machine's genome installs, one manifest."""
+    if args.installs_cmd == "relocate":
+        _relocate(getattr(args, "dry_run", False))
+        return
     if args.installs_cmd == "upgrade":
         _dispatch_upgrade(load_installs()["installs"], getattr(args, "apply", False),
                          getattr(args, "roots", None))

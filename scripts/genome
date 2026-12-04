@@ -161,7 +161,9 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.02-83"
+VERSION = "2026.12.04-6"
+# bump for every behavioural change: a released checksum is what the fleet compares its
+# vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide
@@ -3718,15 +3720,12 @@ def _append_only_violations(cfg: Cfg, window: int, head: str) -> tuple[list[str]
             findings.append(f"append-only violation: {len(lost)} line(s) removed from {path} "
                             f"in the last {window} commits")
             for sha, subj in lost:
-                # EVIDENCE, not a second finding. `wake` prints `len(findings)` as the
-                # doctor's verdict, so a detail line indented into the same list made
-                # wake report "doctor 5 finding(s)" for two real problems, and the
-                # reader skims past five to find the three that do not matter.
                 # EVIDENCE, not a second finding. `wake` prints `len(findings)` as
-                # the doctor's verdict, so a detail line indented into the same list made
-                # wake report "doctor 5 finding(s)" for two real problems, and a reader
-                # skimming five never finds the three that matter. `doctor --json` puts
-                # each one under `info`, where a tool can read it and a human can ignore it.
+                # the doctor's verdict, so a detail line indented into the same list
+                # made wake report "doctor 5 finding(s)" for two real problems, and
+                # the reader skims past five to find the three that do not matter.
+                # `doctor --json` puts each one under `info`, where a tool can read
+                # it and a human can ignore it.
                 detail.append(f"    committed {sha[:8]}: {subj[:70]}")
     return findings, detail
 
@@ -3935,6 +3934,20 @@ def cmd_wake(args) -> None:
     if getattr(args, "write", False):  # the handoff zone lives here now; `handoff` is its alias
         return cmd_handoff(args)
     cfg = find_cfg()
+    if getattr(args, "json", False):
+        # The whole wake document as one line an agent can parse, and NOTHING else on
+        # stdout. Measured 2026-12-03: `--json` was registered at src/19_main.py but
+        # cmd_wake printed the text form first and appended the JSON at the end, so
+        # `json.loads(stdout)` raised on line 1 — the plan's W3-3 gate failed and every
+        # `wake --json | jq` consumer got the 31-line human dump piped to jq. Compute first,
+        # print once. The text form stays the default: wake is read by humans first.
+        return _wake_json(cfg)
+    if getattr(args, "compact", False):
+        # The dense form the 2026-12-02 plan's W3-1 named and the kernel never shipped:
+        # measured 2026-12-04, `wake --compact` was unrecognized while the plan gated on
+        # it. Same computed document as --json, printed as key=value lines — one line
+        # per fact, no braces, no sections, so a pipeline can `cut -d= -f1` it.
+        return _wake_compact(cfg)
     rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
     rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
     br, head = br.strip(), head.strip()
@@ -3973,8 +3986,11 @@ def cmd_wake(args) -> None:
         shown = lines[start:min(end, start + cap)]
         # the block starts at the section's own heading, so `shown[0]` is "## State ..."
         # and `shown[1]` is the blank line that separates it: both are shape, keep them.
-        head = [ln for ln in shown if ln.startswith("- ")]
-        if not head:
+        # the STATE bullets live on under their own name; `head` stays the git short sha,
+        # because that is what a JSON consumer reads it as. Measured 2026-12-03: rebinding
+        # `head` here made the JSON `head` field an array of state prose.
+        state_head = [ln for ln in shown if ln.startswith("- ")]
+        if not state_head:
             body, used = [], 0
             for ln in shown:
                 if body and used + len(ln) > bcap:
@@ -3983,7 +3999,7 @@ def cmd_wake(args) -> None:
                 used += len(ln) + 1
             out, dropped = body, (end - start) - len(body)
         else:
-            first, last = head[0], head[-1]
+            first, last = state_head[0], state_head[-1]
             out = [ln for ln in shown[:2]]
             out += [first]
             if last != first:
@@ -4110,22 +4126,51 @@ def cmd_wake(args) -> None:
     print(f"app: {cached}")
     print("\nNext: `genome ask \"<question>\"` → the owning section; `genome context \"<question>\"` → the "
           "owning sections AND their text, up to core.context_bytes.")
-    if getattr(args, "json", False):
-        # The whole wake document as one line an agent can parse, and nothing else on
-        # stdout. Measured 2026-12-02: `--json` was registered at src/19_main.py but
-        # cmd_wake never read it, so the flag parsed and changed nothing — the text form
-        # is a multi-section document and a JSON consumer got a SyntaxError instead of
-        # an answer. The text output stays the default: wake is read by humans first.
-        doc = {"repo": cfg.root.name, "branch": br, "head": head, "dirty": dirty,
-               "modules": sorted(cfg.modules),
-               "doctor": [{"code": f[:4], "text": f[5:]} for f in finds[:5]],
-               "lint": {"errors": errs, "warnings": len(warns)},
-               "app": cached, "git_error": rc != 0 or rc2 != 0}
-        d = read_app_cache(cfg)
-        if d:
-            doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"),
-                                "at": d.get("at")}
-        jprint(doc)
+
+
+def _wake_doc(cfg: Cfg) -> dict:
+    """The one wake document every machine form shares: git identity, health, app cache."""
+    rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
+    rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
+    br, head = br.strip(), head.strip()
+    dirty = -1
+    if rc == 0 and rc2 == 0:
+        rc3, porc, _ = sh_checked(cfg.root, "git", "status", "--porcelain")
+        dirty = len(porc.splitlines()) if rc3 == 0 else -1
+    finds, _ = doctor_findings(cfg)
+    lint = run_lint(cfg, include_app=False)
+    errs = sum(1 for f in lint if f.startswith("E"))
+    warns = [f for f in lint if f.startswith("W")]
+    cached = cached_app_health(cfg)
+    doc = {"repo": cfg.root.name, "branch": br, "head": head, "dirty": dirty,
+           "modules": sorted(cfg.modules),
+           "doctor": [{"code": f[:4], "text": f[5:]} for f in finds[:5]],
+           "lint": {"errors": errs, "warnings": len(warns)},
+           "app": cached, "git_error": rc != 0 or rc2 != 0}
+    d = read_app_cache(cfg)
+    if d:
+        doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"), "at": d.get("at")}
+    return doc
+
+
+def _wake_json(cfg: Cfg) -> None:
+    """`wake --json`: the machine form only — git identity, health verdicts, app cache."""
+    jprint(_wake_doc(cfg))
+
+
+def _wake_compact(cfg: Cfg) -> None:
+    """`wake --compact`: the same document as `key=value` lines, no JSON braces."""
+    d = _wake_doc(cfg)
+    print(f"repo={d['repo']} branch={d['branch'] or '-'} head={d['head'] or '-'} "
+          f"dirty={d['dirty']} git_error={int(d['git_error'])}")
+    print("modules=" + ",".join(d["modules"]))
+    print(f"doctor={len(d['doctor'])} lint_errors={d['lint']['errors']} "
+          f"lint_warnings={d['lint']['warnings']}")
+    if d.get("app"):
+        print(f"app={d['app']}")
+    if d.get("app_cache"):
+        c = d["app_cache"]
+        print(f"app_cache_sha={c.get('sha') or '-'} app_cache_ok={c.get('ok')}")
 
 
 # ---------------------------------------------------------------- close
@@ -4230,7 +4275,9 @@ def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
     it, so the old `bool(entries)` tick printed `[x] worklog entry written` while
     the file was still the three-line template (`WORKLOG_TPL`) the tool itself
     wrote. For a file-form worklog the question is the file's own diff, and
-    for a dir-form one it is whether a new entry line appeared.
+    for a dir-form one it is whether a new entry file (not the placeholder)
+    appeared — measured 2026-12-03 returning None there, so every numbered-form
+    repo's checklist printed the `[ ? ]` of a check that had never been made.
     """
     if not entries:
         return False
@@ -4245,7 +4292,16 @@ def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
         # untracked: content beyond the template the scaffold wrote
         body = f.read_text()
         return bool(body.strip()) and "Append-only:" not in body.splitlines()[0]
-        
+    # dir-form (numbered): the caller already computed this session's changed paths under
+    # the worklog, with the re-emitted index and renames excluded, so anything left IS a
+    # new entry — except an empty directory's placeholder, which is not an entry.
+    # Measured 2026-12-03: the function fell through here returning None, so the checklist
+    # printed `[ ? ] worklog entry written` on every numbered-form repo — the one form whose
+    # entries are the most obviously countable.
+    d = Path(wl)
+    if not d.is_dir():
+        return False
+    return bool([p for p in entries if Path(p).name != ".gitkeep"])
 
 
 def cmd_close(args) -> None:
@@ -4325,12 +4381,12 @@ def cmd_close(args) -> None:
     wl = cfg.paths["worklog"].rstrip("/")
     wl_index = cfg.rel(worklog_index(cfg)) if worklog_numbered(cfg) else None  # a re-emitted index is not an entry
     status = dict((p, st) for st, p in changed_paths(cfg))
-    entries = [p for p in paths if p.startswith(wl) and p != wl_index and not status.get(p, " ").startswith("R")]
+    entries = [p for p in paths if p.startswith(wl) and p != wl_index and not status.get(p, " ").startswith("R")
+               and Path(p).name != ".gitkeep"]
     # A `.gitkeep` is an empty directory's placeholder, not an entry. Measured 2026-12-02
     # on a fresh `genome init`: `close` ticked `[x] worklog entry written` while the
     # worklog was still `genome init`'s three-line template, so the checklist told a
     # session its iteration was logged when nothing had been written.
-    wl_body = _worklog_gained(cfg, entries)
     checks.append(("worklog entry written", _worklog_gained(cfg, entries)))  # a renamed old entry is not this session's entry
     rec_dirs = [cfg.paths[r].rstrip("/") for r in ("decisions", "regressions")] if "records" in cfg.modules else []
     # `.gitkeep` and a record's empty scaffolding are not records: counting them made the
@@ -4345,6 +4401,14 @@ def cmd_close(args) -> None:
                        + (f" — not cited: {', '.join(missing)}" if missing else ""), bool(entries) and not missing))
     for item in cfg.get("core", "checklist", []):
         checks.append((item, None))
+    if cfg.has("asks"):
+        # An open ask is the operator's, not the session's — it cannot be ticked, but a
+        # close that never names it lets W014's question sit invisible (measured
+        # 2026-12-04: Q1 open 33 days while every close printed green). `[?]` is the
+        # honest mark: yours to answer, not yours to fix.
+        open_asks = [r[0] for r in rows(cfg.path("asks")) if len(r) > 2 and r[2] == "open"]
+        if open_asks:
+            checks.append((f"open asks awaiting the operator: {', '.join(open_asks)}", None))
     for text, ok in checks:
         print(f"  [{'x' if ok else ' ' if ok is False else '?'}] {text}")
     if misplaced:
@@ -4794,7 +4858,20 @@ def cmd_log(args) -> None:
         line = f"- **{now()}**{sig} — {args.entry}"
         if body:
             line += " " + body
+        # Append-only means the boundary stays a line boundary. Measured
+        # 2026-12-04 on this repo's own WORKLOG.md: the file's last byte was not
+        # `\n`, so `genome log` glued the new entry onto the previous line — two
+        # entries on one physical line, and doctor's append-only check read the
+        # merge as a removed line. A missing trailing newline is repaired here,
+        # never silently absorbed.
+        need_nl = False
+        if wl.exists() and wl.stat().st_size:
+            with open(wl, "rb") as f:
+                f.seek(-1, 2)
+                need_nl = f.read(1) != b"\n"
         with open(wl, "a") as f:
+            if need_nl:
+                f.write("\n")
             f.write(line + "\n")
     print(f"worklog: appended ({cfg.rel(wl)})" + (f" ({len(args.body)} chars of body)" if args.body else ""))
 
@@ -6226,8 +6303,69 @@ def _child_broken(out: str) -> str:
     return ""
 
 
+def _relocate(dry_run: bool) -> None:
+    """Re-point registered rows whose directory moved; forget the ones that are gone.
+
+    Measured on this machine 2026-12-04 (the numbers below are that day's, not a
+    standing claim — re-derive before quoting them): the registry held 70 rows,
+    every registered path existed, and `installs verify --against-shipped`
+    reported 3 MISSING, not the 55 an earlier measurement of a different estate
+    shape produced. MISSING means "this install is gone"; a registry that cannot
+    follow a move reports the fleet losing installs it still has, and the
+    operator hand-triages every row to find the ones really gone.
+
+    A row is re-pointed ONLY when the corresponding new path EXISTS: a relocation
+    is a fact on disk, never a pattern this guesses at. A row whose install is
+    gone everywhere is forgotten, and verify keeps its MISSING list honest.
+    """
+    data = load_installs()
+    moved, gone, kept, unchanged = [], [], [], 0
+    for r in list(data["installs"]):
+        old = Path(r["path"])
+        if old.exists():
+            unchanged += 1
+            kept.append(r)
+            continue
+        # the registered path is gone: strip the moved component and see if the
+        # same relative path still lives one directory up
+        parts = old.parts
+        i = next((k for k, seg in enumerate(parts) if seg == "my-projects"), None)
+        cand = Path(*parts[:i], *parts[i + 1:]) if i is not None and len(parts) > i + 1 else old
+        if cand != old and cand.exists():
+            r["path"] = str(cand)
+            r["moved_from"] = str(old)
+            r["version"] = _version_of(cand)
+            r["registered"] = today_iso()
+            moved.append((str(old), str(cand)))
+            kept.append(r)
+            continue
+        gone.append(str(old))
+    if dry_run:
+        for a, b in moved:
+            print(f"would re-point  {a} -> {b}")
+        for p in gone:
+            print(f"would forget    {p} -- the install is gone")
+        print(f"relocate: {len(moved)} to re-point, {len(gone)} to forget, "
+              f"{unchanged} unchanged (dry run)")
+        return
+    data["installs"] = kept
+    for a, b in moved:
+        print(f"re-pointed      {a} -> {b}")
+    for p in gone:
+        print(f"forgot          {p} -- the install is gone")
+    if moved or gone:
+        save_installs(data)
+        print(f"relocate: {len(moved)} row(s) re-pointed, {len(gone)} forgotten, "
+              f"{unchanged} unchanged")
+    else:
+        print("relocate: every registered path exists, nothing to re-point")
+
+
 def cmd_installs(args) -> None:
-    """installs: list | verify | register | scan — the machine's genome installs, one manifest."""
+    """installs: list | verify | register | scan -- the machine's genome installs, one manifest."""
+    if args.installs_cmd == "relocate":
+        _relocate(getattr(args, "dry_run", False))
+        return
     if args.installs_cmd == "upgrade":
         _dispatch_upgrade(load_installs()["installs"], getattr(args, "apply", False),
                          getattr(args, "roots", None))
@@ -11218,6 +11356,8 @@ def main() -> None:
     s = add("wake", cmd_wake, "one-call orientation: state, resume, asks, jobs, inbox, health")
     s.add_argument("--write", action="store_true", help="regenerate the handoff zone (was `handoff --write`)")
     s.add_argument("--full", action="store_true", help="do not cap the worklog dump (capped to 200 chars/line otherwise)")
+    s.add_argument("--compact", action="store_true",
+                   help="dense key=value lines instead of the sectioned text form")
     s = add("context", cmd_context, "the packed sections for one job, bounded by bytes")
     s.add_argument("query", nargs="*")
     s.add_argument("--path", help="a file or section range to pack instead of a question")
@@ -11370,12 +11510,14 @@ def main() -> None:
     s.add_argument("--at", help="freeze the spec as committed at this ref (backfilling a pre-registration)")
     add("secrets", cmd_secrets, "scan staged+unstaged diffs for configured secret values")
 
-    s = add("installs", cmd_installs, "the machine's genome installs: list | verify | register | unregister | scan | upgrade")
-    s.add_argument("installs_cmd", choices=["list", "verify", "register", "unregister", "scan", "upgrade"])
+    s = add("installs", cmd_installs, "the machine's genome installs: list | verify | register | unregister | scan | relocate | upgrade")
+    s.add_argument("installs_cmd", choices=["list", "verify", "register", "unregister", "scan", "relocate", "upgrade"])
     s.add_argument("kind", nargs="?", help="register: skill | bin | vendored | kb")
     s.add_argument("path", nargs="?", help="register: the install path (absolute or ~); unregister: the row to forget")
     s.add_argument("--note")
     s.add_argument("--apply", action="store_true", help="upgrade: actually perform the upgrades (default: dry run)")
+    s.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="relocate: report the re-points and forgets without writing the manifest")
     s.add_argument("--against-shipped", action="store_true", dest="against_shipped",
                    help="verify: compare every install against the freshest skill/bin copy, not against its own registration")
     s.add_argument("--refresh", action="store_true", dest="refresh",

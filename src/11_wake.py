@@ -18,6 +18,20 @@ def cmd_wake(args) -> None:
     if getattr(args, "write", False):  # the handoff zone lives here now; `handoff` is its alias
         return cmd_handoff(args)
     cfg = find_cfg()
+    if getattr(args, "json", False):
+        # The whole wake document as one line an agent can parse, and NOTHING else on
+        # stdout. Measured 2026-12-03: `--json` was registered at src/19_main.py but
+        # cmd_wake printed the text form first and appended the JSON at the end, so
+        # `json.loads(stdout)` raised on line 1 — the plan's W3-3 gate failed and every
+        # `wake --json | jq` consumer got the 31-line human dump piped to jq. Compute first,
+        # print once. The text form stays the default: wake is read by humans first.
+        return _wake_json(cfg)
+    if getattr(args, "compact", False):
+        # The dense form the 2026-12-02 plan's W3-1 named and the kernel never shipped:
+        # measured 2026-12-04, `wake --compact` was unrecognized while the plan gated on
+        # it. Same computed document as --json, printed as key=value lines — one line
+        # per fact, no braces, no sections, so a pipeline can `cut -d= -f1` it.
+        return _wake_compact(cfg)
     rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
     rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
     br, head = br.strip(), head.strip()
@@ -56,8 +70,11 @@ def cmd_wake(args) -> None:
         shown = lines[start:min(end, start + cap)]
         # the block starts at the section's own heading, so `shown[0]` is "## State ..."
         # and `shown[1]` is the blank line that separates it: both are shape, keep them.
-        head = [ln for ln in shown if ln.startswith("- ")]
-        if not head:
+        # the STATE bullets live on under their own name; `head` stays the git short sha,
+        # because that is what a JSON consumer reads it as. Measured 2026-12-03: rebinding
+        # `head` here made the JSON `head` field an array of state prose.
+        state_head = [ln for ln in shown if ln.startswith("- ")]
+        if not state_head:
             body, used = [], 0
             for ln in shown:
                 if body and used + len(ln) > bcap:
@@ -66,7 +83,7 @@ def cmd_wake(args) -> None:
                 used += len(ln) + 1
             out, dropped = body, (end - start) - len(body)
         else:
-            first, last = head[0], head[-1]
+            first, last = state_head[0], state_head[-1]
             out = [ln for ln in shown[:2]]
             out += [first]
             if last != first:
@@ -193,21 +210,50 @@ def cmd_wake(args) -> None:
     print(f"app: {cached}")
     print("\nNext: `genome ask \"<question>\"` → the owning section; `genome context \"<question>\"` → the "
           "owning sections AND their text, up to core.context_bytes.")
-    if getattr(args, "json", False):
-        # The whole wake document as one line an agent can parse, and nothing else on
-        # stdout. Measured 2026-12-02: `--json` was registered at src/19_main.py but
-        # cmd_wake never read it, so the flag parsed and changed nothing — the text form
-        # is a multi-section document and a JSON consumer got a SyntaxError instead of
-        # an answer. The text output stays the default: wake is read by humans first.
-        doc = {"repo": cfg.root.name, "branch": br, "head": head, "dirty": dirty,
-               "modules": sorted(cfg.modules),
-               "doctor": [{"code": f[:4], "text": f[5:]} for f in finds[:5]],
-               "lint": {"errors": errs, "warnings": len(warns)},
-               "app": cached, "git_error": rc != 0 or rc2 != 0}
-        d = read_app_cache(cfg)
-        if d:
-            doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"),
-                                "at": d.get("at")}
-        jprint(doc)
+
+
+def _wake_doc(cfg: Cfg) -> dict:
+    """The one wake document every machine form shares: git identity, health, app cache."""
+    rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
+    rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
+    br, head = br.strip(), head.strip()
+    dirty = -1
+    if rc == 0 and rc2 == 0:
+        rc3, porc, _ = sh_checked(cfg.root, "git", "status", "--porcelain")
+        dirty = len(porc.splitlines()) if rc3 == 0 else -1
+    finds, _ = doctor_findings(cfg)
+    lint = run_lint(cfg, include_app=False)
+    errs = sum(1 for f in lint if f.startswith("E"))
+    warns = [f for f in lint if f.startswith("W")]
+    cached = cached_app_health(cfg)
+    doc = {"repo": cfg.root.name, "branch": br, "head": head, "dirty": dirty,
+           "modules": sorted(cfg.modules),
+           "doctor": [{"code": f[:4], "text": f[5:]} for f in finds[:5]],
+           "lint": {"errors": errs, "warnings": len(warns)},
+           "app": cached, "git_error": rc != 0 or rc2 != 0}
+    d = read_app_cache(cfg)
+    if d:
+        doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"), "at": d.get("at")}
+    return doc
+
+
+def _wake_json(cfg: Cfg) -> None:
+    """`wake --json`: the machine form only — git identity, health verdicts, app cache."""
+    jprint(_wake_doc(cfg))
+
+
+def _wake_compact(cfg: Cfg) -> None:
+    """`wake --compact`: the same document as `key=value` lines, no JSON braces."""
+    d = _wake_doc(cfg)
+    print(f"repo={d['repo']} branch={d['branch'] or '-'} head={d['head'] or '-'} "
+          f"dirty={d['dirty']} git_error={int(d['git_error'])}")
+    print("modules=" + ",".join(d["modules"]))
+    print(f"doctor={len(d['doctor'])} lint_errors={d['lint']['errors']} "
+          f"lint_warnings={d['lint']['warnings']}")
+    if d.get("app"):
+        print(f"app={d['app']}")
+    if d.get("app_cache"):
+        c = d["app_cache"]
+        print(f"app_cache_sha={c.get('sha') or '-'} app_cache_ok={c.get('ok')}")
 
 

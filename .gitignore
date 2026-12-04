@@ -4,3 +4,7 @@
 *.genome-tmp
 .genome/
 .env
+
+# python bytecode caches (never commit)
+__pycache__/
+*.pyc

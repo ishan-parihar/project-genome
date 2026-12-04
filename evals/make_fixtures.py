@@ -326,12 +326,42 @@ def legacy_vendored_repo(root: Path, old_cli: Path) -> None:
     subprocess.run([sys.executable, str(cli), "init", "--profile", "software"], cwd=root, capture_output=True, check=True)
 
 
+def _old_cli(skill: Path) -> Path:
+    """The previous-release CLI the `old` config vendors into its fixtures.
+
+    The `old` config exists to exercise the UPGRADE path: its fixtures carry the
+    CLI the previous release shipped, so an agent run drives `genome upgrade`
+    against a real predecessor. That CLI used to live in a `skill-snapshot`
+    directory this script hard-coded, and on a machine where the snapshot was
+    never created the fixture build died on the first repo that needed it
+    (FileNotFoundError, measured 2026-12-04 on this host). The nearest surviving
+    copy of the previous generation here is the archived project-kb skill.
+
+    Falling back to the CURRENT CLI is offered last and announced on stderr,
+    because a silent substitution would let an "old-CLI" eval grade the new one
+    and report a pass that proves nothing about the upgrade path. Nothing at all
+    is worse than a wrong substitution: say so and stop.
+    """
+    cands = (skill.parent / "project-genome-workspace" / "skill-snapshot" / "scripts" / "kb",
+             skill.parent / "project-genome-workspace" / "archive" / "project-kb-2026-10-17" / "scripts" / "kb")
+    for c in cands:
+        if c.is_file():
+            print(f"note: `old` config vendors the previous CLI at {c}", file=sys.stderr)
+            return c
+    if (skill / "scripts" / "genome").is_file():
+        print("note: no previous-release CLI on this machine; `old` vendors the CURRENT CLI, so its "
+              "fixtures measure nothing about the upgrade path", file=sys.stderr)
+        return skill / "scripts" / "genome"
+    raise SystemExit("the `old` config needs a previous-release CLI: none of the snapshot paths "
+                     "exist, and the current CLI is the only one available")
+
+
 def main():
     out, cfgs = Path(sys.argv[1]), sys.argv[2:]
     skill = Path(__file__).resolve().parents[1]
-    snapshot = skill.parent / "project-genome-workspace" / "skill-snapshot"
+    old_cli = _old_cli(skill) if any(c != "new" for c in cfgs) else None
     for cfg in cfgs:
-        cli = skill / "scripts" / "genome" if cfg == "new" else snapshot / "scripts" / "kb"
+        cli = skill / "scripts" / "genome" if cfg == "new" else old_cli
         for name, build in [("e5-research-coldstart", lambda r: coldstart_repo(r)),
                             ("e6-resume-cheap", lambda r: research_repo(r, cli)),
                             ("e7-invalidated-figure", lambda r: research_repo(r, cli)),

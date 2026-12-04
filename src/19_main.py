@@ -60,6 +60,8 @@ def main() -> None:
     s = add("wake", cmd_wake, "one-call orientation: state, resume, asks, jobs, inbox, health")
     s.add_argument("--write", action="store_true", help="regenerate the handoff zone (was `handoff --write`)")
     s.add_argument("--full", action="store_true", help="do not cap the worklog dump (capped to 200 chars/line otherwise)")
+    s.add_argument("--compact", action="store_true",
+                   help="dense key=value lines instead of the sectioned text form")
     s = add("context", cmd_context, "the packed sections for one job, bounded by bytes")
     s.add_argument("query", nargs="*")
     s.add_argument("--path", help="a file or section range to pack instead of a question")
@@ -212,12 +214,14 @@ def main() -> None:
     s.add_argument("--at", help="freeze the spec as committed at this ref (backfilling a pre-registration)")
     add("secrets", cmd_secrets, "scan staged+unstaged diffs for configured secret values")
 
-    s = add("installs", cmd_installs, "the machine's genome installs: list | verify | register | unregister | scan | upgrade")
-    s.add_argument("installs_cmd", choices=["list", "verify", "register", "unregister", "scan", "upgrade"])
+    s = add("installs", cmd_installs, "the machine's genome installs: list | verify | register | unregister | scan | relocate | upgrade")
+    s.add_argument("installs_cmd", choices=["list", "verify", "register", "unregister", "scan", "relocate", "upgrade"])
     s.add_argument("kind", nargs="?", help="register: skill | bin | vendored | kb")
     s.add_argument("path", nargs="?", help="register: the install path (absolute or ~); unregister: the row to forget")
     s.add_argument("--note")
     s.add_argument("--apply", action="store_true", help="upgrade: actually perform the upgrades (default: dry run)")
+    s.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="relocate: report the re-points and forgets without writing the manifest")
     s.add_argument("--against-shipped", action="store_true", dest="against_shipped",
                    help="verify: compare every install against the freshest skill/bin copy, not against its own registration")
     s.add_argument("--refresh", action="store_true", dest="refresh",

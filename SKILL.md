@@ -22,6 +22,23 @@ also makes the cheap path the default one: `wake` to orient, `ask` to find, `clo
 The CLI is `scripts/genome`: one file, stdlib only, Python ≥ 3.11. It finds the project root by walking up for
 `genome.toml`, or for a legacy `kb.toml`, which it reads unchanged. `scripts/test_genome.py` is its self-check (independent cases; `python3 scripts/test_genome.py [case]`). The source is `src/NN_*.py`; `python3 scripts/build.py` concatenates it into `scripts/genome` byte for byte, so edit `src/` and rebuild.
 
+## Contents
+
+- [Modules: pick what the project's complexity needs](#modules-pick-what-the-projects-complexity-needs)
+- [Blueprints: a knowledge base for any purpose](#blueprints-a-knowledge-base-for-any-purpose)
+- [The outward surface: docs, installers, repo metadata](#the-outward-surface-docs-installers-repo-metadata)
+- [The laws (what the checks enforce, and why)](#the-laws-what-the-checks-enforce-and-why)
+- [The agent loop](#the-agent-loop)
+- [Command map](#command-map)
+- [Remediation classes: what an agent may do about a finding](#remediation-classes-what-an-agent-may-do-about-a-finding)
+- [The round measures itself](#the-round-measures-itself)
+- [The transients register: what happens to a dated plan afterwards](#the-transients-register-what-happens-to-a-dated-plan-afterwards)
+- [The project contract: what an arriving agent reads before it can act](#the-project-contract-what-an-arriving-agent-reads-before-it-can-act)
+- [Cold start (new repo)](#cold-start-new-repo)
+- [Adopting an existing repo](#adopting-an-existing-repo)
+- [When not to use it](#when-not-to-use-it)
+- [References (read only the one the task needs)](#references-read-only-the-one-the-task-needs)
+
 ## Modules: pick what the project's complexity needs
 
 | Module | Turn it on when | Adds |
@@ -204,7 +221,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 
 | Module | Commands |
 |---|---|
-| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake` `ask` `context [--path F\|[:A-B]] [--budget B] [--for N] [--index]` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
+| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake [--write\|--full\|--compact]` `ask` `context [--path F\|[:A-B]] [--budget B] [--for N] [--index]` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
 | records | `rec recon <kw…>` `rec new ad\|rg "<title>" --recon T --orthogonal "<why>"` `rec amend ID --title --reason --body` `rec supersede ID --by ID` `rec merge IDs --into ID` `rec retire ID` `rec list [--all]` `rec show ID` `rec emit` |
 | research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` |
 | ops | `secrets` (plus the ops lint gates) |
@@ -215,10 +232,10 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `place "<text>"` `atlas [--path P] [--depth N]` |
 | federation | `card` `federate` `ask --all` `resolve repo:<n>#<class>` `verify <doc> --reviewed` `upgrade [--apply]` `migrate` |
 | outline | `outline` `outline-check` |
-| estate | `installs list\|verify\|register\|unregister\|scan\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
+| estate | `installs list\|verify\|register\|unregister\|scan\|relocate [--dry-run]\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
 | transients | `tadopt <path> [--status S] [--target P] [--nothing-durable W] [--evidence E]` `transients list\|lint` |
 
-`--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place`, `atlas` and `card`: one compact document, ids and line ranges, for piping.
+`--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place`, `atlas` and `card`: one compact document, ids and line ranges, for piping. `wake` has two machine forms of its own document: `--json` (one parseable line) and `--compact` (dense `key=value` lines, no braces).
 
 Lint prints at most 5 lines per code, with a count of the rest, because the output is read by agents. Every code
 and its fix is in `references/lint-rules.md`.

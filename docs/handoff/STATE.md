@@ -3,6 +3,48 @@
 Current snapshot only (no history: that is the worklog). The first `## ` block is
 what `genome wake` shows.
 
+### Contents
+
+Newest first; each section is one session's closing snapshot. (`###`, not `##`:
+`genome wake` shows the FIRST `## ` block, and that block must stay a State
+section — a `## Contents` here would have become wake's state read.)
+
+- [State — 2026-12-04 (post-wave audit + gap closure)](#state--2026-12-04-post-wave-audit--gap-closure)
+- [State — 2026-11-05](#state--2026-11-05-after-the-scaffold-stopped-failing-the-kernels-own-docs-gate-20261105-21)
+- [State — 2026-11-02 (estate at shipped version)](#state--2026-11-02-after-the-whole-estate-reached-the-shipped-version-20261102-43)
+- [State — 2026-11-02 (census from disk, tier inverted)](#state--2026-11-02-after-the-census-was-measured-from-disk-and-the-tier-inverted-superseded-above)
+- [State — 2026-11-02 (census corrected)](#state--2026-11-02-after-the-census-was-corrected-by-running-the-check-20261031-40)
+- [State — 2026-11-02 (stale-dist trap)](#state--2026-11-02-after-the-stale-dist-trap-closed-in-the-gate-20261031-40)
+- [State — 2026-11-01 (gaps re-measured)](#state--2026-11-01-after-the-remaining-gaps-were-re-measured-20261031-40)
+- [State — 2026-11-01 (fleet upgrade shipped)](#state--2026-11-01-after-the-fleet-upgrade-shipped-20261031-40)
+- [State — 2026-10-31 (`genome fleet`)](#state--2026-10-31-after-genome-fleet-unified-the-three-upgrade-surfaces-20261031-34)
+- [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
+- [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
+- [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-04, post-wave audit and the remaining-gaps closure (2026.12.04-6)
+
+- **The 2026-12-02 wave's leftovers are closed except the operator's own question.** A
+  peer executor's uncommitted work (wake `--json` single-document fix, `installs
+  relocate` + `--dry-run`, the numbered-worklog `close` fix, the 40-worker flock
+  case, the unapplied-ruling `close` gate, the evals old-CLI fallback) was verified
+  against the live tree and landed with this session's additions: `wake --compact`
+  (the W3-1 flag the plan named and the kernel lacked), the `test_package` stale-`dist`
+  guard (one owner: `test_package_modes.fresh_dist_or_die`, exit 2), `close` naming
+  open asks, the `_relocate` docstring re-dated to this machine's measured 70-row
+  registry, TOCs on `SKILL.md`/`STATE.md`/`WORKLOG.md` (W010 ×3 gone — `genome lint`
+  is 0 errors, 1 warning: W014, the operator's Q1), and the 2026-12-02 plan's §1.1
+  marked a dated snapshot. Audit record: `docs/audit/2026-12-04-post-wave-audit.md`.
+- **Still open, and it is the operator's, not the code's:** Q1 (vendoring vs PATH
+  installs) has been open 33 days; the 3 `installs verify` MISSING rows and the
+  60 BEHIND / 51 UNPUSHED fleet rows all wait on that ruling. `close` now names the
+  open ask on every run so it cannot sit invisible again.
+- **Gate baseline after this session:** `build.py --check` clean, `test_genome`
+  81/81, `check_command_map` 58/58, `check_docs_lint` 11/11, `check_suite_counts`
+  14/7, `check_code_frontier` 95/96, `check_ps1` ok, `test_package_modes` 8/8,
+  `mutation_check` 27/27, `genome lint` 0E/1W. `test_package` 10/10 re-run after
+  `uv build` (the stale-dist guard now refuses the cryptic failure it replaces).
+
 ## State — 2026-11-05, after the scaffold stopped failing the kernel's own docs gate (2026.11.05-21)
 
 - **THE KERNEL'S DOCS GATE FAILED THE KERNEL'S OWN SCAFFOLD, AND THE GATE HAD NEVER BEEN RUN ON THE SCAFFOLD.** `genome init` wrote a README linking only `docs/handoff/README.md`, while init also creates `docs/RUNBOOK.md` (every profile) and `docs/INDEX.md` (the ops module). D003 calls a docs page an orphan when no README and no doc page links it, so the scaffold the kernel ships failed the kernel's own gate on every profile: **1 hard failure for software and team, 2 for research**. Measured on all four profiles before, **0 hard failures on all four after**. `src/13_init.py` now links `docs/RUNBOOK.md` (core), `docs/INDEX.md` (ops) and `docs/OUTLINE.md` (outline), each conditional on the module that writes the page — a core-only repo never points at a file it did not create.

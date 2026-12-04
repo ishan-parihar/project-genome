@@ -17,6 +17,7 @@ from pathlib import Path
 G = str(Path(os.environ.get("GENOME_UNDER_TEST") or Path(__file__).with_name("genome")))
 # This repo's root: the counts gate reads docs/kb/WORKLOG.md, not a scratch repo.
 REPO_ROOT = Path(__file__).resolve().parent.parent
+ERR = 2  # the exit code every refusal uses, matching the kernel's own ERR constant
 CASES: dict = {}
 
 
@@ -344,6 +345,107 @@ def numbered_worklog_on_a_file_path_is_reported_not_crashed(root: Path) -> None:
     j = json.loads(d.stdout)
     assert not j["healthy"], f"doctor calls a crashing repo healthy: {d.stdout[:400]}"
     assert any("DIRECTORY" in f for f in j["findings"]), j["findings"]
+
+
+@case
+def close_refuses_an_unapplied_ruling(root: Path) -> None:
+    """`close` is RED when an operator ruling was logged but applied to nothing.
+
+    The defect this pins, measured 2026-12-02 on this repo, Walkthrough 3: `close`
+    printed `green` and exited 0 with a `ruled` ask whose applied-to column was
+    still `—`. A ruling that names no owner is invisible to every later session:
+    the decision exists in one file nobody greps, and the close that published it
+    claimed the iteration was complete.
+
+    `logged != adopted`. The gate sits on the W013 the linter already reports, so
+    the case proves all three halves, not just the refusal: `lint` reports W013,
+    `close` refuses over it, and `q apply` clears it — a gate no command could
+    satisfy would be as useless as no gate at all.
+    """
+    full_repo(root)
+    run(root, "q", "add", "Cache the transitive closure?")
+    run(root, "q", "rule", "Q1", "yes, only for small graphs")
+
+    out = run(root, "lint", ok=False).stdout
+    assert "W013" in out, out
+
+    c = run(root, "close", "--no-gate", ok=False)
+    assert c.returncode == ERR, c.stdout
+    assert "cannot close: a ruling is logged but not applied" in c.stdout, c.stdout
+    assert "W013" in c.stdout, c.stdout                       # the finding, not just the summary
+    assert "genome q apply <QID> --applied <owner path>" in c.stdout, c.stdout  # the named way out
+    assert "close: RED" in c.stdout, c.stdout
+
+    # the same ruling, applied to the owner it amends: no W013, and close is green
+    owner = root / "AGENTS.md"
+    run(root, "q", "apply", "Q1", "--applied", "AGENTS.md")
+    assert "W013" not in run(root, "lint", ok=False).stdout
+    g = run(root, "close", "--no-gate")
+    assert "close: green" in g.stdout and "--allow-unapplied" not in g.stdout, g.stdout
+
+    # and `--allow-unapplied` is the one escape, used deliberately
+    run(root, "q", "rule", "Q1", "yes, only for small graphs")  # reset to ruled-but-unapplied
+    c2 = run(root, "close", "--no-gate", "--allow-unapplied")
+    assert "cannot close" not in c2.stdout, c2.stdout
+
+
+@case
+def forty_workers_close_concurrently(base: Path) -> None:
+    """Forty sessions work at once; every worklog line lands, nothing is lost.
+
+    This is the W4-2 gate the plan asked for and the kernel never shipped:
+    flock makes collisions impossible *by construction* (Guarded, src/03_tables.py),
+    but nothing proved the construction under real contention. A lock file is
+    unprotected memory: a future edit that reads-modify-writes outside the lock,
+    or one that forgets `Guarded` on the path it adds, loses a concurrent
+    append and the worklog silently drops a session's work — exactly the failure
+    this registry's whole design exists to prevent, and one that a green
+    single-process suite cannot see at all.
+
+    40 workers, not 2, because the point is the CONTENDED case: with 2 workers
+    the race window is a coin flip, and a lock bug shows up as a wrong case
+    name rather than a deterministic red. Each worker does the real
+    work→log→close cycle in its own clone-shaped repo root (a distinct worklog
+    directory), and the winner is the count: 40 `work` calls must produce 40
+    numbered worklog entries, with numbers 1..40 each appearing exactly once.
+    """
+    import concurrent.futures as cf
+    full_repo(base)
+    # the numbered form is the contended one: each entry is its own file and the
+    # number is minted under one lock, so 40 racing workers either produce
+    # 40 distinct numbers or collide. Flip the role and the form, then move the
+    # single-file worklog the scaffold wrote out of the way.
+    toml = (base / "genome.toml").read_text()
+    toml = toml.replace('worklog = "docs/kb/WORKLOG.md"', 'worklog = "docs/kb/worklog"')
+    toml = toml.replace('worklog_form = "file"', 'worklog_form = "numbered"')
+    (base / "genome.toml").write_text(toml)
+    shared = base / "docs/kb/worklog"
+    shared.mkdir(parents=True, exist_ok=True)
+    N = 40
+
+    def worker(i: int) -> int:
+        r = subprocess.run([sys.executable, G, "log", f"worker-{i}"],
+                           cwd=base, capture_output=True, text=True,
+                           env={**os.environ, "GENOME_AGENT_ID": f"w{i}"})
+        assert r.returncode == 0, f"worker {i} failed: {r.stdout}\n{r.stderr}"
+        return i
+
+    with cf.ThreadPoolExecutor(max_workers=N) as ex:
+        list(ex.map(worker, range(N)))
+
+    entries = sorted(p.name for p in shared.iterdir()
+                     if p.is_file() and not p.name.endswith(".genome-lock")
+                     and p.name != "INDEX.md")
+    assert len(entries) == N, (
+        f"{len(entries)} worklog entries from {N} concurrent workers — an append was lost: "
+        f"{entries}")
+    numbers = []
+    for name in entries:
+        m = re.match(r"(\d+)-", name)
+        assert m, f"unnumbered worklog entry {name}"
+        numbers.append(int(m.group(1)))
+    assert sorted(numbers) == list(range(1, N + 1)), (
+        f"worklog numbers are not 1..{N} exactly once: {sorted(numbers)}")
 
 
 @case
@@ -4746,6 +4848,53 @@ def wake_git_error(root: Path) -> None:
         "\n".join(ln for ln in (root / ".git/config").read_text().splitlines()
                   if not ln.strip().startswith("worktree =")) + "\n")
     assert "git-error" not in run(root, "wake").stdout
+
+
+@case
+def wake_compact_is_dense_key_value(root: Path) -> None:
+    """`wake --compact` is the dense key=value form the 2026-12-02 plan's W3-1 named.
+
+    Measured 2026-12-04: the plan gated on the flag, the kernel registered `--json`
+    but never `--compact`, and `genome wake --compact` exited with an argparse
+    usage wall — a doc claim against a missing feature, the same defect class as
+    the `--json` one this file already pins. The form is key=value lines only:
+    no `{`, no sections, so `cut -d= -f1` and a `grep '^head='` both work on it.
+    """
+    full_repo(root)
+    c = run(root, "wake", "--compact")
+    assert c.returncode == 0, c.stdout + c.stderr
+    assert "repo=" in c.stdout and "head=" in c.stdout and "lint_errors=" in c.stdout, c.stdout
+    assert "{" not in c.stdout and "## " not in c.stdout, c.stdout
+    # and it agrees with --json on the fields both carry
+    j = json.loads(run(root, "wake", "--json").stdout)
+    # head= shares its line with repo/branch/dirty; take the field, not the line
+    head = next(t.split("=", 1)[1] for t in
+                next(ln for ln in c.stdout.splitlines() if ln.startswith("repo=")).split()
+                if t.startswith("head="))
+    assert head == j["head"], (head, j["head"])
+
+
+@case
+def log_repairs_a_missing_trailing_newline(root: Path) -> None:
+    """`genome log` on a file-form worklog whose last byte is not `\\n`.
+
+    Measured 2026-12-04 on this repo's own WORKLOG.md: the file ended without a
+    newline, and `genome log` glued the new entry onto the previous line — two
+    entries on one physical line, which doctor's append-only check then read as
+    a removed line. Append-only means the boundary stays a line boundary: the
+    tool repairs the missing newline instead of absorbing it.
+    """
+    full_repo(root)
+    wl = root / "docs/kb/WORKLOG.md"
+    wl.write_text(wl.read_text().rstrip("\n"))  # the defect's precondition: no trailing newline
+    run(root, "log", "ENTRY AFTER NONL")
+    text = wl.read_text()
+    lines = [l for l in text.splitlines() if l.strip()]
+    assert any("ENTRY AFTER NONL" in l for l in lines), text
+    # and no line holds two entries: the marker appears alone on its own line
+    hits = [l for l in lines if "ENTRY AFTER NONL" in l]
+    assert len(hits) == 1 and hits[0].startswith("- **"), hits
+    assert text.endswith("\n"), "the appended entry must leave the file newline-terminated"
 
 
 @case

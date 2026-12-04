@@ -173,7 +173,20 @@ def cmd_log(args) -> None:
         line = f"- **{now()}**{sig} — {args.entry}"
         if body:
             line += " " + body
+        # Append-only means the boundary stays a line boundary. Measured
+        # 2026-12-04 on this repo's own WORKLOG.md: the file's last byte was not
+        # `\n`, so `genome log` glued the new entry onto the previous line — two
+        # entries on one physical line, and doctor's append-only check read the
+        # merge as a removed line. A missing trailing newline is repaired here,
+        # never silently absorbed.
+        need_nl = False
+        if wl.exists() and wl.stat().st_size:
+            with open(wl, "rb") as f:
+                f.seek(-1, 2)
+                need_nl = f.read(1) != b"\n"
         with open(wl, "a") as f:
+            if need_nl:
+                f.write("\n")
             f.write(line + "\n")
     print(f"worklog: appended ({cfg.rel(wl)})" + (f" ({len(args.body)} chars of body)" if args.body else ""))
 
