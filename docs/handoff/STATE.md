@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-04 (night, PATH migration executed)](#state--2026-12-04-night-path-migration-executed20261204-8)
 - [State — 2026-12-04 (night, Q1 ruled + fleet dispatched)](#state--2026-12-04-night-q1-ruled-and-the-fleet-dispatched-to-20261204-7)
 - [State — 2026-12-04 (evening, registry recalibrated)](#state--2026-12-04-evening-registry-recalibrated-and-the-last-codeable-gaps-closed-20261204-7)
 - [State — 2026-12-04 (post-wave audit + gap closure)](#state--2026-12-04-post-wave-audit--gap-closure)
@@ -23,6 +24,34 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-04 (night), PATH migration executed (2026.12.04-8)
+
+- **Q1's ruling is now the fleet's shape.** All pushes landed: 58 repos pushed
+  (4 needed integration — n8n-compiler rebased, memory-wire and artificial-route
+  stash/rebase/pop with clean restores, AlphaForge pushed to its gitlab `origin`
+  because `github/main` diverged 303/310 — that divergence is owner work).
+  mindstrata's push is gated by its own `gate --full` pre-push hook.
+- **56 repos migrated to PATH installs.** Each vendored `scripts/genome` was
+  removed in a `chore(genome): retire vendored CLI` commit; live doc references
+  rewired in 5 repos (switchpost, artificial-route, aportal, mindstrata);
+  historical/audit docs deliberately untouched. Registry rows re-registered
+  `vendored` → `kb` (version `none`): the kernel already treats a CLI-less KB as
+  healthy, and dispatch skips it (`_repo_cli` is None).
+- **A kernel gap the migration exposed is fixed.** `verify --against-shipped`
+  reported all 56 healthy kb rows MISSING — "the registered path does not exist"
+  about paths that exist. It now skips `kind=kb` rows with no local CLI, pinned
+  by `installs_against_shipped_skips_a_kb_with_no_cli` (suite 84/84,
+  VERSION `2026.12.04-8`).
+- **3 vendored copies remain, by declaration.** holon (F1 W00A/W00B rules the
+  release bytes would drop), operant, sourcehound — each needs its patch ported
+  to the kernel or a ruling to drop it before it can migrate.
+- **Fleet lint debt is itemized for owners.** The -7 upgrade surfaced 150
+  findings across 30 repos — punch list at
+  `docs/audit/2026-12-04-fleet-post-upgrade-lint.md`; 75 are mechanical
+  `genome tadopt` E020s, the rest is per-repo judgement.
+- **Gate baseline:** `build.py --check` clean (11,633 lines), `test_genome`
+  84/84, counts 14/11, docs-lint 11/11, command-map 58/58, ps1 ok, lint 0E/1I.
 
 ## State — 2026-12-04 (night), Q1 ruled and the fleet dispatched to 2026.12.04-7
 

@@ -166,6 +166,14 @@ def _verify_against_shipped(rows: list, refresh: bool = False, as_json: bool = F
     missing = []
     for r in rows:
         v = live[r["path"]]
+        if v == "none" and r.get("kind") == "kb":
+            # A kb row with no local CLI is the PATH-install shape (Q1, ruled
+            # 2026-12-04): the repo works, it simply holds no copy to compare
+            # against the shipped release — the same reason the dispatcher skips
+            # it (`_repo_cli` is None). Reporting it MISSING would call a healthy
+            # KB a lost install, which is what 56 migrated rows read on
+            # 2026-12-04 before this branch existed.
+            continue
         if v in ("missing", "none"):
             # A row whose path is gone. Skipping it here is what made `verify
             # --against-shipped` report 28 behind / 0 corrupted while 62 registered

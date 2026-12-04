@@ -57,7 +57,7 @@ assertion exists to catch.
 python3 scripts/build.py             # builds scripts/genome AND records its release checksum
 uv build                             # re-packages: sdist + wheel (never skip when src/ moved)
 python3 scripts/test_package.py      # 10/10 — installs THAT wheel in a throwaway venv
-python3 scripts/test_genome.py       # 83/83 — the CLI itself
+python3 scripts/test_genome.py       # 84/84 — the CLI itself
 python3 scripts/test_package_modes.py # 8/8 — the sdist path, every command in installed mode
 python3 scripts/check_ps1.py         # structural + cross-installer parity for install.ps1
 ```

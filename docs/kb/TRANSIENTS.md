@@ -27,3 +27,4 @@ drifts from it is a row that lies.
 | `docs/plans/2026-12-04-remaining-gaps-after-the-2026-12-02-wave.md` | open | — | A,B,C,D(§1.1),F(docstring) executed 2026-12-04 (VERSION 2026.12.04-6, lint 0E/1W); E and D's plans-exemption remain — E waits on operator ruling Q1 | 2026-12-04T00:07 |
 | `docs/audit/2026-12-04-post-wave-audit.md` | open | — | post-wave recursive audit; its open items live in the 2026-12-04 plan's Status section | 2026-12-04T14:52 |
 | `docs/plans/2026-12-04-pioneer-qf-genome-reconciliation.md` | open | — | — | 2026-12-04T17:56 |
+| `docs/audit/2026-12-04-fleet-post-upgrade-lint.md` | open | — | — | 2026-12-04T18:47 |

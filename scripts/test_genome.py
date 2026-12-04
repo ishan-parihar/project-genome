@@ -2100,6 +2100,42 @@ def installs_version_comes_from_a_launcher_that_asks(root: Path) -> None:
 
 
 @case
+def installs_against_shipped_skips_a_kb_with_no_cli(root: Path) -> None:
+    """A kb row with no local CLI is the PATH-install shape, not a missing install.
+
+    Measured 2026-12-04 on the live registry, the day Q1's ruling migrated 56
+    vendored repos onto PATH `genome`: every migrated row re-registered as `kb`
+    with genome.toml and no scripts/genome, and `verify --against-shipped`
+    reported all 56 MISSING — "the registered path does not exist" about paths
+    that exist and work. The shipped comparison has nothing to compare for a
+    copy that does not exist, the same reason the dispatcher skips the row
+    (`_repo_cli` is None); the row is skipped, while a genuinely missing path
+    still reports MISSING."""
+    import json
+    man = root / "installs.json"
+    env = {"GENOME_INSTALLS": str(man)}
+    sk = root / ".agents/skills/project-genome"; (sk / "scripts").mkdir(parents=True)
+    shutil.copyfile(G, sk / "scripts" / "genome")
+    run(root, "installs", "register", "skill", str(sk), env=env)
+    # the PATH-install shape: a KB with genome.toml and deliberately no CLI file
+    kb = root / "pathkb"; kb.mkdir()
+    (kb / "genome.toml").write_text("[genome]\n")
+    run(root, "installs", "register", "kb", str(kb), env=env)
+    data = json.loads(man.read_text())
+    assert data["installs"][1]["version"] == "none", data
+    v = run(root, "installs", "verify", "--against-shipped", env=env)
+    assert "MISSING" not in v.stdout and str(kb) not in v.stdout, v.stdout
+    # and a row whose PATH really is gone still reports, so the skip is not a blanket mute
+    gone = root / "gonekb"; gone.mkdir()
+    (gone / "genome.toml").write_text("[genome]\n")
+    run(root, "installs", "register", "kb", str(gone), env=env)
+    shutil.rmtree(gone)
+    v = run(root, "installs", "verify", "--against-shipped", ok=False, env=env)
+    assert v.returncode == 2 and "MISSING" in v.stdout and str(gone) in v.stdout, \
+        (v.returncode, v.stdout)
+
+
+@case
 def upgrade_integrity(root: Path) -> None:
     """The two gates that make a fleet upgrade trustworthy: the swap is verified on disk, and a
     copy that claims a release without its bytes is CORRUPTED rather than clean."""
