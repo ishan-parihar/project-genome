@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-05 (post-migration audit executed)](#state--2026-12-05-post-migration-audit-executed20261204-9)
 - [State — 2026-12-04 (night, PATH migration executed)](#state--2026-12-04-night-path-migration-executed20261204-8)
 - [State — 2026-12-04 (night, Q1 ruled + fleet dispatched)](#state--2026-12-04-night-q1-ruled-and-the-fleet-dispatched-to-20261204-7)
 - [State — 2026-12-04 (evening, registry recalibrated)](#state--2026-12-04-evening-registry-recalibrated-and-the-last-codeable-gaps-closed-20261204-7)
@@ -24,6 +25,26 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-05, post-migration audit executed (2026.12.04-9)
+
+- **The post-migration audit found three real gaps; all three are closed.**
+  Plan: `docs/plans/2026-12-05-post-migration-gap-audit.md` (operator ruled:
+  execute all, PATH-only docs, include G3).
+- **G1 — `installs scan` phantom rows, fixed.** It compared *resolved* skills-root
+  paths against *unresolved* registered paths; on this machine all six
+  conventional roots symlink to the kernel repo, so every scan exited 2
+  reporting the repo "unregistered skill" twice — and suggested registering
+  locus 1 as an install. Now resolved-vs-resolved with dedup; live scan is
+  clean, exit 0. Pinned by `installs_scan_silences_symlinked_registered_roots`.
+- **G2 — adoption docs were still teaching vendoring.** `adoption.md`,
+  `SKILL.md` cold-start, `agents.md`, `ops.md` now lead with PATH install;
+  vendoring documented only as the declared-patch exception (PATH-only ruling).
+- **G3 — `installs list` annotates the new shape.** CLI-less kb rows read
+  `none (PATH install)` instead of a bare `none` that looked like "unknown".
+  Pinned by `installs_list_names_a_path_install`.
+- **Gate baseline:** `build.py --check` clean (11,657 lines), `test_genome`
+  86/86, counts 14/12, docs-lint 11/11, command-map 58/58, ps1 ok, lint 0E/1I.
 
 ## State — 2026-12-04 (night), PATH migration executed (2026.12.04-8)
 

@@ -89,8 +89,8 @@ wt merge main                       # squash, rebase, merge, cleanup
   per-worktree todos through them.
 - `genome init` writes `.config/wt.toml` when `wt` is installed (hooks: `pre-start` → `genome wake`,
   `pre-merge` → `genome lint`), so the wt lifecycle runs genome's own gates. Project commands need
-  first-run approval — expected. Repos that only vendor the CLI adjust the command to their
-  invocation (`python3 scripts/genome …`).
+  first-run approval — expected. The canonical invocation is `genome …` on PATH; the only repos that
+  adjust it are the few still vendoring a declared local patch.
 - Lifecycle of `wt` itself: installed by `install.sh --with-worktrunk` / `install.ps1` (off by
   default), checked by `genome doctor`, updated and removed by the package manager that owns it.
   project-genome never ships a wt updater — the installer rule forbids competing with package

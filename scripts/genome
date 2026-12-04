@@ -161,7 +161,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.04-8"
+VERSION = "2026.12.04-9"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -6413,8 +6413,13 @@ def cmd_installs(args) -> None:
                 jprint({"installs": []})
             return
         for r in rows:
+            v = _version_of(Path(r['path']))
+            # 'none' on a kb row is the PATH-install shape (Q1, 2026-12-04): the repo
+            # runs the PATH CLI, so no local copy's version can drift — say that, or
+            # 'none' reads as "unknown" forever.
+            shown = "none (PATH install)" if v == "none" and r['kind'] == "kb" else v
             print(f"{r['kind']:8} {r['path']}")
-            print(f"         version {_version_of(Path(r['path']))} · registered {r.get('registered', '?')}"
+            print(f"         version {shown} · registered {r.get('registered', '?')}"
                   + (f" · {r['note']}" if r.get("note") else ""))
         if getattr(args, "json", False):
             jprint({"installs": [{"kind": r["kind"], "path": r["path"],
@@ -6534,9 +6539,17 @@ def cmd_installs(args) -> None:
         known = {r["path"] for r in load_installs()["installs"]}
         # every registered path's resolution too: a bin LINK and the script it points at
         # are the same install recorded two ways
-        resolved_known = {k for r in load_installs()["installs"]
+        rows = load_installs()["installs"]
+        resolved_known = {k for r in rows
                           for k in (r["path"], str(_script_of(Path(r["path"])).resolve()))}
+        # and every registered ROOT's resolution: on a machine whose skills roots are
+        # symlinks into one real directory (this one: all six resolve to the kernel
+        # repo), the resolved candidate IS the registered install — comparing it
+        # against the unresolved `known` strings reported the same repo once per
+        # root, exit 2, on every scan (measured 2026-12-05).
+        resolved_roots = {str(Path(r["path"]).resolve()) for r in rows}
         found = []
+        seen = set()
         # An ACTIVATED GENOME sweep: a directory holding genome.toml (or the legacy
         # kb.toml) is a knowledge base, whether or not it vendors a CLI copy. Walking
         # a root for those is how a repo that has no scripts/genome — a meta-root, a
@@ -6549,14 +6562,23 @@ def cmd_installs(args) -> None:
             for cand in sorted(rp.rglob("genome.toml")) + sorted(rp.rglob("kb.toml")):
                 d = cand.parent
                 if not any(x in d.parts for x in (".git", "node_modules", "target", ".venv", "venv", "__pycache__")):
-                    if str(d) not in known:
+                    if str(d) not in known and ("kb", str(d)) not in seen:
+                        seen.add(("kb", str(d)))
                         found.append(("kb", str(d)))
         for root in ("~/.agents/skills/project-genome", "~/.claude/skills/project-genome",
                      "~/.operant/skills/project-genome", "~/.local/share/agents/skills/project-genome",
                      "~/Library/Application Support/agents/skills/project-genome"):
             p = Path(root).expanduser()
-            if p.is_dir() and str(p.resolve()) not in known:
-                found.append(("skill", str(p.resolve())))
+            if not p.is_dir():
+                continue
+            rp = str(p.resolve())
+            # silenced when the root itself, or what it resolves to, is registered —
+            # a link into a tracked root is the same install, exactly as for bins
+            if str(p) in known or rp in known or rp in resolved_roots or rp in resolved_known:
+                continue
+            if ("skill", rp) not in seen:
+                seen.add(("skill", rp))
+                found.append(("skill", str(p)))
         for d in os.environ.get("PATH", "").split(os.pathsep):
             b = Path(d).expanduser() / "genome"
             # Three ways this bin can be accounted for, any one of which silences scan:
@@ -6568,7 +6590,9 @@ def cmd_installs(args) -> None:
                 bres = str(b.resolve())
             except OSError:
                 bres = ""
-            if b.exists() and str(b) not in resolved_known and bres not in resolved_known:
+            if b.exists() and str(b) not in resolved_known and bres not in resolved_known \
+                    and ("bin", str(b)) not in seen:
+                seen.add(("bin", str(b)))
                 found.append(("bin", str(b)))
         if not found:
             print("scan: no unregistered installs found")

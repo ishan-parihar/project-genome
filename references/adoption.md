@@ -5,7 +5,11 @@ worked configuration: a large R&D repo · triage order
 
 ## The recipe
 
-1. Copy the CLI in: `cp <skill>/scripts/genome scripts/genome`.
+1. Put `genome` on PATH: run the installer (`install.sh` / `install.ps1`) or `uv tool install
+   project-genome`. A repo needs **no local copy** — the CLI finds `genome.toml` by walking up, and the
+   PATH install is the one every repo shares, so there is nothing to vendor and nothing to drift.
+   (Vendoring `scripts/genome` into a repo is the legacy path, kept only for repos that declare a
+   local patch the release bytes would drop — see `docs/PUBLISHING.md`.)
 2. Write `genome.toml`: either `genome init --modules records,research,ops` (it keeps every existing file and
    writes only what is missing), or by hand. With a hand-written `genome.toml` in place, `genome init` keeps it and
    creates each enabled role that is missing **at its mapped path**; it never touches an existing file or a

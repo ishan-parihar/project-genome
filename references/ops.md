@@ -191,5 +191,8 @@ table).
 
 ## Vendored copy
 
-`doctor` says when the vendored CLI differs from the skill copy (`~/.agents/skills/project-genome/scripts/genome`, or
-`$GENOME_SKILL`). It never updates itself: the repo pins its tool. Read the changes, then copy.
+PATH installs are canonical (ruled 2026-12-04, `docs/PUBLISHING.md`): a repo runs the `genome` on
+PATH and holds no local copy. A vendored `scripts/genome` survives only where the repo declares a
+local patch the release bytes would drop. For those, `doctor` says when the vendored CLI differs
+from the skill copy (`~/.agents/skills/project-genome/scripts/genome`, or `$GENOME_SKILL`). It never
+updates itself: the repo pins its tool. Read the changes, then copy.

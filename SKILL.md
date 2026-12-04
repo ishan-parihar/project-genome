@@ -374,13 +374,14 @@ keys mapped to `[ops]` gates, and why `--fix` was deliberately not carried over.
 ## Cold start (new repo)
 
 ```bash
-mkdir -p scripts && cp <skill-dir>/scripts/genome scripts/genome && chmod +x scripts/genome
-./scripts/genome init --profile research     # or software / team / full; never overwrites anything
+genome init --profile research     # genome on PATH (install.sh); never overwrites anything
 # fill AGENTS.md (what this is + routing table), set [core] gate, then:
-./scripts/genome lint
+genome lint
 ```
 
-Copying the CLI in keeps the genome self-sustaining: a future agent needs no external path to keep it running.
+The CLI lives on PATH, not in the repo: one install serves every project, and there is no vendored
+copy to drift. (`scripts/genome` in *this* repo is the built artifact the installer ships — a repo
+that adopts the genome does not need one.)
 
 ## Adopting an existing repo
 

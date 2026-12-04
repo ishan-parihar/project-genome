@@ -2136,6 +2136,62 @@ def installs_against_shipped_skips_a_kb_with_no_cli(root: Path) -> None:
 
 
 @case
+def installs_scan_silences_symlinked_registered_roots(root: Path) -> None:
+    """Scan must not re-report a skills root whose resolution is already registered.
+
+    Measured 2026-12-05 on the live machine: every conventional skills root is a
+    symlink chain resolving to the kernel repo, and `installs scan` compared the
+    RESOLVED candidate against the UNRESOLVED registered paths — so all six roots
+    reported the same repo as "unregistered skill", twice per run, exit 2, forever.
+    The suggested remedy would have registered locus 1 (the kernel source) as an
+    install. A link into a tracked root is the same install — the rule the bin
+    branch already had — and two roots resolving to one unregistered dir are ONE
+    finding, not two."""
+    import json
+    man = root / "installs.json"
+    env = {"GENOME_INSTALLS": str(man), "HOME": str(root),
+           "PATH": str(root / "nobin") + ":/usr/bin:/bin"}
+    (root / "nobin").mkdir()
+    # realA is registered through one conventional root; a second root symlinks to it
+    realA = root / "realA"; (realA / "scripts").mkdir(parents=True)
+    shutil.copyfile(G, realA / "scripts" / "genome")
+    link1 = root / ".agents/skills/project-genome"
+    link1.parent.mkdir(parents=True)
+    link1.symlink_to(realA)
+    link2 = root / ".claude/skills/project-genome"
+    link2.parent.mkdir(parents=True)
+    link2.symlink_to(realA)
+    run(root, "installs", "register", "skill", str(link1), env=env)
+    out = run(root, "installs", "scan", env=env)
+    assert "no unregistered installs found" in out.stdout, out.stdout
+    # realB is genuinely unregistered, reached through TWO conventional roots —
+    # one finding, naming the first conventional root, not the resolved repo
+    realB = root / "realB"; (realB / "scripts").mkdir(parents=True)
+    shutil.copyfile(G, realB / "scripts" / "genome")
+    for conv in (".operant/skills/project-genome", ".local/share/agents/skills/project-genome"):
+        lp = root / conv; lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.symlink_to(realB)
+    out = run(root, "installs", "scan", ok=False, env=env)
+    skill_lines = [l for l in out.stdout.splitlines() if l.startswith("unregistered skill")]
+    assert len(skill_lines) == 1, out.stdout
+    assert "realB" not in skill_lines[0] and ".operant" in skill_lines[0], skill_lines[0]
+
+
+@case
+def installs_list_names_a_path_install(root: Path) -> None:
+    """`installs list` says what 'none' means: a kb row with no local CLI runs the
+    PATH genome, so its version cannot drift — annotate it, don't leave 'none'
+    reading as unknown (Q1 migration shape, 2026-12-04)."""
+    man = root / "installs.json"
+    env = {"GENOME_INSTALLS": str(man)}
+    kb = root / "pathkb"; kb.mkdir()
+    (kb / "genome.toml").write_text("[genome]\n")
+    run(root, "installs", "register", "kb", str(kb), env=env)
+    out = run(root, "installs", "list", env=env)
+    assert "none (PATH install)" in out.stdout, out.stdout
+
+
+@case
 def upgrade_integrity(root: Path) -> None:
     """The two gates that make a fleet upgrade trustworthy: the swap is verified on disk, and a
     copy that claims a release without its bytes is CORRUPTED rather than clean."""
