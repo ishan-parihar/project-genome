@@ -79,3 +79,23 @@ cd <repo> && scripts/genome lint --code E --all   # every error, one list
 scripts/genome tadopt <file>                      # per E020 file
 scripts/genome close                              # re-checks everything
 ```
+
+## Execution addendum — 2026-12-05 second pass
+
+- **E020 sweep executed**: `genome tadopt` across ~35 repos adopted ~200 dated files,
+  zero failures. Residual ~90 findings are per-repo judgement, not mechanical.
+- **E022 ×2 fixed and pushed**: `ishan-parihar-web` `c142ebd8`,
+  `the-undercurrent-web` `8c3c3588` — `.edges.db` untracked + gitignored.
+- **mysterium W105 resolved via kernel upgrade, not a doc edit**: the cited record
+  `MY-RG-0030` exists — it lives in an organ-scoped core
+  (`docs/system/sub-systems/catalyst/core/regressions/`) that the genome record
+  index could not see. Kernel `2026.12.05-2` (`93b15f0`) adds federated record
+  roots: `[paths] decisions`/`regressions` accept TOML lists with globs; readers
+  scan all roots, writers keep the first. Adopting it surfaced 11 real E105s
+  (lowercase severities in organ records) — fixed through `arch.py update` with
+  ledger receipts; `genome lint` clean, `arch.py validate` 0 violations.
+  **Uncommitted in mysterium** — an owner session has ~90 in-flight files
+  (registries-module removal); the genome.toml + record fixes ride with it.
+- Remaining residuals are owner-side: register evidence paths (technical-authority,
+  memory-wire, artificial-route), W006 duplicate plan owners (memory-wire ~19!),
+  W008 README paraphrases, W010 TOCs, W014 open asks (operator rulings).
