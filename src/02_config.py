@@ -110,6 +110,19 @@ class Cfg:
         v = self.get("core", "pointer_ignore", "")
         return set(v.split() if isinstance(v, str) else v)
 
+    def evidence_roots(self) -> list[Path]:
+        """Extra roots a register's evidence tokens may resolve against, repo-relative.
+
+        A federation or audit repo cites artifacts that live in SIBLING checkouts —
+        `project-genome/scripts/genome`, `operant/.tmpwork/` — and without a declared
+        root every one of them reads as a missing file. `evidence_roots = [".."]`
+        says "paths here may live one level up"; each entry resolves against root.
+        """
+        v = self.get("core", "evidence_roots", [])
+        if isinstance(v, str):
+            v = v.split()
+        return [(self.root / r).resolve() for r in v if isinstance(r, str) and r.strip()]
+
     def coord_root(self) -> Path:
         """The checkout the agents module's mutable state (boards, feed, seen marks) lives in: inside
         a linked git worktree that is the MAIN worktree — the coordination home — so flock guards one

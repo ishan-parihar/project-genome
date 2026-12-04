@@ -106,7 +106,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.05-3"
+VERSION = "2026.12.05-6"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -183,7 +183,7 @@ CONFIG_KEYS = {
     "drift": {"mode", "paths", "warn_until"},
     "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist",
              "context_bytes", "context_for", "dated_pattern",
-             "emitters", "gate", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
+             "emitters", "evidence_roots", "gate", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
              "resume_lines", "toc_lines", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
              "worklog_index", "worklog_width"},
     "agents": {"claim_ttl_minutes"},

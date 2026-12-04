@@ -111,6 +111,32 @@ def federated_record_roots(root: Path) -> None:
 
 
 @case
+def kind_key_fields(root: Path) -> None:
+    """key_fields/retired_states: a live duplicate tuple is E513; a tombstone does not occupy the key"""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[kinds.cell]
+path = "cells"
+id = "CL-{n:03}"
+fields = { direction = "text!", scope = "text!" }
+states = ["live", "retired"]
+transitions = { live = ["retired"] }
+key_fields = ["direction", "scope"]
+retired_states = ["retired"]
+''')
+    run(root, "new", "cell", "--title", "a", "--set", "direction=x", "--set", "scope=y")
+    run(root, "new", "cell", "--title", "b", "--set", "direction=x", "--set", "scope=y")
+    assert "E513" in run(root, "lint", "--code", "E513", ok=False).stdout
+    # the same pair held by a retired row is the system working, not a duplicate
+    run(root, "move", "CL-002", "retired")
+    assert "E513" not in run(root, "lint", "--code", "E513", ok=False).stdout
+    # a key_fields entry that is not a field is E501, never a silent no-op
+    (root / "genome.toml").write_text((root / "genome.toml").read_text().replace(
+        'key_fields = ["direction", "scope"]', 'key_fields = ["direction", "bogus"]'))
+    assert "E501" in run(root, "lint", "--code", "E501", ok=False).stdout
+
+
+@case
 def research(root: Path) -> None:
     """evidence classes, quarantine, hypotheses, pre-registration"""
     full_repo(root)
@@ -3383,6 +3409,21 @@ def register_evidence_grammar(root: Path) -> None:
     toml.write_text(t.replace("[core]\n", '[core]\npointer_ignore = "ev/missing.md"\n', 1))
     out3 = run(root, "lint", ok=False).stdout
     assert "E010" not in out3, ("pointer_ignore did not reach the register's evidence:\n" + out3)
+    # evidence_roots: a federation register cites artifacts in SIBLING checkouts. With
+    # `evidence_roots = [".."]` a token that exists one level up is real evidence, not a
+    # missing file — and one that exists nowhere still flags.
+    sib = root.parent / "sib-venture-xyz"
+    (sib / "ev").mkdir(parents=True, exist_ok=True)
+    (sib / "ev" / "real.md").write_text("# sib\n")
+    t = toml.read_text()
+    toml.write_text(t.replace('pointer_ignore = "ev/missing.md"',
+                              'pointer_ignore = "ev/missing.md"\nevidence_roots = [".."]', 1))
+    reg.write_text(reg.read_text() +
+                   "| R-EV-6 | done | a row citing a sibling checkout → [2026-11-05] `sib-venture-xyz/ev/real.md` | ok |\n"
+                   "| R-EV-7 | done | a row citing nothing anywhere → [2026-11-05] `sib-venture-xyz/ev/ghost.md` | ok |\n")
+    out4 = run(root, "lint", ok=False).stdout
+    assert "sib-venture-xyz/ev/real.md" not in out4, ("evidence_roots did not resolve a sibling path:\n" + out4)
+    assert "sib-venture-xyz/ev/ghost.md" in out4, ("a missing path under an evidence root went unreported:\n" + out4)
 
 
 @case

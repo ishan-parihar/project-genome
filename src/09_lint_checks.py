@@ -124,8 +124,9 @@ def lint_core(cfg: Cfg) -> list[str]:
                 # path, and all of them the evidence a careful row is supposed to cite.
                 # One grammar for one question: the strict one, plus the repo's own
                 # pointer_ignore list (a repo that names a path in prose says so once).
+                ev_roots = [cfg.root] + cfg.evidence_roots()
                 for tok, t in evidence_tokens(r[2], ign, split_ws=False):
-                    if "/" not in tok or (cfg.root / t).exists():
+                    if "/" not in tok or any((b / t).exists() for b in ev_roots):
                         continue
                     out.append(f"E010 register {rid}: evidence `{tok}` missing")
     # ledger evidence
@@ -199,8 +200,9 @@ def lint_core(cfg: Cfg) -> list[str]:
                 out.append(f"E013 asks {rid}: status `{st}` not in {ASK_VOCAB}")
             if st == "ruled" and applied in ("", "—"):
                 out.append(f"W013 asks {rid}: ruling not applied to any owner doc/record (feedback amends its owner the same session)")
+            ev_roots = [cfg.root] + cfg.evidence_roots()
             for t in re.findall(r"`([^`]+)`", applied):
-                if not (cfg.root / t).exists():
+                if not any((b / t).exists() for b in ev_roots):
                     out.append(f"E013 asks {rid}: applied-to `{t}` missing")
             try:
                 age = (dt.date.today() - dt.date.fromisoformat(asked[:10])).days

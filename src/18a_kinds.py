@@ -9,7 +9,7 @@ STRUCTURAL_KEYS = {"id", "kind", "state", "title"}  # front-matter keys every en
 STORES = ("dir", "jsonl")
 MUTABILITY = ("current", "amendable", "append-only", "immutable")
 KIND_KEYS = {"path", "id", "store", "mutability", "fields", "states", "initial", "transitions", "evidence_on", "evidence_ref",
-             "human_only", "quarantine", "relations", "description"}
+             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields"}
 REL_KEYS = {"to", "inverse", "max", "min", "required_in", "taint", "graph", "symmetric", "default"}
 WHERE_RE = re.compile(r"^\s*([A-Za-z_][\w.-]*)\s*(<=|>=|!=|=|<|>|~)\s*(.*?)\s*$")
 
@@ -48,6 +48,8 @@ def kind_specs(cfg: Cfg) -> dict[str, dict]:
         s.setdefault("store", "dir")
         s.setdefault("mutability", "append-only" if s["store"] == "jsonl" else "current")
         s.setdefault("fields", {})
+        s.setdefault("key_fields", [])
+        s.setdefault("retired_states", [])
         s.setdefault("relations", {})
         s["states"] = list(s.get("states", []))
         s.setdefault("initial", s["states"][0] if s["states"] else "")
@@ -116,6 +118,12 @@ def kind_problems(cfg: Cfg) -> list[str]:
                 bad(f"evidence_ref `{s_}`: `{spec}` should read kind, kind?field=a|b (field may be `state`) or kind?relation=@self")
         if k.get("quarantine") and k["quarantine"] not in st:
             bad(f"quarantine state `{k['quarantine']}` is not one of its states")
+        key_fields = k.get("key_fields") or []
+        if key_fields and len(key_fields) < 2:
+            bad("`key_fields` needs at least two fields — a single field is just `id`")
+        for f in key_fields:
+            if f not in k["fields"]:
+                bad(f"`key_fields` names `{f}`, which is not a field of this kind (the check would silently never fire)")
         for r, rs in k["relations"].items():
             if not isinstance(rs, dict):
                 bad(f"relation `{r}` must be a table, e.g. {{ to = \"kind\" }}")
@@ -369,6 +377,36 @@ def lint_kinds(cfg: Cfg) -> list[str]:
         for st in k.get("human_only", []):
             if e["state"] == st and not any(f"→ {st}" in h and "by human:" in h for h in e["history"]):
                 out.append(f"W502 {where} {e['id']} is `{st}`, a human-only state, with no human sign-off in its history")
+    # A COMPOSITE KEY, for a kind that declares one. The `drive` kind stores a cell as two fields
+    # (direction, scope) and its identity is their PAIR; nothing in the schema stops a second row
+    # with the same pair, and without this check the cells degenerate into "a list of labels".
+    # Ported 2026-12-05 from holon's vendored patch (commit 689f2c4): holon declared `key_fields`
+    # on its `drive` kind and lint E501'd under the PATH kernel, which did not know the keys.
+    for k in specs.values():
+        key_fields = k.get("key_fields") or []
+        if len(key_fields) < 2:
+            continue
+        # RETIRED/SUPERSEDED ROWS DO NOT OCCUPY THE KEY. A duplicate that has been put away is the
+        # system working: supersede, never delete. If a tombstone still held the pair, the only way
+        # to clear the error would be to delete the row, which this pipeline forbids.
+        # NB: a kind with `states = []` has initial "", which is a LIVE row, not a dead one.
+        dead_states = set(k.get("retired_states") or [])
+        if k.get("quarantine"):
+            dead_states.add(k["quarantine"])
+        seen: dict[tuple, str] = {}
+        for e in ents.values():
+            if e["kind"] != k["name"] or e["state"] in dead_states:
+                continue
+            key = tuple(str(e["fields"].get(f, "")) for f in key_fields)
+            if not all(key):
+                continue
+            if key in seen:
+                at = f"{cfg.rel(e['path'])}" + (f":{e['line']}" if e["line"] else "")
+                out.append(f"E513 {at} {e['id']}: duplicate "
+                           f"{'/'.join(key_fields)}={'/'.join(key)} — already held by {seen[key]}. "
+                           f"A cell is the unit, so two rows for one pair makes the cell unnameable")
+            else:
+                seen[key] = e["id"]
     for k in specs.values():  # frozen kinds: the laws a table of contents only asserts
         path = kind_dir(cfg, k)
         if not path.exists() or not is_git(cfg):

@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-05 (fleet lint executed, kernel -6)](#state--2026-12-05-fleet-lint-executed-kernel-612605-6)
 - [State — 2026-12-05 (post-migration audit executed)](#state--2026-12-05-post-migration-audit-executed20261204-9)
 - [State — 2026-12-04 (night, PATH migration executed)](#state--2026-12-04-night-path-migration-executed20261204-8)
 - [State — 2026-12-04 (night, Q1 ruled + fleet dispatched)](#state--2026-12-04-night-q1-ruled-and-the-fleet-dispatched-to-20261204-7)
@@ -25,6 +26,29 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-05, fleet lint executed, kernel -6 (2026.12.05-6)
+
+- **The fleet lint punch list was executed repo by repo.** ~35 repos swept;
+  mechanical findings fixed and pushed (E020 adoptions, E003/E010 register
+  arrows, W009 doc links, E022 runtime-file ignores, W105 via -2). Detail:
+  `docs/audit/2026-12-04-fleet-post-upgrade-lint.md` addenda.
+- **Two kernel gaps found by the sweep, both closed at -6.**
+  `evidence_roots` ([core], repo-relative extra roots) lets a federation
+  register cite sibling checkouts — federation declares the fleet roots.
+  `key_fields`/`retired_states` + E513 ported from holon's vendored patch
+  (689f2c4): a kind can declare a composite identity, live duplicates flag,
+  tombstones don't occupy the key; a `key_fields` entry that is not a field
+  is E501, never a silent no-op. holon lints 0E under the PATH kernel now.
+- **Owner-side residual, documented not fixed:** operant 188E/8W under the
+  new kernel (its vendored -15 carries patches; reconciliation is the
+  declared-patch decision), pioneer-qf 181E (fork, plan staged), federation
+  ~15 W014 open asks, artificial-route 15 W014, holon 4 W006 duplicate plan
+  owners, ishan-parihar 10 W008 README paraphrases. No-remote repos hold
+  commits locally: vosilence, stage-diagnostics, c-suite-agents-mcp,
+  lifeos-bot, lifeos-saas, law-of-one-india-website.
+- **Gate baseline:** `build.py --check` clean (11,747 lines), `test_genome`
+  89/89, counts 14/12, docs-lint 11/11, command-map 58/58, ps1 ok.
 
 ## State — 2026-12-05, post-migration audit executed (2026.12.04-9)
 

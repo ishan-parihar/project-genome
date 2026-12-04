@@ -18,6 +18,8 @@ transitions = { captured = ["mapped"], mapped = ["integrated", "captured"], inte
 evidence_on = ["integrated"]         # entering this state needs --evidence <existing path | commit:<sha> | URL>
 evidence_ref = { integrated = "note?state=reviewed" }   # optional: that evidence must be an entity of this kind (and field/state)
 human_only = ["canonical"]           # needs --human <name>; lint warns if history lacks the sign-off
+key_fields = ["direction", "scope"]  # optional: two or more fields whose tuple is the entity's identity — a second live row with the same tuple is E513; rows in `retired_states` (or `quarantine`) do not occupy the key
+retired_states = ["retired"]         # optional: states whose rows are tombstones for key purposes
 mutability = "current"               # current | amendable | append-only | immutable
 [kinds.engram.relations]
 triggers = { to = "engram|emotion", inverse = "triggered-by" }
@@ -71,7 +73,7 @@ E503 state not declared · E504 duplicate or
 malformed id · E505 dangling edge · E506 unknown relation or wrong target kind · E507 cardinality exceeded · E508
 frozen kind edited · E509 evidence-state without evidence in History · E510 an edge to a target in a taint state from
 an entity that is not in its quarantine state · E511 a required relation missing (`min`, or `required_in` the current
-state) · W501 file in a kind directory without
+state) · E513 a live row duplicating another's `key_fields` tuple · W501 file in a kind directory without
 entity front-matter · W502 human-only state without human sign-off.
 
 ## The index (a cache) and retrieval
