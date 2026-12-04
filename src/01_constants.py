@@ -106,7 +106,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.04-6"
+VERSION = "2026.12.04-7"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed

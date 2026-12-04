@@ -40,6 +40,7 @@ trust, and it must never be false.
 
 Run:  python3 scripts/check_suite_counts.py     (stdlib only; exit 1 on drift)
 """
+import os
 import re
 import sys
 from pathlib import Path
@@ -63,6 +64,17 @@ SURFACES = [
     "docs/ARCHITECTURE.md",
     "docs/kb/WORKLOG.md",
 ]
+
+# docs/plans/*.md is the eighth place count claims live — the densest one, and the
+# one this check could not see until 2026-12-04 (Gap D of the post-wave audit). A
+# plan is a DATED document by nature, so the surface is scanned with an exemption
+# the fixed surfaces do not need: a plan file that declares itself dated — the
+# prose forms "dated-frozen" or "dated snapshot" — is a record of what was true on
+# its date, and re-deriving its numbers from today's code reports drift forever.
+# A plan file that does NOT declare itself dated is held to the same standard as
+# AGENTS.md: its count claims must match the code.
+PLANS_DIR = "docs/plans"
+PLAN_DATED_RE = re.compile(r"dated[- ](?:frozen|snapshot)", re.IGNORECASE)
 
 # A table row that names a script and carries a count claim:
 #   | `scripts/test_genome.py` | 55/55 cases: ... | 2026-11-05 |
@@ -172,6 +184,32 @@ BLUEPRINTS_RE = re.compile(r"(\d+)\s+(?:ready-made KB shapes|blueprints)\b")
 # them, so the claim and the frontier check cannot disagree.
 CODES_RE = re.compile(r"(\d+)\s+E-codes and (\d+)\s+W-codes")
 MAX_FLAT_RE = re.compile(r"\(max \*\*(E|W)(\d+)\*\*; free")
+
+
+def plan_surfaces() -> list[str]:
+    """The plan files held to the count-claim standard: every *.md under the plans
+    dir that does not declare itself dated. A missing dir yields no surfaces, not an
+    error — a repo that never wrote a plan has nothing to check.
+
+    GENOME_PLANS_DIR overrides the directory (absolute or repo-relative): the gate's
+    own test points it at a scratch dir, because the cases run in parallel and a
+    fixture written into the live docs/plans would race the sibling counts case."""
+    override = os.environ.get("GENOME_PLANS_DIR")
+    pdir = (Path(override).expanduser() if Path(override).expanduser().is_absolute()
+            else REPO / override) if override else REPO / PLANS_DIR
+    if not pdir.is_dir():
+        return []
+    out = []
+    for p in sorted(pdir.glob("*.md")):
+        if not p.is_file():
+            continue
+        if PLAN_DATED_RE.search(p.read_text(errors="replace")):
+            continue
+        try:
+            out.append(p.relative_to(REPO).as_posix())
+        except ValueError:
+            out.append(str(p))
+    return out
 
 
 def case_count(rel: str) -> int:
@@ -311,10 +349,12 @@ def main() -> int:
     for rel in sorted(EXPECTED_SUITES - named):
         drift.append(f"{rel}: no table row in AGENTS.md names it at all")
 
-    # 3. prose and headline claims on EVERY surface. A line naming a suite
+    # 3. prose and headline claims on EVERY surface — the fixed list plus the
+    # plan files that did not declare themselves dated. A line naming a suite
     # file and then a count is compared to that file's own case count, so a
     # README claim cannot rot while the AGENTS table stays correct.
-    for rel in SURFACES:
+    extra = plan_surfaces()
+    for rel in SURFACES + extra:
         path = REPO / rel
         if not path.is_file():
             continue
@@ -364,7 +404,7 @@ def main() -> int:
     #    Each claim is matched per LINE, so a surface that states two of them
     #    (AGENTS.md does) is checked on both, and a surface that states none
     #    states no claim to drift.
-    for rel in SURFACES:
+    for rel in SURFACES + extra:
         path = REPO / rel
         if not path.is_file():
             continue
@@ -421,7 +461,8 @@ def main() -> int:
         print(f"\n{len(drift)} drifted claim(s). Correct AGENTS.md, or add the")
         print("missing cases, and re-run. A stale count is a summary that lies.")
         return 1
-    print(f"check_suite_counts: {checked} count claims across {len(SURFACES)} doc surfaces all match the code")
+    print(f"check_suite_counts: {checked} count claims across "
+          f"{len(SURFACES) + len(extra)} doc surfaces all match the code")
     return 0
 
 

@@ -70,3 +70,31 @@ closed the rest. Verdicts:
 Zero doc/config/count drift after this session: `check_suite_counts` 14/7 green,
 `check_command_map` 58/58, `build.py --check` clean, no hand-edited generated
 zones, no reserved lint codes minted (none needed — no new lint codes this round).
+
+## 6. Second sitting — 2026-12-04 evening (VERSION 2026.12.04-7)
+
+The operator directed full execution of the remaining gaps, naming the path issues
+in the unified registry (`~/.config/genome/installs.json`) as the target. Both open
+code items closed; the registry itself was recalibrated through the CLI's own
+surface, and every path change is re-verifiable because `installs verify` still
+reports MISSING/UNREADABLE/STALE by name.
+
+| item | verdict | evidence |
+|---|---|---|
+| Gap D part 2 — plans count surface | DONE | `check_suite_counts.py` scans `docs/plans/*.md` via `plan_surfaces()`; a file declaring `dated-frozen`/`dated snapshot` is exempt whole, an undeclared plan is held to the AGENTS.md standard; `GENOME_PLANS_DIR` overrides the dir so the gate's own case runs on a scratch dir (parallel cases cannot race the live tree); case `counts_gate_reads_plan_surfaces_with_a_dated_exemption` pins both directions. Live result: 14 claims / **11** surfaces |
+| pioneer-qf UNREADABLE | FIXED (kernel) | its `bin/genome` is a 251-line launcher into `Shared.genome_lib`; the VERSION stamp lives in the package, not the entry file. `_version_of` now falls back to `_version_by_asking` — `<cli> --version` parsed for the stamp — only for a row that already reads `?`. The install answers `2026.11.05-21` itself; verify now reports it BEHIND (honest) instead of UNREADABLE (wrong remedy). Case `installs_version_comes_from_a_launcher_that_asks` pins both directions: a launcher that answers is read, one that cannot still reads `?` |
+| `my-projects/holon` vendored row | FIXED | unregistered the stub (`my-projects/holon` holds only `.pytest_cache`), registered `agentic-systems/holon` — version 2026.11.05-15, the real checkout |
+| `my-projects` kb row | FIXED | unregistered — the directory holds no `genome.toml`/`kb.toml` anymore; the scan that minted the row predates the move |
+| `~/.config/opencode/skills` skill row | FIXED | unregistered the container root (no `scripts/genome` at that level); the real copy `…/skills/project-genome` was already registered separately |
+| 7 STALE skill/bin rows | RECALIBRATED | re-registered each; the skills roots are symlinks into this repo so disk truth is the live build. `installs verify` now: **all 68 registered install(s) present, versions unchanged, exit 0** (was 3 missing, 1 unreadable, 7 stale) |
+| `relocate --dry-run` | clean | `0 to re-point, 0 to forget, 68 unchanged` |
+
+Fleet verdict after recalibration (`verify --against-shipped`, exit 2 by design):
+**61 BEHIND, 0 MISSING, 0 UNKNOWN, 0 CORRUPTED** vs shipped `2026.12.04-7` — every
+BEHIND row is a fleet-owner decision under open ask Q1, exactly as Gap E scoped.
+
+Gate baseline this sitting: `build.py --check` ok (11,625 lines), `test_genome`
+**83/83** (+2 cases), `check_command_map` 58/58, `check_docs_lint` 11/11,
+`check_suite_counts` 14/11, `check_code_frontier` 95/96, `check_ps1` ok,
+`genome lint` 0 errors / 1 warning (W014 = Q1), `genome doctor --strict` healthy.
+Package suites + mutation sweep: see the commit's gate line.

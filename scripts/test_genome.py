@@ -2063,6 +2063,43 @@ def installs_registry(root: Path) -> None:
 
 
 @case
+def installs_version_comes_from_a_launcher_that_asks(root: Path) -> None:
+    """A launcher-style entry point reports its version by being asked, not by grep.
+
+    Measured 2026-12-04 on the live registry: pioneer-qf's `bin/genome` is a 251-line
+    launcher importing `Shared.genome_lib`; the VERSION stamp lives in the package's
+    core.py, so `_version_of`'s `^VERSION = "` regex read `?` and verify called a
+    healthy install UNREADABLE with a "reinstall it" remedy that cannot apply to a
+    modular fork. The registry now falls back to `<cli> --version` for a row that
+    already reads `?` — the install answers `genome 2026.11.05-21` itself. A file
+    that cannot answer (a stub whose import is decayed) still reads `?`, so the
+    UNREADABLE verdict keeps its meaning."""
+    man = root / "installs.json"
+    env = {"GENOME_INSTALLS": str(man)}
+    kb = root / "kb"; (kb / "bin").mkdir(parents=True)
+    launcher = kb / "bin" / "genome"
+    launcher.write_text(
+        "#!/usr/bin/env python3\n"
+        "import argparse\n"
+        "p = argparse.ArgumentParser()\n"
+        "p.add_argument('--version', action='version', version='genome 2026.01.02-3')\n"
+        "p.parse_args()\n")
+    run(root, "installs", "register", "kb", str(kb), env=env)
+    # the registration itself stamped the asked-for version, and verify is clean
+    data = json.loads(man.read_text())
+    assert data["installs"][0]["version"] == "2026.01.02-3", data
+    v = run(root, "installs", "verify", env=env)
+    assert "all 1 registered" in v.stdout, v.stdout
+    # a launcher that cannot answer still reads '?', and verify still says UNREADABLE
+    dead = root / "deadkb"; (dead / "bin").mkdir(parents=True)
+    (dead / "bin" / "genome").write_text("#!/usr/bin/env python3\nimport sys\nsys.exit(1)\n")
+    run(root, "installs", "register", "kb", str(dead), env=env)
+    v = run(root, "installs", "verify", ok=False, env=env)
+    assert v.returncode == 2 and "UNREADABLE" in v.stdout and str(dead) in v.stdout, \
+        (v.returncode, v.stdout)
+
+
+@case
 def upgrade_integrity(root: Path) -> None:
     """The two gates that make a fleet upgrade trustworthy: the swap is verified on disk, and a
     copy that claims a release without its bytes is CORRUPTED rather than clean."""
@@ -4928,6 +4965,39 @@ def counts_gate_exempts_the_pre_marker_era(root: Path) -> None:
         assert r.returncode == 0, r.stdout
     finally:
         worklog.write_text(original)
+
+
+@case
+def counts_gate_reads_plan_surfaces_with_a_dated_exemption(root: Path) -> None:
+    """docs/plans is a count-claim surface — except a plan that declares itself dated.
+
+    Gap D of the 2026-12-04 post-wave audit: check_suite_counts' SURFACES covered
+    seven files and could not see docs/plans, the repo's densest source of numbers.
+    The 2026-12-02 plan's §1.1 carried "73/73 cases" against a code holding 79 —
+    drift the gate reported nowhere. Plans are scanned now, with the exemption a
+    dated document needs: a file declaring "dated-frozen" or "dated snapshot" is a
+    record of its date and is skipped whole; a plan without the declaration is held
+    to the same standard as AGENTS.md. Both directions are asserted against a
+    SCRATCH plans dir (GENOME_PLANS_DIR): the cases run in parallel, so a fixture
+    written into the live docs/plans would race the sibling counts case."""
+    plans = root / "plans"; plans.mkdir()
+    script = str(REPO_ROOT / "scripts" / "check_suite_counts.py")
+    claim = "the suite scripts/test_genome.py reports 73/73 cases ok\n"
+    env = {**os.environ, "GENOME_PLANS_DIR": str(plans)}
+    (plans / "undeclared.md").write_text("# a plan with no dated declaration\n\n" + claim)
+    r = subprocess.run([sys.executable, script], capture_output=True, text=True,
+                       cwd=REPO_ROOT, env=env)
+    # the undeclared plan's claim IS drift: the gate must name the file
+    assert r.returncode == 1 and "undeclared.md" in r.stdout, r.stdout
+    (plans / "undeclared.md").unlink()
+    (plans / "dated.md").write_text("# a dated plan\n\nDated-frozen: drafted 2026-12-31.\n\n" + claim)
+    r = subprocess.run([sys.executable, script], capture_output=True, text=True,
+                       cwd=REPO_ROOT, env=env)
+    # the identical claim under a dated declaration is exempt — asserted on the
+    # drift LIST, not the exit code, because the sibling counts case mutates
+    # WORKLOG.md concurrently and can legitimately turn this run red for its own
+    # reasons. What must never appear is drift naming dated.md.
+    assert "dated.md" not in r.stdout, r.stdout
 
 
 if __name__ == "__main__":

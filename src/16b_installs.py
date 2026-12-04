@@ -541,6 +541,32 @@ def _version_of(path: Path) -> str:
     if not p.is_file():
         return "none" if _is_kb(path) else "missing"
     m = re.search(r'^VERSION = "([^"]+)"', p.read_text(errors="replace"), re.M)
+    if m:
+        return m.group(1)
+    return _version_by_asking(p)
+
+
+def _version_by_asking(p: Path) -> str:
+    """A third entry-point shape: the LAUNCHER. pioneer-qf's `bin/genome` is 251 lines
+    that import `Shared.genome_lib` — the VERSION stamp lives in the package's
+    `core.py`, not in the file the registry opens, so the regex above reads `?` and
+    verify calls a healthy install UNREADABLE ("reinstall it" — advice that cannot
+    work, because the decayed-package remedy does not apply to a modular fork).
+    Measured 2026-12-04: the launcher answers `genome --version` with
+    `genome 2026.11.05-21` — the install knows its own version; the registry just
+    never asked. So it asks: `<cli> --version`, parsed for the stamp, only for a
+    row that already reads `?` — the subprocess cost lands on the rare unreadable
+    row, never on the fleet. A file that cannot answer (a decayed stub whose
+    import fails, a non-Python path) still reads `?`, so the UNREADABLE verdict
+    keeps meaning what it meant."""
+    try:
+        r = subprocess.run([sys.executable, str(p), "--version"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return "?"
+    if r.returncode != 0:
+        return "?"
+    m = re.search(r"(\d{4}\.\d{2}\.\d{2}-\d+)", r.stdout + r.stderr)
     return m.group(1) if m else "?"
 
 

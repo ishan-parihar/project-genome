@@ -324,8 +324,10 @@ smallest gap here, but it is the one that trains the operator to ignore the regi
 | A — `test_package` stale-`dist` guard | **DONE** — `main()` calls `test_package_modes.fresh_dist_or_die`, exit 2 naming `uv build first` |
 | B — `wake --compact` | **DONE** — shipped, not unnamed: `_wake_compact` off the shared `_wake_doc`, case `wake_compact_is_dense_key_value` |
 | C — three TOCs | **DONE** — `genome lint` 0 errors, 1 warning (W014 only) |
-| D — plan counts | **PARTIAL** — §1.1 marked dated-snapshot; the `check_suite_counts` plans-exemption is still open |
+| D — plan counts | **DONE** — §1.1 marked dated-snapshot; `check_suite_counts.py` now scans `docs/plans/*.md` (GENOME_PLANS_DIR-overridable) and exempts files declaring dated-frozen/dated-snapshot; case `counts_gate_reads_plan_surfaces_with_a_dated_exemption` |
 | E — fleet verdict / Q1 | **OPEN — operator's** — `close` now names open asks every run; the ruling is Q1's |
-| F — `relocate` | **PARTIAL** — docstring re-dated to the measured registry; the 3 MISSING rows await Q1 |
+| F — `relocate` | **DONE** — docstring re-dated; the 3 MISSING rows resolved in the registry (holon re-pointed to `agentic-systems/holon`, the `my-projects` and opencode-skills-root rows unregistered), pioneer-qf's launcher reads its version via `--version` (`_version_by_asking`), and `installs verify` recalibrated to all-68-clean |
 
 Full ledger and pillar matrix: `docs/audit/2026-12-04-post-wave-audit.md`.
+Second sitting same day (VERSION 2026.12.04-7): D and F closed as tabled above;
+suite 83/83, `check_suite_counts` 14 claims / 11 surfaces.

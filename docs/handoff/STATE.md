@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-04 (evening, registry recalibrated)](#state--2026-12-04-evening-registry-recalibrated-and-the-last-codeable-gaps-closed-20261204-7)
 - [State — 2026-12-04 (post-wave audit + gap closure)](#state--2026-12-04-post-wave-audit--gap-closure)
 - [State — 2026-11-05](#state--2026-11-05-after-the-scaffold-stopped-failing-the-kernels-own-docs-gate-20261105-21)
 - [State — 2026-11-02 (estate at shipped version)](#state--2026-11-02-after-the-whole-estate-reached-the-shipped-version-20261102-43)
@@ -21,6 +22,33 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-04 (evening), registry recalibrated and the last codeable gaps closed (2026.12.04-7)
+
+- **Every codeable gap in the 2026-12-04 plan is now closed; only the operator's Q1
+  ruling remains.** Second sitting, same day: `check_suite_counts.py` learned to
+  scan `docs/plans/*.md` (dated-frozen/dated-snapshot files exempt, `GENOME_PLANS_DIR`
+  for the gate's own scratch-dir test — 14 claims / 11 surfaces), and
+  `_version_of` gained `_version_by_asking`: a launcher-style entry point that
+  carries no inline `VERSION = ` stamp (pioneer-qf's `bin/genome` →
+  `Shared.genome_lib`) is now asked `--version` instead of being called UNREADABLE
+  with a remedy that cannot apply. Pinned by
+  `installs_version_comes_from_a_launcher_that_asks` and
+  `counts_gate_reads_plan_surfaces_with_a_dated_exemption`; suite 83/83.
+- **The unified registry is recalibrated and verify is the error instrument.** The
+  3 MISSING rows were path issues, fixed through the CLI's own surface:
+  `my-projects/holon` (a `.pytest_cache` stub) unregistered and
+  `agentic-systems/holon` registered as vendored (2026.11.05-15); the `my-projects`
+  kb row (no `genome.toml` left) and the `~/.config/opencode/skills` container-root
+  skill row (the real copy is registered one level down) unregistered; the 7 STALE
+  skill/bin rows re-registered at disk truth. `installs verify` now prints **all 68
+  registered install(s) present, versions unchanged, exit 0** — and still reports
+  by name, so the next bad path is one verify away. `--against-shipped` reads
+  61 BEHIND / 0 MISSING / 0 CORRUPTED, every BEHIND a fleet-owner call under Q1.
+- **Gate baseline:** `build.py --check` clean (11,625 lines), `test_genome` 83/83,
+  `check_command_map` 58/58, `check_docs_lint` 11/11, `check_suite_counts` 14/11,
+  `check_code_frontier` 95/96, `check_ps1` ok, `genome lint` 0E/1W (W014 = Q1),
+  `genome doctor --strict` healthy.
 
 ## State — 2026-12-04, post-wave audit and the remaining-gaps closure (2026.12.04-6)
 
