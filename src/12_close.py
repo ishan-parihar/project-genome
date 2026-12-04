@@ -213,7 +213,8 @@ def cmd_close(args) -> None:
     # worklog was still `genome init`'s three-line template, so the checklist told a
     # session its iteration was logged when nothing had been written.
     checks.append(("worklog entry written", _worklog_gained(cfg, entries)))  # a renamed old entry is not this session's entry
-    rec_dirs = [cfg.paths[r].rstrip("/") for r in ("decisions", "regressions")] if "records" in cfg.modules else []
+    rec_dirs = [cfg.rel(d).rstrip("/") for r in ("decisions", "regressions")
+                for d in cfg.record_dirs(r)] if "records" in cfg.modules else []
     # `.gitkeep` and a record's empty scaffolding are not records: counting them made the
     # checklist claim "records changed (2)" on a repo whose only change was the scaffold.
     touched = [p for p in paths if any(p.startswith(d) for d in rec_dirs) and p != ".gitkeep"

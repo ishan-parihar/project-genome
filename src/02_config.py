@@ -1,5 +1,12 @@
 # ---------------------------------------------------------------- config
 
+RECORD_ROOT_ROLES = ("decisions", "regressions")
+
+
+def _record_roots(role: str, v) -> bool:
+    return role in RECORD_ROOT_ROLES and isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
 class Cfg:
     """genome.toml (or a legacy kb.toml) resolved against the project root."""
 
@@ -12,9 +19,15 @@ class Cfg:
             die(f"unknown module(s) in config: {sorted(bad)} (known: {', '.join(MODULES)})")
         self.modules = {"core", *mods}
         raw = data.get("paths", {})
-        self.declared = {k for k in raw if isinstance(raw[k], str)}
+        self.declared = {k for k, v in raw.items() if isinstance(v, str) or _record_roots(k, v)}
         self.zones_declared = "zones" in data.get("records", {})
-        self.paths = {**DEFAULT_PATHS, **{k: v for k, v in raw.items() if isinstance(v, str)}}
+        # `decisions`/`regressions` may be a TOML list of dirs or glob patterns (federated
+        # record roots, e.g. per-organ cores). `paths` keeps the FIRST entry — every
+        # existing consumer sees the primary/write root; `record_dirs` expands the rest.
+        self._record_entries = {k: list(v) for k, v in raw.items() if _record_roots(k, v)}
+        self.paths = {**DEFAULT_PATHS, **{k: (v[0] if _record_roots(k, v) else v)
+                                          for k, v in raw.items()
+                                          if isinstance(v, str) or _record_roots(k, v)}}
         self.sec = {s: dict(data.get(s, {})) for s in tuple(CONFIG_KEYS) + ("paths", "project")}
         self.schema_version = int(g.get("schema_version", 0))
         self.kinds = dict(data.get("kinds", {}))
@@ -39,9 +52,31 @@ class Cfg:
         return "file", v
 
     def path(self, role: str) -> Path:
-        """The file a role lives in; a `path#heading` value (a register inside a section of a doc) names that file."""
-        return self.root / self.paths[role].split(":", 1)[-1] if self.form(role)[0] != "file" \
-            else (self.root / self.paths[role].split("#", 1)[0])
+        """The file a role lives in; a `path#heading` value (a register inside a section of a doc) names that file.
+        For a multi-root record role this is the FIRST root — the write target; readers use `record_dirs`."""
+        v = self.paths[role]
+        return self.root / v.split(":", 1)[-1] if self.form(role)[0] != "file" \
+            else (self.root / v.split("#", 1)[0])
+
+    def record_dirs(self, role: str) -> list[Path]:
+        """Every existing dir a record role spans: a TOML list may add glob roots
+        (`organs/*/core/decisions`); `paths[role]` itself is always the primary dir."""
+        entries = self._record_entries.get(role, [self.paths.get(role, "")])
+        out: list[Path] = []
+        for e in entries:
+            e = e.split(":", 1)[-1].split("#", 1)[0]
+            if any(c in e for c in "*?["):
+                out += [d for d in sorted(self.root.glob(e)) if d.is_dir()]
+            else:
+                d = self.root / e
+                if d.is_dir():
+                    out.append(d)
+        seen, dedup = set(), []
+        for d in out:
+            if d not in seen:
+                seen.add(d)
+                dedup.append(d)
+        return dedup
 
     def has(self, role: str) -> bool:
         return self.form(role)[0] == "file" and self.path(role).exists()

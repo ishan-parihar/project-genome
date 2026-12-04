@@ -161,7 +161,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.04-11"
+VERSION = "2026.12.05-2"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -386,6 +386,13 @@ def read(p: Path) -> str:
 
 # ---------------------------------------------------------------- config
 
+RECORD_ROOT_ROLES = ("decisions", "regressions")
+
+
+def _record_roots(role: str, v) -> bool:
+    return role in RECORD_ROOT_ROLES and isinstance(v, list) and all(isinstance(x, str) for x in v)
+
+
 class Cfg:
     """genome.toml (or a legacy kb.toml) resolved against the project root."""
 
@@ -398,9 +405,15 @@ class Cfg:
             die(f"unknown module(s) in config: {sorted(bad)} (known: {', '.join(MODULES)})")
         self.modules = {"core", *mods}
         raw = data.get("paths", {})
-        self.declared = {k for k in raw if isinstance(raw[k], str)}
+        self.declared = {k for k, v in raw.items() if isinstance(v, str) or _record_roots(k, v)}
         self.zones_declared = "zones" in data.get("records", {})
-        self.paths = {**DEFAULT_PATHS, **{k: v for k, v in raw.items() if isinstance(v, str)}}
+        # `decisions`/`regressions` may be a TOML list of dirs or glob patterns (federated
+        # record roots, e.g. per-organ cores). `paths` keeps the FIRST entry — every
+        # existing consumer sees the primary/write root; `record_dirs` expands the rest.
+        self._record_entries = {k: list(v) for k, v in raw.items() if _record_roots(k, v)}
+        self.paths = {**DEFAULT_PATHS, **{k: (v[0] if _record_roots(k, v) else v)
+                                          for k, v in raw.items()
+                                          if isinstance(v, str) or _record_roots(k, v)}}
         self.sec = {s: dict(data.get(s, {})) for s in tuple(CONFIG_KEYS) + ("paths", "project")}
         self.schema_version = int(g.get("schema_version", 0))
         self.kinds = dict(data.get("kinds", {}))
@@ -425,9 +438,31 @@ class Cfg:
         return "file", v
 
     def path(self, role: str) -> Path:
-        """The file a role lives in; a `path#heading` value (a register inside a section of a doc) names that file."""
-        return self.root / self.paths[role].split(":", 1)[-1] if self.form(role)[0] != "file" \
-            else (self.root / self.paths[role].split("#", 1)[0])
+        """The file a role lives in; a `path#heading` value (a register inside a section of a doc) names that file.
+        For a multi-root record role this is the FIRST root — the write target; readers use `record_dirs`."""
+        v = self.paths[role]
+        return self.root / v.split(":", 1)[-1] if self.form(role)[0] != "file" \
+            else (self.root / v.split("#", 1)[0])
+
+    def record_dirs(self, role: str) -> list[Path]:
+        """Every existing dir a record role spans: a TOML list may add glob roots
+        (`organs/*/core/decisions`); `paths[role]` itself is always the primary dir."""
+        entries = self._record_entries.get(role, [self.paths.get(role, "")])
+        out: list[Path] = []
+        for e in entries:
+            e = e.split(":", 1)[-1].split("#", 1)[0]
+            if any(c in e for c in "*?["):
+                out += [d for d in sorted(self.root.glob(e)) if d.is_dir()]
+            else:
+                d = self.root / e
+                if d.is_dir():
+                    out.append(d)
+        seen, dedup = set(), []
+        for d in out:
+            if d not in seen:
+                seen.add(d)
+                dedup.append(d)
+        return dedup
 
     def has(self, role: str) -> bool:
         return self.form(role)[0] == "file" and self.path(role).exists()
@@ -1286,7 +1321,8 @@ def parse_record(cfg: Cfg, p: Path) -> dict | None:
 
 
 def records(cfg: Cfg, archived: bool = False) -> list[dict]:
-    dirs = [cfg.path("decisions"), cfg.path("regressions")] if not archived else [rec_archive(cfg)]
+    dirs = ([rec_archive(cfg)] if archived else
+            [d for role in ("decisions", "regressions") for d in cfg.record_dirs(role)])
     out = []
     for d in dirs:
         if d.is_dir():
@@ -4388,7 +4424,8 @@ def cmd_close(args) -> None:
     # worklog was still `genome init`'s three-line template, so the checklist told a
     # session its iteration was logged when nothing had been written.
     checks.append(("worklog entry written", _worklog_gained(cfg, entries)))  # a renamed old entry is not this session's entry
-    rec_dirs = [cfg.paths[r].rstrip("/") for r in ("decisions", "regressions")] if "records" in cfg.modules else []
+    rec_dirs = [cfg.rel(d).rstrip("/") for r in ("decisions", "regressions")
+                for d in cfg.record_dirs(r)] if "records" in cfg.modules else []
     # `.gitkeep` and a record's empty scaffolding are not records: counting them made the
     # checklist claim "records changed (2)" on a repo whose only change was the scaffold.
     touched = [p for p in paths if any(p.startswith(d) for d in rec_dirs) and p != ".gitkeep"

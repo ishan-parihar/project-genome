@@ -87,7 +87,8 @@ def parse_record(cfg: Cfg, p: Path) -> dict | None:
 
 
 def records(cfg: Cfg, archived: bool = False) -> list[dict]:
-    dirs = [cfg.path("decisions"), cfg.path("regressions")] if not archived else [rec_archive(cfg)]
+    dirs = ([rec_archive(cfg)] if archived else
+            [d for role in ("decisions", "regressions") for d in cfg.record_dirs(role)])
     out = []
     for d in dirs:
         if d.is_dir():

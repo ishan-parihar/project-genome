@@ -81,6 +81,36 @@ def records(root: Path) -> None:
 
 
 @case
+def federated_record_roots(root: Path) -> None:
+    """`decisions`/`regressions` accept a list of dirs and globs; citations resolve across all roots"""
+    full_repo(root)
+    organ = root / "docs/system/sub-systems/catalyst/core"
+    (organ / "decisions").mkdir(parents=True)
+    (organ / "regressions").mkdir(parents=True)
+    (organ / "regressions" / "TST-RG-001-thing.md").write_text(
+        '---\nID: "TST-RG-001"\nTitle: "organ regression"\nStatus: "Active"\n---\n')
+    toml = (root / "genome.toml").read_text()
+    (root / "genome.toml").write_text(toml.replace(
+        'decisions = "docs/decisions"',
+        'decisions = ["docs/decisions", "docs/system/sub-systems/*/core/decisions"]').replace(
+        'regressions = "docs/regressions"',
+        'regressions = ["docs/regressions", "docs/system/sub-systems/*/core/regressions"]'))
+    # a core record citing an organ record is known, not W105
+    (root / "docs/decisions/TST-AD-001-a.md").write_text(
+        '---\nID: "TST-AD-001"\nTitle: "A"\nStatus: "Active"\nDate: "2026-10-01"\n'
+        'Related: [TST-RG-001, TST-RG-999]\n---\n\n# TST-AD-001\n')
+    out = run(root, "lint", "--code", "W105", ok=False).stdout
+    assert "TST-RG-999" in out and "TST-RG-001" not in out, out  # organ record resolves, unknown still flags
+    # the emitted index covers organ records too
+    run(root, "rec", "emit")
+    assert "TST-RG-001" in (root / "docs/RECORDS.md").read_text()
+    # `rec new` still writes to the primary (first) root
+    tok = run(root, "rec", "recon", "caching").stdout.split("recon token ")[1].split()[0]
+    run(root, "rec", "new", "ad", "Cache", "--recon", tok, "--orthogonal", "x")
+    assert list((root / "docs/decisions").glob("TST-AD-00*-cache*"))
+
+
+@case
 def research(root: Path) -> None:
     """evidence classes, quarantine, hypotheses, pre-registration"""
     full_repo(root)
