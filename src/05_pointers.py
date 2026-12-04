@@ -1,6 +1,6 @@
 # ---------------------------------------------------------------- pointers
 
-PTR_BAD = re.compile(r"[<>{}*$…]|\.\.\.|NNNN|://|^[-~/]")
+PTR_BAD = re.compile(r"[<>{}*$…]|\.\.\.|NNNN|://|^[-~/]|^\.\./|^(?:origin|upstream|github|gitlab)/")
 
 
 FILE_EXT = r"\.(?:md|toml|json|jsonl|yaml|yml|py|sh|txt|csv|mqh|mq5|rs|ts|js|go)"

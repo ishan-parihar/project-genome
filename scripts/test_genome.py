@@ -3365,7 +3365,8 @@ def register_evidence_grammar(root: Path) -> None:
     reg.write_text(reg.read_text() +
                    "\n| R-EV-1 | done | a row whose evidence cites a real file → [2026-11-05] `ev/x.md` | ok |\n"
                    "| R-EV-2 | done | a row whose evidence cites a shell command → [2026-11-05] `cp ~/.local/bin/x && systemctl --user restart x` | ok |\n"
-                   "| R-EV-3 | done | a row whose evidence cites an API route → [2026-11-05] `GET /api/providers` | ok |\n")
+                   "| R-EV-3 | done | a row whose evidence cites an API route → [2026-11-05] `GET /api/providers` | ok |\n"
+                   "| R-EV-5 | done | a row whose evidence cites git state → [2026-11-05] `origin/main`, `../sibling/repo.md`, `github/master` | ok |\n")
     out = run(root, "lint", ok=False).stdout
     assert "E010" not in out, ("prose evidence was read as a file path:\n" + out)
     # ... and a token that IS file-shaped but missing is still an error
