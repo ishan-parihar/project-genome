@@ -1259,7 +1259,13 @@ def cmd_installs(args) -> None:
                                     as_json=getattr(args, "json", False))
             return
         stale, broken, unreadable = [], [], []
-        stale, broken, unreadable = [], [], []
+        # The file this command is running FROM. A registered row that resolves to it
+        # cannot be stale against itself: on the kernel machine every skills root and
+        # the PATH bin are symlinks into this repo, so each release would flag all of
+        # them until someone re-registered — noise that teaches the reader to ignore
+        # STALE. A real copy (pipx env, npx skill dir, vendored file) resolves
+        # elsewhere and is still checked.
+        self_script = Path(__file__).resolve()
         for r in rows:
             p = Path(r["path"])
             v = _version_of(p)
@@ -1277,6 +1283,8 @@ def cmd_installs(args) -> None:
                 # CLI is the thing that is broken.
                 unreadable.append((r, v))
             elif r.get("version") and r["version"] != "?" and v != r["version"]:
+                if _script_of(p).resolve() == self_script:
+                    continue
                 stale.append((r, v))
         for r, v in broken:
             print(f"MISSING {r['kind']} {r['path']} (was version {r.get('version', '?')})")
@@ -1284,7 +1292,9 @@ def cmd_installs(args) -> None:
             print(f"UNREADABLE {r['kind']} {r['path']} — no VERSION stamp in the entry point; "
                   f"the install is decayed — reinstall it (genome upgrade names the command)")
         for r, v in stale:
-            print(f"STALE   {r['kind']} {r['path']} — manifest says {r['version']}, on disk {v}")
+            print(f"STALE   {r['kind']} {r['path']} — manifest says {r['version']}, on disk {v}; "
+                  f"`genome installs register {r['kind']} {r['path']}` re-stamps it if the new "
+                  f"version is the one you meant to ship")
         if not broken and not unreadable and not stale:
             print(f"verify: all {len(rows)} registered install(s) present, versions unchanged")
             return

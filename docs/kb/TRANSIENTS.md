@@ -29,3 +29,4 @@ drifts from it is a row that lies.
 | `docs/plans/2026-12-04-pioneer-qf-genome-reconciliation.md` | open | — | — | 2026-12-04T17:56 |
 | `docs/audit/2026-12-04-fleet-post-upgrade-lint.md` | open | — | — | 2026-12-04T18:47 |
 | `docs/plans/2026-12-05-post-migration-gap-audit.md` | open | — | — | 2026-12-04T19:56 |
+| `docs/audit/2026-12-05-fleet-ci-audit.md` | open | — | — | 2026-12-04T21:26 |

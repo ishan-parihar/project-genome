@@ -2192,6 +2192,41 @@ def installs_list_names_a_path_install(root: Path) -> None:
 
 
 @case
+def installs_verify_self_referential_rows_are_not_stale(root: Path) -> None:
+    """A row that resolves to the RUNNING file cannot be stale against itself.
+
+    Measured 2026-12-05 on the live machine: every skills root and the PATH bin are
+    symlinks into the kernel repo, so each release bumped the on-disk VERSION while
+    the registry still held the last-registered stamp — `installs verify` flagged
+    all seven rows STALE and exited 2 after every single kernel commit, noise that
+    teaches the reader to ignore the one signal that matters. The skip is keyed on
+    resolution, not kind: a real COPY of the same bytes is a separate install that
+    can genuinely drift, and it must still report."""
+    import json, os
+    man = root / "installs.json"
+    env = {"GENOME_INSTALLS": str(man)}
+    # the self-referential row: a bin symlink straight at the file under test
+    link = root / "bin" / "genome"
+    link.parent.mkdir()
+    os.symlink(G, link)
+    run(root, "installs", "register", "bin", str(link), env=env)
+    # the control: identical bytes as a real file — a copy, not the running file
+    copy = root / "realbin" / "genome"
+    copy.parent.mkdir()
+    shutil.copyfile(G, copy)
+    run(root, "installs", "register", "bin", str(copy), env=env)
+    # age both stamps to the same past version
+    data = json.loads(man.read_text())
+    for r in data["installs"]:
+        r["version"] = "2020.01.01-1"
+    man.write_text(json.dumps(data))
+    v = run(root, "installs", "verify", ok=False, env=env)
+    assert v.returncode == 2 and "STALE" in v.stdout, (v.returncode, v.stdout)
+    assert str(link) not in v.stdout, ("self-referential row reported STALE", v.stdout)
+    assert str(copy) in v.stdout, ("a real copy stopped reporting drift", v.stdout)
+
+
+@case
 def upgrade_integrity(root: Path) -> None:
     """The two gates that make a fleet upgrade trustworthy: the swap is verified on disk, and a
     copy that claims a release without its bytes is CORRUPTED rather than clean."""
