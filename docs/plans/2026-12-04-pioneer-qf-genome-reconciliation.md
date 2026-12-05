@@ -120,13 +120,15 @@ W106×114 (citations of retired PQF-AD-033). Fork-dependent tests fail by
 design: `test_genome_cli_parity`, `test_consult_loop{,_wired}`,
 `test_hook_engine` (its subject — the hook engine — no longer exists).
 
-**State on disk:** `bin/genome` is restored to the fork launcher
-(`.genome/bin-genome.fork-launcher-2026-12-05` = pre-swap bytes;
-`.genome/bin-genome.upstream-2026-12-05-10` = the `-10` single-file copy,
-ready to re-apply). **This plan needs a new ruling**: the options are now
-(a) port hooks+rules+quota to the kernel first, then swap; (b) swap and
-accept the governance loss, recording it in doctrine; (c) keep the fork
-declared (the option Q1 declined, now with the true cost measured).
+**RESOLVED 2026-12-05 (same day):** operator ruled "port hooks+rules to the
+kernel first" — done as kernel `2026.12.05-12` (`src/04b_governance.py`:
+hooks BM25 injection, rules refusals E212, alternation gate E214/W203,
+currency lint W202; all config-driven, silent undeclared). pioneer-qf
+`776e6ac1` swapped `bin/genome` to `-12` and declared the four formerly
+hardcoded keys; `wake` verified injecting lenses, E017s cleared. Owed:
+retire/review the four fork-machinery test files, the 175E/136W lint debt
+(E020×168 dated files — many living plans, W106×114 retired-PQF-AD-033
+citations), and `consult`/`slate` register preservation notes.
 
 ## Migration steps — verification per step
 
