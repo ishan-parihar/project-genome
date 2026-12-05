@@ -155,3 +155,29 @@ Cleared mechanically; each verified `genome lint` clean before push:
   decision), pioneer-qf 181E/145W (fork; reconciliation plan staged), federation
   ~15 W014 + 1 E003, artificial-route 15 W014, holon 4 W006, ishan-parihar 10 W008,
   kali-mahabali 4W. Six repos have no remote and hold commits locally.
+
+## Addendum — 2026-12-05 (execution wave 4, kernel -7/-9: the F1 port lands)
+
+- **holon's F1 patch is upstreamed** (`-7` `5bb61ca`, hardened `-9` `634e810`):
+  W00A/W00B audit `core.pointer_ignore` — a suppression that suppresses nothing
+  or a glob matching no file is named; an inline `#` reason exempts. The `-9`
+  sweep caught two defects in the port itself: `lstrip("./")` collapsed
+  `.tmp-test/` → `tmp-test/` (now strips `./` segments only), and existence was
+  checked against `cfg.root` alone — now every declared `evidence_roots` root
+  counts, because `pointer_exists` never reads them so a sibling-only hit is a
+  LIVE suppression, not a W00A.
+- **technical-authority found a third form bug:** `pointer_ignore` in `"""..."""`
+  triple-quote form can never carry a reason — the comment-pairing regex sees
+  the blob's tail as empty. Converted to a single-quoted string with one honest
+  reason ("cross-repo paths cited as prose"). W00 clean, pushed.
+- **federation:** all 11 dead suppressions now carry `#` reasons — instance
+  homes (`~/holon/departments`, operant `.tmp-*`), renamed ventures
+  (`agentic-utility/social-media` → `EXPERIMENTAL/social-media-platform`,
+  `ishan-parihar/my-projects` → top-level `my-projects/`), stale worktrees.
+  E003 (V-142) closed with its evidence arrow (`552d2f4` + the new suites).
+  **0E/17W, pushed.**
+- **holon** lints fully clean — the 4 W006 duplicate-plan warnings resolved.
+- **Remaining warnings are all W014** (open asks awaiting operator rulings):
+  paperclip-zeroclaw-adapter Q3 (46d), operant-testing Q1 (29d), federation,
+  artificial-route, cloakctl. **mindstrata**'s one W010 is on `THEORY.md`, an
+  untracked file inside the owner's in-flight session — left for the owner.
