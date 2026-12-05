@@ -260,8 +260,16 @@ def main() -> None:
     s = add("wf", cmd_wf, "workflow boards: new | add | list")
     s.add_argument("wf_cmd", choices=["new", "add", "list"]); s.add_argument("name", nargs="?")
     s.add_argument("item", nargs="?")
-    s = add("claim", cmd_claim, "claim a board item")
+    s = add("label", cmd_label, "print the next free iteration label from origin/main")
+    s.add_argument("--top", action="store_true", help="print the current top label instead")
+    s.add_argument("--no-fetch", dest="fetch", action="store_false",
+                   help="read the local origin/main ref without fetching")
+    s = add("claim", cmd_claim, "claim a board item, or a slice by the paths it will touch")
     s.add_argument("item"); s.add_argument("--agent")
+    s.add_argument("--paths", nargs="*", metavar="PATH",
+                   help="claim an item no board holds, against these files or directories")
+    s.add_argument("--release", action="store_true",
+                   help="drop your own path claim on this item")
     s.add_argument("--steal", action="store_true", dest="steal",
                    help="take an item whose claim is older than agents.claim_ttl_minutes (audit trail to the feed)")
     s = add("unclaim", cmd_unclaim, "release a board item you hold")

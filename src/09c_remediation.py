@@ -74,6 +74,7 @@ REMEDIATION: dict[str, str] = {
     "E107": "H",   # an active record is named by no governing row outside its zones
     "E301": "H",   # a file in an owner location is not listed in the ownership map
     "E304": "H",   # a code file is reachable from no live surface
+    "E311": "T",   # a code unit is named by no coverage doc — cite it or exempt it with a reason
     "W013": "H",   # a ruling is not applied to any owner
 
     # -- G: the defect is in the repo's plumbing or in the code itself.
@@ -82,6 +83,9 @@ REMEDIATION: dict[str, str] = {
     "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
     "E307": "G",   # a tracked symlink points out of the repo
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation
+    "E312": "G",   # a doc-claims script reports DRIFT — run/fix the declared script
+    "E313": "G",   # a library-pages script reports a contract break — run/fix it
+    "E314": "G",   # a gates-present script reports a lost check — restore the marker
     "E658": "G",   # an install script is not executable
     "W655": "G",   # an install script names no verification step
     "E022": "G",   # a runtime database is tracked in git

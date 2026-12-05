@@ -376,6 +376,9 @@ def lint_core(cfg: Cfg) -> list[str]:
     out += lint_seed(cfg)  # the declared project contract: core, not integrity, so a
                            # repo that names its surfaces is checked with core alone
     out += lint_outward(cfg)
+    out += lint_doc_claims(cfg)
+    out += lint_library_pages(cfg)
+    out += lint_gates_present(cfg)
     return out
 
 
@@ -618,6 +621,7 @@ def lint_ops(cfg: Cfg) -> list[str]:
         out += [f"E304 {f} is reachable from no live surface — archive it or cite it from its owner" for f in
                 sorted(set(code) - seen)]
     out += lint_external(cfg)
+    out += lint_coverage(cfg)
     # tracked bulk
     bulk, big = cfg.get("ops", "bulk_globs", []), cfg.get("ops", "max_bytes", 0)
     allow = set(cfg.get("ops", "bulk_allow", []))
@@ -650,6 +654,177 @@ def lint_external(cfg: Cfg) -> list[str]:
                 out.append(f"E307 {f} is a symlink out of the repo (-> {os.readlink(cfg.root / f)}): vendor it, "
                            "remove it, or list it in ops.external_ok")
     return out
+
+
+def files_of_units(cfg: Cfg, globs_: list[str]) -> list[str]:
+    """Tracked files matching the coverage-unit globs. A unit is one source file:
+    the lexical name a doc must carry is its stem (`agent/run.rs` -> `run`)."""
+    out = []
+    for f in tracked(cfg):
+        if any(gmatch(f, g, cfg) for g in globs_):
+            out.append(f)
+    return sorted(out)
+
+
+def cites(body: str, rel: str, name: str) -> bool:
+    """Does this page REALLY cite the unit? A full repo path, or the module
+    token as its own word. Deliberately not a bare substring: `space` is an
+    English word, so `space in body` passes for a page that never mentions
+    `space.rs`. Measured 2026-11-17: 267 of 926 units passed that way."""
+    if rel in body:
+        return True
+    token = name + ".rs"
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])", body) is not None
+
+
+def lint_coverage(cfg: Cfg) -> list[str]:
+    """E311: every code unit is named by at least one doc in `ops.coverage_surfaces`.
+
+    A mechanism library's real failure mode is SILENT: a page goes stale, or a new
+    subsystem ships and nobody writes its page, and nothing anywhere says so. The
+    ownership map (`E301`) only asks whether a doc is LISTED; this asks the other
+    direction — whether a code unit is COVERED — which is the half a reader feels.
+    The rule is deliberately lexical (the unit's name appears in the doc), because
+    a semantic "is this documented well enough" check cannot be a gate; depth is a
+    reviewer's judgement, existence is mechanical.
+    """
+    surfaces = cfg.get("ops", "coverage_surfaces", [])
+    units = cfg.get("ops", "coverage_units", [])
+    if not surfaces or not units:
+        return []
+    # Rows are "<path> -> <reason>" (2026-11-17 iter-2554): the reason lives
+    # INSIDE the string so the gate can check it. The old trailing-comment form
+    # was unreadable by any gate, so its "owned by X" claims went unverified.
+    exempt = {row.split("->", 1)[0].strip() for row in cfg.get("ops", "coverage_exempt", [])}
+    # 2026-11-17 iter-2554: an exemption REASON is a claim, so it is checked.
+    # The original rows said "owned by docs/library/X.md" while X never named
+    # the unit -- 18 rows of unauditable paperwork, exactly what genome.toml's
+    # own comment forbids ("an exemption nobody audits is an E311 false
+    # negative with better manners"). Rule: if the reason names a library page,
+    # that page must really contain the unit, or the exemption is a lie.
+    reason_by_unit: dict[str, str] = {}
+    for row in cfg.get("ops", "coverage_exempt", []):
+        if "->" in row:
+            unit, why = row.split("->", 1)
+            reason_by_unit[unit.strip()] = why.strip()
+    label = cfg.get("ops", "coverage_label", "docs")
+    docs = {cfg.rel(p): read(p) for p in cfg.globs(surfaces) if (cfg.root / p).is_file()}
+    if not docs:
+        return [f"E311 ops.coverage_surfaces matches no file — the coverage gate has nothing to read"]
+    out = []
+    for rel in files_of_units(cfg, units):
+        name = Path(rel).stem
+        if rel in exempt:
+            why = reason_by_unit.get(rel, "")
+            named = [p for p in docs if p in why]
+            # The lexical unit a reader looks for is the COMMAND for a CLI
+            # wrapper (`cmd_auth.rs` is found as `auth`, its command name), and
+            # the module stem for everything else. Comparing `cmd_auth` against
+            # the page is the wrong string: cli-surface.md documents the command.
+            probe = name[4:] if name.startswith("cmd_") else name
+            if named and not any(probe in docs[p] for p in named):
+                out.append(f"E311 {rel} is exempt as 'owned by {named[0]}' but that page never names "
+                           f"`{name}` — put the unit in the page or fix the exemption reason")
+            continue
+        if is_archived(cfg, rel):
+            continue
+        # 2026-11-17 iter-2556: a BARE STEM is not a citation. The original
+        # check was `name in body`, so `space.rs` passed because "space" is an
+        # English word and `parse.rs` passed because "parse" appears in prose --
+        # MEASURED: 267 of 926 units passed that way, on coincidence. A citation
+        # is now the full repo path, or the module token as its own backticked
+        # word (`gateway_session.rs`), which is what a reader would search for.
+        if not any(cites(body, rel, name) for body in docs.values()):
+            out.append(f"E311 {rel} is named by no {label} page — cite its path or "
+                       f"`{name}.rs`, or add it to ops.coverage_exempt with the reason")
+    return out
+
+
+def lint_doc_claims(cfg: Cfg) -> list[str]:
+    """E312: a doc's DERIVED claim about the code disagrees with the code.
+
+    A prose inventory of the code drifts in both directions — it keeps entries that
+    were deleted and misses entries that were added — and reading the list and
+    judging it "looks right" is how that happens (the reason
+    `scripts/check-doc-claims.sh` exists at all). That script has been right and
+    UNRUN for weeks: it is wired only into the slow `self-test.sh`, so the drift it
+    detects sat in `AGENTS.md` until something ran it by hand. Measured 2026-11-17:
+    `CLI (52 command variants)` against 53 in the `Commands` enum, the list missing
+    `continue`, and `66 TUI modules (328 .rs files)` against 68 and 342.
+
+    This runs the SAME script rather than reimplementing its derivations, so there is
+    one authority for each claim instead of two that can disagree. `ops.doc_claims`
+    names it; a repo without one simply has no such gate.
+    """
+    script = cfg.get("ops", "doc_claims", "")
+    if not script:
+        return []
+    p = cfg.root / script
+    if not p.is_file():
+        return [f"E312 ops.doc_claims names missing `{script}`"]
+    r = sh(cfg.root, "bash", script)
+    return [f"E312 {ln}" for ln in r.splitlines() if ln.startswith("DRIFT")]
+
+
+def lint_library_pages(cfg: Cfg) -> list[str]:
+    """E313: a library page breaks its own internal contract.
+
+    E303 catches a stale PATH, and E312 catches a wrong COUNT, but neither notices
+    that a page lost its `Source:` header, dropped its `Owns:` / `Not for:`
+    boundary, broke a sibling link, or put a tool name in a heading that no module
+    registers. Those four are the library's whole promise to a reader -- "this page
+    owns this question, and the symbols it names are real" -- and before this gate
+    they were checkable only by reading all 35 pages one at a time.
+
+    Like E312, this runs the script that already implements the checks rather than
+    reimplementing them, so the gate and the tool a human runs cannot disagree.
+    The script decides its own failure signal (a line starting `NO-` or
+    `UNKNOWN-` or `DEAD-`), so the contract between them is one line of output
+    rather than an exit code alone.
+    """
+    script = cfg.get("ops", "library_pages", "")
+    if not script:
+        return []
+    p = cfg.root / script
+    if not p.is_file():
+        return [f"E313 ops.library_pages names missing `{script}`"]
+    r = sh(cfg.root, "bash", script)
+    # Every failure signal the script can print. Listed rather than prefix-matched
+    # so a NEW check in the script fails loudly here instead of silently not
+    # gating (the same trap E312 documents).
+    bad = ("NO-SOURCE", "NO-OWNS", "NO-NOTFOR", "NO-INTENTION", "UNKNOWN-TOOL", "DEAD-LINK")
+    unknown = [ln for ln in r.splitlines() if ln[:2].isupper() and "  " in ln[:14]
+               and ln.split("  ")[0] not in ("library-check:", "INFO", "NOTE")]
+    out = [f"E313 {ln}" for ln in r.splitlines() if ln.startswith(bad)]
+    # A line the script prints that this list does not recognise is itself a defect
+    # in the gate: it would otherwise pass unnoticed.
+    for ln in unknown:
+        if not ln.startswith(bad) and "  " in ln and ln.split("  ")[0] not in ("library-check:",):
+            out.append(f"E313 unknown failure signal from {script}: {ln.strip()}")
+    return out
+
+
+def lint_gates_present(cfg: Cfg) -> list[str]:
+    """E314: a gate script no longer CONTAINS one of its checks.
+
+    A rebase onto a peer's reorganized tree silently drops same-region edits, and a
+    gate that loses a check still exits 0 -- so the loss is invisible. Proven twice
+    on 2026-11-17: iter-2551 (verify-library.sh reverted to a phantom-name allowlist)
+    and iter-2549 (check-doc-claims.sh lost its library tool-count block, then a wrong
+    count 106-vs-105 sat undetected). `scripts/check-gates-present.sh` asserts each
+    gate script still contains the semantic core of every check, so deletion fails
+    here instead of passing unnoticed. Like E312/E313 it RUNS the script rather than
+    reimplementing it, so the gate and the tool a human runs cannot disagree.
+    """
+    script = cfg.get("ops", "gates_present", "")
+    if not script:
+        return []
+    p = cfg.root / script
+    if not p.is_file():
+        return [f"E314 ops.gates_present names missing `{script}`"]
+    r = sh(cfg.root, "bash", script)
+    return [f"E314 {ln}" for ln in r.splitlines() if ln.startswith("MISSING-MARKER")
+            or ln.startswith("MISSING-GATE") or ln.startswith("FORBIDDEN-MARKER")]
 
 
 def misplaced_paths(cfg) -> list[str]:
@@ -997,7 +1172,7 @@ def lint_agents(cfg: Cfg) -> list[str]:
     if cfg.form("workflows")[0] == "file" and d.is_dir():
         for f in sorted(d.glob("*.md")):
             for r in rows(f):
-                if len(r) > 3 and r[1] == "in-progress" and not re.search(r"claimed-by `[A-Za-z0-9_.-]+`", r[3]):
+                if len(r) > 3 and r[1] == "in-progress" and not re.search(r"claimed-by `[A-Za-z0-9_.@-]+`", r[3]):
                     out.append(f"E008 {f.name} {r[0]}: in-progress without a well-formed claim (`genome claim`)")
     return out
 

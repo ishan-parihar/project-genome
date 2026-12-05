@@ -29,6 +29,11 @@ def _post(cfg: Cfg, aid: str, msg: str, wf=None, to=None, reply=None) -> str | N
             + (f" · → {reply}" if reply else "")
         with open(feed, "a") as f:
             f.write(f"{head} — {msg}\n")
+    # The feed's contents block is a generated zone, and the append above just
+    # invalidated it. Re-emit HERE rather than leaving it to `genome emit`: a gate
+    # that goes red on the ordinary act of posting is a gate that gets disabled,
+    # and the whole point of deriving the TOC was that a writer cannot forget it.
+    emit_ledger_tocs(cfg)
     return fid
 
 
@@ -44,6 +49,127 @@ def _board_of(cfg: Cfg, item: str) -> Path:
         if find_row(f, item):
             return f
     die(f"no workflow board holds `{item}` — `genome wf list`")
+
+
+def _board_of_or_none(cfg: Cfg, item: str) -> Path | None:
+    d = cfg.coord(cfg.path("workflows"))
+    for f in sorted(d.glob("*.md")) if d.is_dir() else []:
+        if find_row(f, item):
+            return f
+    return None
+
+
+CLAIM_ROW = re.compile(r"^\|\s*`?([^`|]+?)`?\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*$")
+CLAIM_HEADER = ("| item | agent | paths | since |\n"
+                "|---|---|---|---|\n")
+
+
+def _claims_path(cfg: Cfg) -> Path:
+    """The path-scope claim ledger. It lives beside the boards in the coordination
+    home so one flock'd inode holds every claim in the fleet (see coord_root)."""
+    return cfg.coord(cfg.path("workflows")).parent / "claims.md"
+
+
+def _claims(cfg: Cfg) -> list[dict]:
+    p = _claims_path(cfg)
+    if not p.is_file():
+        return []
+    rows = []
+    for line in read(p).splitlines():
+        m = CLAIM_ROW.match(line.strip())
+        if not m or m.group(1).strip() in ("item", "---"):
+            continue
+        rows.append({"item": m.group(1).strip(), "agent": m.group(2).strip(),
+                     "paths": [x.strip() for x in m.group(3).split(",") if x.strip()],
+                     "since": m.group(4).strip()})
+    return rows
+
+
+def _write_claims(cfg: Cfg, rows: list[dict]) -> None:
+    p = _claims_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(
+        f"| {r['item']} | {r['agent']} | {', '.join(r['paths'])} | {r['since']} |\n"
+        for r in rows)
+    p.write_text(CLAIM_HEADER + body)
+
+
+def _paths_conflict(a: str, b: str) -> bool:
+    """Two scopes overlap when one names the other's file or sits above it."""
+    a, b = a.rstrip("/"), b.rstrip("/")
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _claim_paths(cfg: Cfg, args, aid: str) -> None:
+    """Claim an item that no board holds, against the files it will touch.
+
+    MEASURED 2026-11-14: `claim` died with 'no workflow board holds X' for any
+    slice that is not already a board row, so the coordination step was unavailable
+    to exactly the work that had not been planned onto a board — an agent either
+    edited unclaimed files or spent the turn inventing a board row. A claim is a
+    promise about FILES, so it can be made against files.
+    """
+    paths = [p.strip() for p in (args.paths or []) if p.strip()]
+    if args.release:
+        rows = _claims(cfg)
+        kept = [r for r in rows if not (r["item"] == args.item and r["agent"] == aid)]
+        if len(kept) == len(rows):
+            die(f"`{args.item}` is not claimed by you on the path ledger")
+        _write_claims(cfg, kept)
+        _post(cfg, aid, f"released the path claim on `{args.item}`")
+        print(f"{args.item}: path claim released")
+        return
+    if not paths:
+        die(f"`{args.item}` has no board row and no --paths: name the files it will "
+            f"touch, or put it on a board (`genome wf list`)")
+
+    rows = [r for r in _claims(cfg) if r["item"] != args.item]
+    for r in rows:
+        if r["agent"] == aid:
+            continue
+        clash = sorted({p for p in paths for q in r["paths"] if _paths_conflict(p, q)})
+        if clash:
+            die(f"{', '.join(clash)} is claimed by {r['agent']} for `{r['item']}` — "
+                f"post to the feed or take another slice", ERR)
+
+    now_ = subprocess.run(["date", "-u", "+%Y-%m-%d %H:%M"], capture_output=True,
+                          text=True).stdout.strip() or "unknown"
+    rows.append({"item": args.item, "agent": aid, "paths": paths, "since": now_})
+    _write_claims(cfg, rows)
+    _post(cfg, aid, f"claiming `{args.item}` on paths {', '.join(paths)}")
+    print(f"{args.item}: claimed by {aid} on {', '.join(paths)}")
+    print(f"  release with: genome claim \"{args.item}\" --release")
+
+
+ITER_RE = re.compile(r"\biter-(\d+)\b")
+
+
+def cmd_label(args) -> None:
+    """Print the next free iteration label, read from origin/main.
+
+    MEASURED 2026-11-14: this was hand-computed before every push, and the hand
+    computation raced. Four renumbers in one session came from reading a stale top
+    or from a peer taking the number between the read and the push. origin/main is
+    the only numbering authority (AGENTS.md "Iteration Numbering"), so the number
+    is read from git, not worked out by a human under time pressure.
+
+    Runs git in the CURRENT directory: the command needs no genome config, so it
+    works from any subdirectory of the tree, including a linked worktree.
+    """
+    if args.fetch:
+        subprocess.run(["git", "fetch", "origin", "--quiet"], capture_output=True, text=True)
+    raw = subprocess.run(["git", "log", "origin/main", "--format=%s"],
+                         capture_output=True, text=True)
+    if raw.returncode:
+        die(f"cannot read origin/main ({raw.stderr.strip() or 'unknown git error'}) — "
+            f"run `git fetch origin` first", ERR)
+    nums = [int(m.group(1)) for line in raw.stdout.splitlines()
+            if (m := ITER_RE.search(line))]
+    if not nums:
+        die("no iter-N label in origin/main's subjects — wrong repo, or the numbering "
+            "convention changed", ERR)
+    top = max(nums)
+    print(f"iter-{top}" if args.top else f"iter-{top + 1}")
 
 
 def cmd_wf(args) -> None:
@@ -112,7 +238,10 @@ def cmd_unclaim(args) -> None:
 def cmd_claim(args) -> None:
     cfg = find_cfg()
     cfg.need("agents")
-    p = _board_of(cfg, args.item)
+    p = _board_of_or_none(cfg, args.item)
+    if p is None:
+        _claim_paths(cfg, args, agent_identity(cfg, args))
+        return
     aid = agent_identity(cfg, args)
     ttl = cfg.get("agents", "claim_ttl_minutes", 120)
     with Guarded(p):

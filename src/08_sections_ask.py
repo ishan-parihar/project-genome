@@ -1,6 +1,62 @@
 import sys
 # ---------------------------------------------------------------- sections / ask
 
+LEDGER_ENTRY_RE = re.compile(r"^- \*\*(?P<id>\[[A-Za-z]?\d+\])?\**\s*"
+                             r"(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|"
+                             r"\d{4}-\d{2}-\d{2})(?P<rest>.*)")
+LEDGER_AGENT_RE = re.compile(r"\s*·\s*`(?P<agent>[^`]+)`")
+
+
+def ledger_toc(cfg: Cfg) -> list[tuple[Path, str]]:
+    """(file, zone name) for each append-only ledger whose table of contents is DERIVED.
+
+    An append-only ledger is the one kind of doc a hand-written TOC cannot serve:
+    every entry adds a line, so a manual contents block is stale the moment the
+    next `genome log` runs, and a stale TOC is worse than none because a reader
+    trusts it. `core.ledger_tocs` names the files; `genome emit` regenerates each
+    zone from the entries themselves, so the contents cannot drift from the log.
+    """
+    out = []
+    for rel in cfg.get("core", "ledger_tocs", []):
+        p = cfg.root / rel
+        if p.is_file():
+            out.append((p, f"ledger-toc:{rel}"))
+    return out
+
+
+def render_ledger_toc(cfg: Cfg, path: Path) -> str:
+    """One row per entry: when, its feed id (feed only), the agent, and its subject.
+
+    The subject is the entry's own first clause. Both ledgers write
+    `- **<ts>** · `<agent>` — <subject>: <body>`, so the text before the first
+    `: ` after the em dash is the unit of work's name. A reader scanning for a
+    session needs the date and the subject, never the body — which is what
+    `genome ask` is for.
+    """
+    rows = []
+    for ln in read(path).splitlines():
+        m = LEDGER_ENTRY_RE.match(ln)
+        if not m:
+            continue
+        rest = m.group("rest").lstrip("*")  # the `**` that closes the bold timestamp
+        who = LEDGER_AGENT_RE.match(rest)
+        clause = rest.split(" — ", 1)[1] if " — " in rest else rest
+        subj = " ".join(clause.split(": ", 1)[0].split())[:110]
+        fed = m.group("id").strip("[]") if m.group("id") else "—"
+        rows.append(f"| `{m.group('ts')}` | {fed} "
+                    f"| {('`' + who.group('agent') + '`') if who else '—'} | {subj} |")
+    return "\n".join(["| When | Id | Agent | Entry |", "|---|---|---|---|"] + rows) + "\n"
+
+
+def emit_ledger_tocs(cfg: Cfg) -> list[str]:
+    """Regenerate every configured ledger's TOC zone. Returns the paths that moved."""
+    changed = []
+    for p, name in ledger_toc(cfg):
+        if write_zone(p, name, render_ledger_toc(cfg, p)):
+            changed.append(cfg.rel(p))
+    return changed
+
+
 def sections(path: Path) -> list[tuple[str, int, int, str]]:
     """(heading, start, end, body) per markdown section; code fences respected, generated zone bodies blanked."""
     return md_sections(blank_zones(read(path)), path.name)

@@ -188,6 +188,9 @@ def cmd_log(args) -> None:
             if need_nl:
                 f.write("\n")
             f.write(line + "\n")
+    # Same reason as `_post`: the worklog's contents block is generated, so the
+    # append that invalidates it is the append that must refresh it.
+    emit_ledger_tocs(cfg)
     print(f"worklog: appended ({cfg.rel(wl)})" + (f" ({len(args.body)} chars of body)" if args.body else ""))
 
 

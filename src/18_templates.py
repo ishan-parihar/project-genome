@@ -11,6 +11,7 @@ def genome_toml(mods: list[str], gate: str) -> str:
     out += ["", "[core]", f'gate = "{gate}"            # build/test gate run by `genome close`',
             'worklog_form = "file"      # or "numbered" (worklog = a directory of NNNN-date-slug.md + INDEX.md)',
             'archive_form = "flat"      # or "generations" (archive/<generation>/ + README manifest, no tombstones)',
+            'ledger_tocs = []           # append-only ledgers whose TOC is a GENERATED zone (`genome emit`)',
             "living_plans = []          # plans that evolve (phase rows, a 'Resume here' section)",
             '# resume = "docs/plans/<living-plan>.md#Resume here"   # what `genome wake` shows',
             "budgets = {}               # e.g. { \"AGENTS.md\" = 60000 } — bytes; entry surfaces stay cheap to read",
@@ -31,6 +32,9 @@ def genome_toml(mods: list[str], gate: str) -> str:
                 "code_roots = []            # files whose mentions make code live (bin/, tests/, ...)",
                 'bulk_globs = ["*.parquet", "*.pkl", "*.npz"]', "max_bytes = 5000000",
                 'secrets = []               # e.g. [".env:API_KEY", "~/.config/x/token"] — scanned in diffs, never printed',
+                'coverage_surfaces = []     # docs whose TEXT is the coverage surface (E311)',
+                'coverage_units = []        # code globs; every unit\'s stem must appear in a surface',
+                'coverage_exempt = []       # units with no doc, each with the reason in a comment',
                 '# jobs = "bin/jobs status"   # shown by `genome wake`']
     return "\n".join(out) + "\n"
 

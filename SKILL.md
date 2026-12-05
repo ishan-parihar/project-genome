@@ -226,7 +226,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` |
 | ops | `secrets` (plus the ops lint gates) |
 | integrity | (no commands: it adds the app/docs/dir lint checks under `--only integrity`) |
-| agents | `wf new\|add\|list` `claim` `done` `unclaim` `claim-register` `post` `feed` |
+| agents | `wf new\|add\|list` `claim` `done` `unclaim` `claim-register` `label` `post` `feed` |
 | kinds | `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
 | blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
 | index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `place "<text>"` `atlas [--path P] [--depth N]` |

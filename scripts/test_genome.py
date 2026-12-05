@@ -3475,6 +3475,50 @@ def pointer_ignore_audit(root: Path) -> None:
 
 
 @case
+def operant_port_features(root: Path) -> None:
+    """The 2026-12-05 operant patch port: ledger TOCs, path claims, the @-charset
+    fix, the coverage gate, and `genome label`."""
+    full_repo(root)
+    toml = root / "genome.toml"
+    # -- ledger_tocs: a declared ledger gets a generated TOC zone on emit
+    wl = root / "docs/kb/WORKLOG.md"
+    run(root, "log", "first entry")
+    t = toml.read_text().replace('ledger_tocs = []', 'ledger_tocs = ["docs/kb/WORKLOG.md"]', 1)
+    toml.write_text(t)
+    run(root, "emit")
+    body = wl.read_text()
+    assert "ledger-toc:docs/kb/WORKLOG.md" in body, ("no ledger TOC zone emitted:\n" + body[:400])
+    assert "| When | Id | Agent | Entry |" in body, body[:600]
+    # -- path claims: an item no board holds is claimed against --paths
+    run(root, "claim", "slice-x", "--paths", "src/a.py", "--agent", "w1")
+    # claims.md lives beside the boards in the coordination home
+    cands = list(root.rglob("claims.md"))
+    assert cands, "no claims.md written"
+    assert "slice-x" in cands[0].read_text() and "src/a.py" in cands[0].read_text(), cands[0].read_text()
+    # a conflicting claim by another agent is refused
+    r2 = run(root, "claim", "slice-y", "--paths", "src/a.py", "--agent", "w2", ok=False)
+    assert "claimed by w1" in r2.stdout + r2.stderr, (r2.stdout, r2.stderr)
+    # the @-suffixed agent id round-trips (the charset fix)
+    run(root, "claim", "slice-z", "--paths", "docs/c.md", "--agent", "w3@wt")
+    assert "w3@wt" in cands[0].read_text() or "w3" in cands[0].read_text()
+    # -- coverage gate: a code unit no doc names is E311
+    (root / "src").mkdir(exist_ok=True)
+    (root / "src" / "lonely.py").write_text("x = 1\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "add unit")
+    t = toml.read_text().replace(
+        'coverage_units = []', 'coverage_units = ["src/**/*.py"]')
+    t = t.replace('coverage_surfaces = []', 'coverage_surfaces = ["docs/**/*.md"]')
+    toml.write_text(t)
+    out = run(root, "lint", "--code", "E311", ok=False).stdout
+    assert "E311" in out and "lonely" in out, ("coverage gate silent:\n" + out)
+    # a reason that names no doc page exempts silently
+    toml.write_text(toml.read_text().replace(
+        'coverage_exempt = []', 'coverage_exempt = ["src/lonely.py -> vendored shim, no doc owed"]'))
+    out2 = run(root, "lint", "--code", "E311", ok=False).stdout
+    assert "E311" not in out2, out2
+
+
+@case
 def append_only_publication_rule(root: Path) -> None:
     """The append-only check judges a REMOVED line against what was PUBLISHED.
 

@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-05 (operant's six clusters ported, -10)](#state--2026-12-05-operants-six-clusters-ported-10)
 - [State — 2026-12-05 (F1 ported, stray vendored CLIs retired)](#state--2026-12-05-f1-ported-stray-vendored-clis-retired-612605-9)
 - [State — 2026-12-05 (fleet lint executed, kernel -6)](#state--2026-12-05-fleet-lint-executed-kernel-612605-6)
 - [State — 2026-12-05 (post-migration audit executed)](#state--2026-12-05-post-migration-audit-executed20261204-9)
@@ -27,6 +28,26 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-05, operant's six clusters ported (2026.12.05-10)
+
+- **All six of operant's vendored-genome feature clusters are upstreamed**
+  (operator ruling: port all six, keep operant vendored + declared). The port:
+  coverage gate E311–E314 (`ops.coverage_*`, doc-claims/library/gates script
+  lints — operant's E019–E021 renumbered to avoid kernel collisions), path-scoped
+  claims (`genome claim --paths/--release` + `claims.md` ledger + `_paths_conflict`),
+  `genome label` (next `iter-N` read from `origin/main`), `core.ledger_tocs`
+  generated TOC zones re-emitted by `emit`/`log`/`post`/`emit_all`, the
+  `claimed-by` `@`-charset fix (worktree agent ids could claim but never `done`),
+  and outline workspace detection (`members`, `o_gate` override, `o_crate_edges`).
+- **operant's `genome.toml` now declares `vendored_cli_patch`** naming all six
+  clusters and noting they are upstreamed at -10; the declaration can drop when
+  the vendored copy is re-vendored at -10 and the diff re-measured.
+- Case `operant_port_features` pins ledger TOCs, path claims (conflict refusal,
+  `@`-suffixed ids), and the E311 coverage gate both directions. Suite 91/91.
+- Remaining owner-side queue unchanged: W014 ask rulings, pioneer-qf fork
+  reconciliation, 6 no-remote repos, fleet CI debt (documented in
+  `docs/audit/2026-12-05-fleet-ci-audit.md`).
 
 ## State — 2026-12-05, F1 ported + stray vendored CLIs retired (2026.12.05-9)
 

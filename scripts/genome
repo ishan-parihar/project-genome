@@ -161,7 +161,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.05-9"
+VERSION = "2026.12.05-10"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -238,7 +238,7 @@ CONFIG_KEYS = {
     "drift": {"mode", "paths", "warn_until"},
     "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist",
              "context_bytes", "context_for", "dated_pattern",
-             "emitters", "evidence_roots", "gate", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
+             "emitters", "evidence_roots", "gate", "ledger_tocs", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
              "resume_lines", "toc_lines", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
              "worklog_index", "worklog_width"},
     "agents": {"claim_ttl_minutes"},
@@ -248,7 +248,8 @@ CONFIG_KEYS = {
             "max_bytes", "owner_exempt", "owner_globs", "py_paths", "secrets", "root_files", "dir_suffixes",
             "dir_requires", "dir_globs", "stale_terms", "stale_exempt", "external_ok",
             "dir_name_patterns", "dir_name_exempt", "dir_roles", "max_flat_files", "forbid_db_tracked",
-            "doc_dup_threshold"},
+            "doc_dup_threshold", "coverage_surfaces", "coverage_units", "doc_claims",
+            "library_pages", "gates_present", "coverage_exempt", "coverage_label"},
     # `app` is the language-agnostic application/system-integrity declaration. A repo
     # writes what its toolchain IS (python, cargo, npm...) and genome runs the check
     # that toolchain defines, instead of the operator hand-writing one shell string
@@ -262,7 +263,7 @@ CONFIG_KEYS = {
     # --reviewed`; a `custom.<name>` table extends the registry without forking the CLI.
     "project": {"surfaces", "state", "custom"},
     "docs": {"required", "sections", "max_lines", "min_lines", "require_toc"},
-    "outline": {"zones"},
+    "outline": {"zones", "gate"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
@@ -737,7 +738,14 @@ class Register:
 
 def claim_holder(cell: str) -> str | None:
     """Who holds the claim noted in a notes cell, or None."""
-    m = re.search(r"claimed-by `?([A-Za-z0-9_.-]+)", cell)
+    # The id charset must be the one `agent_identity` can produce: a checkout
+    # DISAMBIGUATED agent id carries an `@<checkout>` suffix, and the old
+    # charset stopped at the `@`, so the holder of a claim was read as the
+    # bare agent name while the identity was the suffixed one. Every
+    # checkout-disambiguated agent (every worktree agent in this fleet) could
+    # therefore CLAIM an item and never finish it -- `genome done` refused its
+    # own claim as somebody else's (2026-11-12, iter-2198).
+    m = re.search(r"claimed-by `?([A-Za-z0-9_.@-]+)", cell)
     return m.group(1) if m else None
 
 
@@ -966,6 +974,17 @@ def o_src(root: Path) -> tuple[list[str], str]:
                 out.append(d)
     cargo = root / "Cargo.toml"
     if cargo.is_file():
+        # A WORKSPACE root declares no `name`; its members are the source. Reading only
+        # `name` here reported a workspace's sources as the conventional `crates/`
+        # dir (true by luck) while `o_wiring` then treated a 20-file frontend subfolder as
+        # "the local module set" and emitted 30 edges between i18n files as the repo's
+        # internal wiring. A workspace is read from its members, never from a name it does not have.
+        members = re.search(r'^\s*members\s*=\s*\[([^\]]*)\]', read(cargo), re.M | re.S)
+        if members:
+            for m in re.findall(r'"([^"]+)"', members.group(1)):
+                if (root / m).is_dir() and m not in out:
+                    out.append(m)
+            return out, ""
         n = re.search(r'^\s*(?:name|path)\s*=\s*"([^"]+)"', read(cargo), re.M)
         if n and (root / n.group(1)).is_dir() and n.group(1) not in out:
             out.append(n.group(1))
@@ -993,7 +1012,9 @@ def o_size(root: Path, src: list[str]) -> list[tuple[str, int]]:
     return sorted(n.items(), key=lambda kv: -kv[1])
 
 
-def o_gate(root: Path) -> str:
+def o_gate(root: Path, cfg: Cfg | None = None) -> str:
+    if cfg is not None and cfg.get("outline", "gate"):
+        return str(cfg.get("outline", "gate"))
     m = re.search(r'^\s*gate\s*=\s*"([^"]+)"', read(root / "genome.toml"), re.M)  # the KB's own setting first
     if m:
         return m.group(1)
@@ -1044,6 +1065,45 @@ def o_wiring(root: Path, src: list[str]) -> list[tuple[str, str]]:
     return sorted(edges)
 
 
+def o_crate_edges(root: Path, src: list[str]) -> list[tuple[str, str, str]]:
+    """Manifest-declared workspace edges (crate A -> crate B, " (optional)" marker).
+
+    A workspace's internal wiring is a fact its MEMBERS declare: each member names the
+    siblings it depends on. (`o_wiring` walks ONE tree for `use`/`import` lines, which
+    for a multi-crate workspace answers a different question and, before this, answered
+    it about a frontend subfolder.) Resolution is by crate NAME through
+    `[workspace.dependencies]`/member `[dependencies]`, so a renamed directory cannot
+    silently break the row: an unresolvable path dep is skipped, never guessed.
+    """
+    def crate_name(path: str) -> str:
+        m = re.search(r'^\s*name\s*=\s*"([^"]+)"', read(root / path / "Cargo.toml"), re.M)
+        return m.group(1) if m else Path(path).name
+    names = {crate_name(s): s for s in src}
+    edges: dict[tuple[str, str], str] = {}
+    for s in src:
+        text = read(root / s / "Cargo.toml")
+        for block in re.findall(r'^\[dependencies\](.*?)(?:^\[[a-z]|\Z)', text, re.M | re.S):
+            for line in block.splitlines():
+                m = re.match(r'\s*([A-Za-z0-9_-]+)(\.workspace\s*=\s*true|\s*=\s*(.*))', line)
+                if not m or m.group(1) not in names or names[m.group(1)] == s:
+                    continue
+                spec = m.group(2) + (m.group(3) or "")
+                # THREE declaration forms live in this tree: `x = { path = ".." }`,
+                # `x = { workspace = true }` and the bare dotted `x.workspace = true`.
+                # The workspace-inherited two are resolved through the root's
+                # `[workspace.dependencies]`, so a member cannot claim an edge the
+                # root does not define. Reading only the first form dropped four of
+                # the seven edges, including the only one into the plugin host.
+                inherited = 'workspace = true' in spec
+                if 'path' in spec or (inherited and re.search(
+                        rf'^\s*{re.escape(m.group(1))}\s*=\s*\{{[^}}]*path', read(root / "Cargo.toml"), re.M)):
+                    key = (f"{s}/", f"{names[m.group(1)]}/")
+                    # An optional dep is wired only when its feature is on; the row
+                    # says so rather than reading as unconditional.
+                    edges[key] = " (optional)" if 'optional = true' in spec else ""
+    return [(a, b, mark) for (a, b), mark in sorted(edges.items())]
+
+
 def outline_body(cfg: Cfg) -> str:
     """Derived facts, and nothing that changes without the facts changing.
 
@@ -1059,6 +1119,7 @@ def outline_body(cfg: Cfg) -> str:
     src, entry = o_src(r)
     deps = o_deps(r)
     edges = o_wiring(r, src)
+    crate_edges = o_crate_edges(r, src) if len(src) > 1 else []
     L = ["**Generated by `genome outline` from the tree. Facts only — how the parts fit "
          "together is in `docs/OUTLINE.md`.**", "",
          f"### Language and layout — read from `{ev}`, not from the directory name", "",
@@ -1069,11 +1130,30 @@ def outline_body(cfg: Cfg) -> str:
          "| language | files |", "|---|---|"]
     L += [f"| {l} | {n} |" for l, n in o_size(r, src)] or ["| — | none found |"]
     L += ["", f"### Gate — `{cfg.paths['agents']}` declares it, or it is probed from the manifest", "",
-          "```", o_gate(r), "```", ""]
+          "```", o_gate(r, cfg), "```", ""]
     L += ["### Dependencies — direct, from the manifests", "", "| package |", "|---|"]
-    L += [f"| `{d}` |" for d in deps] or ["| none declared |"]
+    if deps:
+        L += [f"| `{d}` |" for d in deps]
+    elif (r / "Cargo.toml").is_file():
+        L += ["| not derivable — a workspace root declares its deps under "
+              "`[workspace.dependencies]`, which this probe does not read |"]
+    else:
+        L += ["| none declared |"]
     L += ["", "### Wiring — one row per internal import edge", "", "| from | to |", "|---|---|"]
-    L += [f"| `{a}` | `{b}` |" for a, b in edges] or ["| — | no internal edges |"]
+    if edges:
+        L += [f"| `{a}` | `{b}` |" for a, b in edges]
+    elif crate_edges:
+        L += [f"| `{a}` | `{b}`{opt} |" for a, b, opt in crate_edges]
+        L += ["", "Scope: manifest-declared edges between workspace members (crate → "
+              "crate). The `use`-line walker reads one tree and is not reported for a "
+              "multi-member workspace, where the manifests are the fact."]
+    elif len(src) > 1:
+        # Several source dirs with no edges is not "no imports": the walker reads ONE
+        # tree, so it reports the fact it measured and the trees it did not.
+        L += [f"| not derivable — the walker reads `{src[0]}/` only; "
+              "`" + "`, `".join(d + "/" for d in src[1:]) + "` was not scanned |"]
+    else:
+        L += ["| — | no internal edges |"]
     return "\n".join(L) + "\n"
 
 
@@ -1435,6 +1515,62 @@ def render_worklog_index(cfg: Cfg) -> str:
 
 import sys
 # ---------------------------------------------------------------- sections / ask
+
+LEDGER_ENTRY_RE = re.compile(r"^- \*\*(?P<id>\[[A-Za-z]?\d+\])?\**\s*"
+                             r"(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|"
+                             r"\d{4}-\d{2}-\d{2})(?P<rest>.*)")
+LEDGER_AGENT_RE = re.compile(r"\s*·\s*`(?P<agent>[^`]+)`")
+
+
+def ledger_toc(cfg: Cfg) -> list[tuple[Path, str]]:
+    """(file, zone name) for each append-only ledger whose table of contents is DERIVED.
+
+    An append-only ledger is the one kind of doc a hand-written TOC cannot serve:
+    every entry adds a line, so a manual contents block is stale the moment the
+    next `genome log` runs, and a stale TOC is worse than none because a reader
+    trusts it. `core.ledger_tocs` names the files; `genome emit` regenerates each
+    zone from the entries themselves, so the contents cannot drift from the log.
+    """
+    out = []
+    for rel in cfg.get("core", "ledger_tocs", []):
+        p = cfg.root / rel
+        if p.is_file():
+            out.append((p, f"ledger-toc:{rel}"))
+    return out
+
+
+def render_ledger_toc(cfg: Cfg, path: Path) -> str:
+    """One row per entry: when, its feed id (feed only), the agent, and its subject.
+
+    The subject is the entry's own first clause. Both ledgers write
+    `- **<ts>** · `<agent>` — <subject>: <body>`, so the text before the first
+    `: ` after the em dash is the unit of work's name. A reader scanning for a
+    session needs the date and the subject, never the body — which is what
+    `genome ask` is for.
+    """
+    rows = []
+    for ln in read(path).splitlines():
+        m = LEDGER_ENTRY_RE.match(ln)
+        if not m:
+            continue
+        rest = m.group("rest").lstrip("*")  # the `**` that closes the bold timestamp
+        who = LEDGER_AGENT_RE.match(rest)
+        clause = rest.split(" — ", 1)[1] if " — " in rest else rest
+        subj = " ".join(clause.split(": ", 1)[0].split())[:110]
+        fed = m.group("id").strip("[]") if m.group("id") else "—"
+        rows.append(f"| `{m.group('ts')}` | {fed} "
+                    f"| {('`' + who.group('agent') + '`') if who else '—'} | {subj} |")
+    return "\n".join(["| When | Id | Agent | Entry |", "|---|---|---|---|"] + rows) + "\n"
+
+
+def emit_ledger_tocs(cfg: Cfg) -> list[str]:
+    """Regenerate every configured ledger's TOC zone. Returns the paths that moved."""
+    changed = []
+    for p, name in ledger_toc(cfg):
+        if write_zone(p, name, render_ledger_toc(cfg, p)):
+            changed.append(cfg.rel(p))
+    return changed
+
 
 def sections(path: Path) -> list[tuple[str, int, int, str]]:
     """(heading, start, end, body) per markdown section; code fences respected, generated zone bodies blanked."""
@@ -2234,6 +2370,9 @@ def lint_core(cfg: Cfg) -> list[str]:
     out += lint_seed(cfg)  # the declared project contract: core, not integrity, so a
                            # repo that names its surfaces is checked with core alone
     out += lint_outward(cfg)
+    out += lint_doc_claims(cfg)
+    out += lint_library_pages(cfg)
+    out += lint_gates_present(cfg)
     return out
 
 
@@ -2476,6 +2615,7 @@ def lint_ops(cfg: Cfg) -> list[str]:
         out += [f"E304 {f} is reachable from no live surface — archive it or cite it from its owner" for f in
                 sorted(set(code) - seen)]
     out += lint_external(cfg)
+    out += lint_coverage(cfg)
     # tracked bulk
     bulk, big = cfg.get("ops", "bulk_globs", []), cfg.get("ops", "max_bytes", 0)
     allow = set(cfg.get("ops", "bulk_allow", []))
@@ -2508,6 +2648,177 @@ def lint_external(cfg: Cfg) -> list[str]:
                 out.append(f"E307 {f} is a symlink out of the repo (-> {os.readlink(cfg.root / f)}): vendor it, "
                            "remove it, or list it in ops.external_ok")
     return out
+
+
+def files_of_units(cfg: Cfg, globs_: list[str]) -> list[str]:
+    """Tracked files matching the coverage-unit globs. A unit is one source file:
+    the lexical name a doc must carry is its stem (`agent/run.rs` -> `run`)."""
+    out = []
+    for f in tracked(cfg):
+        if any(gmatch(f, g, cfg) for g in globs_):
+            out.append(f)
+    return sorted(out)
+
+
+def cites(body: str, rel: str, name: str) -> bool:
+    """Does this page REALLY cite the unit? A full repo path, or the module
+    token as its own word. Deliberately not a bare substring: `space` is an
+    English word, so `space in body` passes for a page that never mentions
+    `space.rs`. Measured 2026-11-17: 267 of 926 units passed that way."""
+    if rel in body:
+        return True
+    token = name + ".rs"
+    return re.search(rf"(?<![A-Za-z0-9_]){re.escape(token)}(?![A-Za-z0-9_])", body) is not None
+
+
+def lint_coverage(cfg: Cfg) -> list[str]:
+    """E311: every code unit is named by at least one doc in `ops.coverage_surfaces`.
+
+    A mechanism library's real failure mode is SILENT: a page goes stale, or a new
+    subsystem ships and nobody writes its page, and nothing anywhere says so. The
+    ownership map (`E301`) only asks whether a doc is LISTED; this asks the other
+    direction — whether a code unit is COVERED — which is the half a reader feels.
+    The rule is deliberately lexical (the unit's name appears in the doc), because
+    a semantic "is this documented well enough" check cannot be a gate; depth is a
+    reviewer's judgement, existence is mechanical.
+    """
+    surfaces = cfg.get("ops", "coverage_surfaces", [])
+    units = cfg.get("ops", "coverage_units", [])
+    if not surfaces or not units:
+        return []
+    # Rows are "<path> -> <reason>" (2026-11-17 iter-2554): the reason lives
+    # INSIDE the string so the gate can check it. The old trailing-comment form
+    # was unreadable by any gate, so its "owned by X" claims went unverified.
+    exempt = {row.split("->", 1)[0].strip() for row in cfg.get("ops", "coverage_exempt", [])}
+    # 2026-11-17 iter-2554: an exemption REASON is a claim, so it is checked.
+    # The original rows said "owned by docs/library/X.md" while X never named
+    # the unit -- 18 rows of unauditable paperwork, exactly what genome.toml's
+    # own comment forbids ("an exemption nobody audits is an E311 false
+    # negative with better manners"). Rule: if the reason names a library page,
+    # that page must really contain the unit, or the exemption is a lie.
+    reason_by_unit: dict[str, str] = {}
+    for row in cfg.get("ops", "coverage_exempt", []):
+        if "->" in row:
+            unit, why = row.split("->", 1)
+            reason_by_unit[unit.strip()] = why.strip()
+    label = cfg.get("ops", "coverage_label", "docs")
+    docs = {cfg.rel(p): read(p) for p in cfg.globs(surfaces) if (cfg.root / p).is_file()}
+    if not docs:
+        return [f"E311 ops.coverage_surfaces matches no file — the coverage gate has nothing to read"]
+    out = []
+    for rel in files_of_units(cfg, units):
+        name = Path(rel).stem
+        if rel in exempt:
+            why = reason_by_unit.get(rel, "")
+            named = [p for p in docs if p in why]
+            # The lexical unit a reader looks for is the COMMAND for a CLI
+            # wrapper (`cmd_auth.rs` is found as `auth`, its command name), and
+            # the module stem for everything else. Comparing `cmd_auth` against
+            # the page is the wrong string: cli-surface.md documents the command.
+            probe = name[4:] if name.startswith("cmd_") else name
+            if named and not any(probe in docs[p] for p in named):
+                out.append(f"E311 {rel} is exempt as 'owned by {named[0]}' but that page never names "
+                           f"`{name}` — put the unit in the page or fix the exemption reason")
+            continue
+        if is_archived(cfg, rel):
+            continue
+        # 2026-11-17 iter-2556: a BARE STEM is not a citation. The original
+        # check was `name in body`, so `space.rs` passed because "space" is an
+        # English word and `parse.rs` passed because "parse" appears in prose --
+        # MEASURED: 267 of 926 units passed that way, on coincidence. A citation
+        # is now the full repo path, or the module token as its own backticked
+        # word (`gateway_session.rs`), which is what a reader would search for.
+        if not any(cites(body, rel, name) for body in docs.values()):
+            out.append(f"E311 {rel} is named by no {label} page — cite its path or "
+                       f"`{name}.rs`, or add it to ops.coverage_exempt with the reason")
+    return out
+
+
+def lint_doc_claims(cfg: Cfg) -> list[str]:
+    """E312: a doc's DERIVED claim about the code disagrees with the code.
+
+    A prose inventory of the code drifts in both directions — it keeps entries that
+    were deleted and misses entries that were added — and reading the list and
+    judging it "looks right" is how that happens (the reason
+    `scripts/check-doc-claims.sh` exists at all). That script has been right and
+    UNRUN for weeks: it is wired only into the slow `self-test.sh`, so the drift it
+    detects sat in `AGENTS.md` until something ran it by hand. Measured 2026-11-17:
+    `CLI (52 command variants)` against 53 in the `Commands` enum, the list missing
+    `continue`, and `66 TUI modules (328 .rs files)` against 68 and 342.
+
+    This runs the SAME script rather than reimplementing its derivations, so there is
+    one authority for each claim instead of two that can disagree. `ops.doc_claims`
+    names it; a repo without one simply has no such gate.
+    """
+    script = cfg.get("ops", "doc_claims", "")
+    if not script:
+        return []
+    p = cfg.root / script
+    if not p.is_file():
+        return [f"E312 ops.doc_claims names missing `{script}`"]
+    r = sh(cfg.root, "bash", script)
+    return [f"E312 {ln}" for ln in r.splitlines() if ln.startswith("DRIFT")]
+
+
+def lint_library_pages(cfg: Cfg) -> list[str]:
+    """E313: a library page breaks its own internal contract.
+
+    E303 catches a stale PATH, and E312 catches a wrong COUNT, but neither notices
+    that a page lost its `Source:` header, dropped its `Owns:` / `Not for:`
+    boundary, broke a sibling link, or put a tool name in a heading that no module
+    registers. Those four are the library's whole promise to a reader -- "this page
+    owns this question, and the symbols it names are real" -- and before this gate
+    they were checkable only by reading all 35 pages one at a time.
+
+    Like E312, this runs the script that already implements the checks rather than
+    reimplementing them, so the gate and the tool a human runs cannot disagree.
+    The script decides its own failure signal (a line starting `NO-` or
+    `UNKNOWN-` or `DEAD-`), so the contract between them is one line of output
+    rather than an exit code alone.
+    """
+    script = cfg.get("ops", "library_pages", "")
+    if not script:
+        return []
+    p = cfg.root / script
+    if not p.is_file():
+        return [f"E313 ops.library_pages names missing `{script}`"]
+    r = sh(cfg.root, "bash", script)
+    # Every failure signal the script can print. Listed rather than prefix-matched
+    # so a NEW check in the script fails loudly here instead of silently not
+    # gating (the same trap E312 documents).
+    bad = ("NO-SOURCE", "NO-OWNS", "NO-NOTFOR", "NO-INTENTION", "UNKNOWN-TOOL", "DEAD-LINK")
+    unknown = [ln for ln in r.splitlines() if ln[:2].isupper() and "  " in ln[:14]
+               and ln.split("  ")[0] not in ("library-check:", "INFO", "NOTE")]
+    out = [f"E313 {ln}" for ln in r.splitlines() if ln.startswith(bad)]
+    # A line the script prints that this list does not recognise is itself a defect
+    # in the gate: it would otherwise pass unnoticed.
+    for ln in unknown:
+        if not ln.startswith(bad) and "  " in ln and ln.split("  ")[0] not in ("library-check:",):
+            out.append(f"E313 unknown failure signal from {script}: {ln.strip()}")
+    return out
+
+
+def lint_gates_present(cfg: Cfg) -> list[str]:
+    """E314: a gate script no longer CONTAINS one of its checks.
+
+    A rebase onto a peer's reorganized tree silently drops same-region edits, and a
+    gate that loses a check still exits 0 -- so the loss is invisible. Proven twice
+    on 2026-11-17: iter-2551 (verify-library.sh reverted to a phantom-name allowlist)
+    and iter-2549 (check-doc-claims.sh lost its library tool-count block, then a wrong
+    count 106-vs-105 sat undetected). `scripts/check-gates-present.sh` asserts each
+    gate script still contains the semantic core of every check, so deletion fails
+    here instead of passing unnoticed. Like E312/E313 it RUNS the script rather than
+    reimplementing it, so the gate and the tool a human runs cannot disagree.
+    """
+    script = cfg.get("ops", "gates_present", "")
+    if not script:
+        return []
+    p = cfg.root / script
+    if not p.is_file():
+        return [f"E314 ops.gates_present names missing `{script}`"]
+    r = sh(cfg.root, "bash", script)
+    return [f"E314 {ln}" for ln in r.splitlines() if ln.startswith("MISSING-MARKER")
+            or ln.startswith("MISSING-GATE") or ln.startswith("FORBIDDEN-MARKER")]
 
 
 def misplaced_paths(cfg) -> list[str]:
@@ -2855,7 +3166,7 @@ def lint_agents(cfg: Cfg) -> list[str]:
     if cfg.form("workflows")[0] == "file" and d.is_dir():
         for f in sorted(d.glob("*.md")):
             for r in rows(f):
-                if len(r) > 3 and r[1] == "in-progress" and not re.search(r"claimed-by `[A-Za-z0-9_.-]+`", r[3]):
+                if len(r) > 3 and r[1] == "in-progress" and not re.search(r"claimed-by `[A-Za-z0-9_.@-]+`", r[3]):
                     out.append(f"E008 {f.name} {r[0]}: in-progress without a well-formed claim (`genome claim`)")
     return out
 
@@ -3469,6 +3780,7 @@ REMEDIATION: dict[str, str] = {
     "E107": "H",   # an active record is named by no governing row outside its zones
     "E301": "H",   # a file in an owner location is not listed in the ownership map
     "E304": "H",   # a code file is reachable from no live surface
+    "E311": "T",   # a code unit is named by no coverage doc — cite it or exempt it with a reason
     "W013": "H",   # a ruling is not applied to any owner
 
     # -- G: the defect is in the repo's plumbing or in the code itself.
@@ -3477,6 +3789,9 @@ REMEDIATION: dict[str, str] = {
     "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
     "E307": "G",   # a tracked symlink points out of the repo
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation
+    "E312": "G",   # a doc-claims script reports DRIFT — run/fix the declared script
+    "E313": "G",   # a library-pages script reports a contract break — run/fix it
+    "E314": "G",   # a gates-present script reports a lost check — restore the marker
     "E658": "G",   # an install script is not executable
     "W655": "G",   # an install script names no verification step
     "E022": "G",   # a runtime database is tracked in git
@@ -4413,6 +4728,7 @@ def emit_all(cfg: Cfg) -> list[str]:
     changed = emit_records(cfg) if "records" in cfg.modules else []
     if worklog_numbered(cfg) and emit_worklog_index(cfg):
         changed.append(cfg.rel(worklog_index(cfg)))
+    changed += emit_ledger_tocs(cfg)
     changed += emit_outline(cfg) if "outline" in cfg.modules else []
     return changed + (emit_views(cfg) if cfg.views else []) + emit_status(cfg)
 
@@ -5047,6 +5363,9 @@ def cmd_log(args) -> None:
             if need_nl:
                 f.write("\n")
             f.write(line + "\n")
+    # Same reason as `_post`: the worklog's contents block is generated, so the
+    # append that invalidates it is the append that must refresh it.
+    emit_ledger_tocs(cfg)
     print(f"worklog: appended ({cfg.rel(wl)})" + (f" ({len(args.body)} chars of body)" if args.body else ""))
 
 
@@ -7451,6 +7770,11 @@ def _post(cfg: Cfg, aid: str, msg: str, wf=None, to=None, reply=None) -> str | N
             + (f" · → {reply}" if reply else "")
         with open(feed, "a") as f:
             f.write(f"{head} — {msg}\n")
+    # The feed's contents block is a generated zone, and the append above just
+    # invalidated it. Re-emit HERE rather than leaving it to `genome emit`: a gate
+    # that goes red on the ordinary act of posting is a gate that gets disabled,
+    # and the whole point of deriving the TOC was that a writer cannot forget it.
+    emit_ledger_tocs(cfg)
     return fid
 
 
@@ -7466,6 +7790,127 @@ def _board_of(cfg: Cfg, item: str) -> Path:
         if find_row(f, item):
             return f
     die(f"no workflow board holds `{item}` — `genome wf list`")
+
+
+def _board_of_or_none(cfg: Cfg, item: str) -> Path | None:
+    d = cfg.coord(cfg.path("workflows"))
+    for f in sorted(d.glob("*.md")) if d.is_dir() else []:
+        if find_row(f, item):
+            return f
+    return None
+
+
+CLAIM_ROW = re.compile(r"^\|\s*`?([^`|]+?)`?\s*\|\s*([^|]+?)\s*\|\s*([^|]*?)\s*\|\s*([^|]*?)\s*\|\s*$")
+CLAIM_HEADER = ("| item | agent | paths | since |\n"
+                "|---|---|---|---|\n")
+
+
+def _claims_path(cfg: Cfg) -> Path:
+    """The path-scope claim ledger. It lives beside the boards in the coordination
+    home so one flock'd inode holds every claim in the fleet (see coord_root)."""
+    return cfg.coord(cfg.path("workflows")).parent / "claims.md"
+
+
+def _claims(cfg: Cfg) -> list[dict]:
+    p = _claims_path(cfg)
+    if not p.is_file():
+        return []
+    rows = []
+    for line in read(p).splitlines():
+        m = CLAIM_ROW.match(line.strip())
+        if not m or m.group(1).strip() in ("item", "---"):
+            continue
+        rows.append({"item": m.group(1).strip(), "agent": m.group(2).strip(),
+                     "paths": [x.strip() for x in m.group(3).split(",") if x.strip()],
+                     "since": m.group(4).strip()})
+    return rows
+
+
+def _write_claims(cfg: Cfg, rows: list[dict]) -> None:
+    p = _claims_path(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    body = "".join(
+        f"| {r['item']} | {r['agent']} | {', '.join(r['paths'])} | {r['since']} |\n"
+        for r in rows)
+    p.write_text(CLAIM_HEADER + body)
+
+
+def _paths_conflict(a: str, b: str) -> bool:
+    """Two scopes overlap when one names the other's file or sits above it."""
+    a, b = a.rstrip("/"), b.rstrip("/")
+    return a == b or a.startswith(b + "/") or b.startswith(a + "/")
+
+
+def _claim_paths(cfg: Cfg, args, aid: str) -> None:
+    """Claim an item that no board holds, against the files it will touch.
+
+    MEASURED 2026-11-14: `claim` died with 'no workflow board holds X' for any
+    slice that is not already a board row, so the coordination step was unavailable
+    to exactly the work that had not been planned onto a board — an agent either
+    edited unclaimed files or spent the turn inventing a board row. A claim is a
+    promise about FILES, so it can be made against files.
+    """
+    paths = [p.strip() for p in (args.paths or []) if p.strip()]
+    if args.release:
+        rows = _claims(cfg)
+        kept = [r for r in rows if not (r["item"] == args.item and r["agent"] == aid)]
+        if len(kept) == len(rows):
+            die(f"`{args.item}` is not claimed by you on the path ledger")
+        _write_claims(cfg, kept)
+        _post(cfg, aid, f"released the path claim on `{args.item}`")
+        print(f"{args.item}: path claim released")
+        return
+    if not paths:
+        die(f"`{args.item}` has no board row and no --paths: name the files it will "
+            f"touch, or put it on a board (`genome wf list`)")
+
+    rows = [r for r in _claims(cfg) if r["item"] != args.item]
+    for r in rows:
+        if r["agent"] == aid:
+            continue
+        clash = sorted({p for p in paths for q in r["paths"] if _paths_conflict(p, q)})
+        if clash:
+            die(f"{', '.join(clash)} is claimed by {r['agent']} for `{r['item']}` — "
+                f"post to the feed or take another slice", ERR)
+
+    now_ = subprocess.run(["date", "-u", "+%Y-%m-%d %H:%M"], capture_output=True,
+                          text=True).stdout.strip() or "unknown"
+    rows.append({"item": args.item, "agent": aid, "paths": paths, "since": now_})
+    _write_claims(cfg, rows)
+    _post(cfg, aid, f"claiming `{args.item}` on paths {', '.join(paths)}")
+    print(f"{args.item}: claimed by {aid} on {', '.join(paths)}")
+    print(f"  release with: genome claim \"{args.item}\" --release")
+
+
+ITER_RE = re.compile(r"\biter-(\d+)\b")
+
+
+def cmd_label(args) -> None:
+    """Print the next free iteration label, read from origin/main.
+
+    MEASURED 2026-11-14: this was hand-computed before every push, and the hand
+    computation raced. Four renumbers in one session came from reading a stale top
+    or from a peer taking the number between the read and the push. origin/main is
+    the only numbering authority (AGENTS.md "Iteration Numbering"), so the number
+    is read from git, not worked out by a human under time pressure.
+
+    Runs git in the CURRENT directory: the command needs no genome config, so it
+    works from any subdirectory of the tree, including a linked worktree.
+    """
+    if args.fetch:
+        subprocess.run(["git", "fetch", "origin", "--quiet"], capture_output=True, text=True)
+    raw = subprocess.run(["git", "log", "origin/main", "--format=%s"],
+                         capture_output=True, text=True)
+    if raw.returncode:
+        die(f"cannot read origin/main ({raw.stderr.strip() or 'unknown git error'}) — "
+            f"run `git fetch origin` first", ERR)
+    nums = [int(m.group(1)) for line in raw.stdout.splitlines()
+            if (m := ITER_RE.search(line))]
+    if not nums:
+        die("no iter-N label in origin/main's subjects — wrong repo, or the numbering "
+            "convention changed", ERR)
+    top = max(nums)
+    print(f"iter-{top}" if args.top else f"iter-{top + 1}")
 
 
 def cmd_wf(args) -> None:
@@ -7534,7 +7979,10 @@ def cmd_unclaim(args) -> None:
 def cmd_claim(args) -> None:
     cfg = find_cfg()
     cfg.need("agents")
-    p = _board_of(cfg, args.item)
+    p = _board_of_or_none(cfg, args.item)
+    if p is None:
+        _claim_paths(cfg, args, agent_identity(cfg, args))
+        return
     aid = agent_identity(cfg, args)
     ttl = cfg.get("agents", "claim_ttl_minutes", 120)
     with Guarded(p):
@@ -7640,6 +8088,7 @@ def genome_toml(mods: list[str], gate: str) -> str:
     out += ["", "[core]", f'gate = "{gate}"            # build/test gate run by `genome close`',
             'worklog_form = "file"      # or "numbered" (worklog = a directory of NNNN-date-slug.md + INDEX.md)',
             'archive_form = "flat"      # or "generations" (archive/<generation>/ + README manifest, no tombstones)',
+            'ledger_tocs = []           # append-only ledgers whose TOC is a GENERATED zone (`genome emit`)',
             "living_plans = []          # plans that evolve (phase rows, a 'Resume here' section)",
             '# resume = "docs/plans/<living-plan>.md#Resume here"   # what `genome wake` shows',
             "budgets = {}               # e.g. { \"AGENTS.md\" = 60000 } — bytes; entry surfaces stay cheap to read",
@@ -7660,6 +8109,9 @@ def genome_toml(mods: list[str], gate: str) -> str:
                 "code_roots = []            # files whose mentions make code live (bin/, tests/, ...)",
                 'bulk_globs = ["*.parquet", "*.pkl", "*.npz"]', "max_bytes = 5000000",
                 'secrets = []               # e.g. [".env:API_KEY", "~/.config/x/token"] — scanned in diffs, never printed',
+                'coverage_surfaces = []     # docs whose TEXT is the coverage surface (E311)',
+                'coverage_units = []        # code globs; every unit\'s stem must appear in a surface',
+                'coverage_exempt = []       # units with no doc, each with the reason in a comment',
                 '# jobs = "bin/jobs status"   # shown by `genome wake`']
     return "\n".join(out) + "\n"
 
@@ -11826,8 +12278,16 @@ def main() -> None:
     s = add("wf", cmd_wf, "workflow boards: new | add | list")
     s.add_argument("wf_cmd", choices=["new", "add", "list"]); s.add_argument("name", nargs="?")
     s.add_argument("item", nargs="?")
-    s = add("claim", cmd_claim, "claim a board item")
+    s = add("label", cmd_label, "print the next free iteration label from origin/main")
+    s.add_argument("--top", action="store_true", help="print the current top label instead")
+    s.add_argument("--no-fetch", dest="fetch", action="store_false",
+                   help="read the local origin/main ref without fetching")
+    s = add("claim", cmd_claim, "claim a board item, or a slice by the paths it will touch")
     s.add_argument("item"); s.add_argument("--agent")
+    s.add_argument("--paths", nargs="*", metavar="PATH",
+                   help="claim an item no board holds, against these files or directories")
+    s.add_argument("--release", action="store_true",
+                   help="drop your own path claim on this item")
     s.add_argument("--steal", action="store_true", dest="steal",
                    help="take an item whose claim is older than agents.claim_ttl_minutes (audit trail to the feed)")
     s = add("unclaim", cmd_unclaim, "release a board item you hold")
