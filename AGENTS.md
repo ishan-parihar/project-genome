@@ -36,7 +36,7 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           32 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (12,698 lines) — generated, never hand-edited
+scripts/genome        the built artifact (12,708 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       14 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build

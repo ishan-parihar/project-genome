@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# project-genome's own pre-commit (federation ask Q37, ruled 2026-12-05).
+#
+# Two gates, in order:
+#   1. `build.py --check` — BLOCKING. A commit that changes src/ without
+#      rebuilding leaves scripts/genome stale, and until this hook existed
+#      nothing ran the check: the stale kernel shipped once already
+#      (2026-11-05, caught by a human reading the record).
+#   2. the fleet docs gate, warn mode — the same hook install-docs-gate.sh
+#      writes everywhere else, invoked from THIS repo's own copy so the hook
+#      is portable. Warn mode matches the fleet posture; the build check
+#      above is the part that blocks.
+#
+# core.hooksPath=.githooks is set in this repo's git config, which is also
+# what makes install-docs-gate.sh skip this repo ("core.hooksPath set") —
+# the fleet installer can never clobber this hook.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+python3 scripts/build.py --check
+exec bash scripts/docs/docs-check.sh --staged --mode=warn

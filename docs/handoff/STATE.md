@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-05 (federation rulings executed, -13)](#state--2026-12-05-federation-rulings-executed-20261205-13)
 - [State — 2026-12-05 (pioneer-qf governance ported, -12)](#state--2026-12-05-pioneer-qf-governance-ported-12)
 - [State — 2026-12-05 (operant's six clusters ported, -10)](#state--2026-12-05-operants-six-clusters-ported-10)
 - [State — 2026-12-05 (F1 ported, stray vendored CLIs retired)](#state--2026-12-05-f1-ported-stray-vendored-clis-retired-612605-9)
@@ -29,6 +30,22 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-05, federation rulings executed (2026.12.05-13)
+
+- **Q38 fixed:** `_package_upgrade` printed `uv/pip install project-genome` —
+  dead ends, the package is not on PyPI. It now derives the kernel checkout
+  from the reference path (`ref.resolve().parent.parent`) and prints
+  `uv tool install --force --from <repo> project-genome` / `pipx install
+  --force <repo>`.
+- **Q37 fixed:** this repo now has `.githooks/pre-commit` (core.hooksPath
+  set) running `scripts/build.py --check` BLOCKING, then the docs gate in
+  warn mode from the in-repo copy — portable, and install-docs-gate skips
+  the repo by design. The stale-kernel-shipped-once condition is now gated.
+- **Q35 verified already-fixed:** `_append_only_violations` does per-commit
+  attribution (`was_pub and line not in now`) — a same-content rewrite whose
+  line survives is silent, exactly the entry-set semantics the ask asked for.
+- Suite 92/92; counts claim updated to 12,708 lines.
 
 ## State — 2026-12-05, pioneer-qf governance ported (2026.12.05-12)
 

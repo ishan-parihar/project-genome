@@ -769,9 +769,19 @@ def _package_upgrade(me: Path) -> None:
     if _version_key(mine) < _version_key(want):
         print(f"genome {mine}: BEHIND — this machine is at {want}")
         print(f"      {ref}")
-        print(f"      this package is the genome on PATH; move it with "
-              f"`uv tool install --force project-genome` (or "
-              f"`pip install --upgrade project-genome`)")
+        # The repair must name a path that EXISTS on this machine. The old
+        # text printed `uv tool install --force project-genome` /
+        # `pip install --upgrade project-genome`, and the package is not on
+        # PyPI — the advertised fix exited 1 with "requirements are
+        # unsatisfiable" (federation ask Q38, ruled 2026-12-05). The honest
+        # repair is the kernel checkout the reference was just found in:
+        # `ref` is `<root>/scripts/genome`, resolved so a symlinked skills
+        # root still lands on the real tree.
+        repo = ref.resolve().parent.parent
+        print(f"      this package is the genome on PATH; reinstall it from the "
+              f"kernel checkout:")
+        print(f"      `uv tool install --force --from {repo} project-genome` "
+              f"(or `pipx install --force {repo}`)")
         print(f"      then `genome fleet lint` shows what each KB needs fixed")
         return
     print(f"genome {mine}: up to date ({ref} is {want})")
