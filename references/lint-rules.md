@@ -55,6 +55,16 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | W017 | a script or a top-level directory that no role points at (`ops.dir_roles` is declared) | `genome place --file <path>` names the canonical home, or add it to `ops.root_files` / `ops.dir_roles` |
 | W00A | `core.pointer_ignore` names a path that exists in this repo — a suppression that suppresses nothing | remove the entry, or give it an inline `#` reason if the suppression is deliberate |
 | W00B | `core.pointer_ignore` names a glob or file whose directory exists but which matches nothing | fix the glob, or give it an inline `#` reason if "not in this repo" is the point |
+| E211 | a declared `[hooks.<cmd>]` corpus resolves to no file (or declares none) | fix the corpus path/glob/`role:` reference — a hook that cannot inject is a control an agent believes it has |
+| E212 | a `[rules.<id>]` artefact refusal fired at `plan` / `hyp add` / `prereg freeze` | satisfy the rule: add the `require_fields` field or drop the `forbid` pattern match |
+| E213 | a declared `[rules.<id>]` has no `when`, or a `scope` glob matching no file | fix the declaration — a rule that can never fire is vocabulary |
+| E214 | the alternation gate refused: `ops.alternation_cycles` holds an open cycle and a quota is set | write `INTEGRATION.md` in the cycle dir naming what each finding changed, or settle it in `ops.alternation_settlement` |
+| W202 | a surface under `ops.currency_scope` quotes a term in `ops.currency_terms` | rewrite in the sanctioned vocabulary, or add the surface to `ops.currency_exempt` with its reason |
+| W203 | `ops.alternation_cycles` holds open cycles (synthesis unintegrated) | write `INTEGRATION.md` per cycle, or settle pre-protocol rounds in the settlement registry |
+| E311 | a code unit matched by `ops.coverage_units` is named by no `ops.coverage_surfaces` doc | cite the unit's stem in a coverage doc, or exempt it in `ops.coverage_exempt` with a reason |
+| E312 | `ops.doc_claims` script reported DRIFT | run/fix the declared doc-claims script |
+| E313 | `ops.library_pages` script reported a contract break | run/fix the declared library-pages script |
+| E314 | `ops.gates_present` script reported a lost check | restore the marker the script looks for |
 
 ## records
 

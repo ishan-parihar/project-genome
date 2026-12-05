@@ -46,6 +46,8 @@ def cmd_quarantine(args) -> None:
 
 def cmd_hyp(args) -> None:
     cfg = find_cfg()
+    _inject(cfg, "hyp", " ".join(getattr(args, "text", []) or getattr(args, "id", "") or []),
+            stream=sys.stderr if getattr(args, "json", False) else None)
     cfg.need("research")
     p = cfg.require("hypotheses", "genome hyp")
     prefix = cfg.get("research", "hyp_prefix", "H")
@@ -53,6 +55,9 @@ def cmd_hyp(args) -> None:
         atomic_write(p, HYP_TPL)
     if args.hyp_cmd == "add":
         text = " ".join([args.id or ""] + args.text).strip() or die("hyp add needs the hypothesis text")
+        _r = check_rules(cfg, "hyp.add", text)
+        if _r:
+            die("\n".join(_r))
         with Guarded(p):
             reg = Register(cfg, "hypotheses")
             hid, row = reg.next_id(prefix), ["—"] * len(reg.header)
@@ -110,10 +115,16 @@ def spec_hashes(data: bytes) -> tuple[str, str]:
 
 def cmd_prereg(args) -> None:
     cfg = find_cfg()
+    _inject(cfg, "prereg", " ".join(getattr(args, "text", []) or []),
+            stream=sys.stderr if getattr(args, "json", False) else None)
     cfg.need("research")
     p = cfg.require("prereg", "genome prereg")
     if args.pr_cmd == "freeze":
         spec = cfg.root / args.spec
+        if spec.is_file():
+            _r = check_rules(cfg, "prereg.freeze", spec.read_text(errors="replace"))
+            if _r:
+                die("\n".join(_r))
         if not spec.is_file():
             die(f"no spec file {args.spec}")
         prior = [r for r in rows(p) if len(r) > 1 and r[1].strip("`") == cfg.rel(spec)]

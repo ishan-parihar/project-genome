@@ -32,8 +32,12 @@ class Cfg:
         self.schema_version = int(g.get("schema_version", 0))
         self.kinds = dict(data.get("kinds", {}))
         self.views = dict(data.get("views", {}))
+        # `[hooks.<cmd>]` and `[rules.<id>]` are open sub-tabled sections like kinds/views:
+        # their member names are the repo's own, so they are stored whole, not key-checked.
+        self.hooks = data.get("hooks") or {}
+        self.rules = data.get("rules") or {}
         self.unknown = [] if legacy else \
-            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views")] + \
+            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules")] + \
             [f"[paths] {k}" for k in raw if k not in DEFAULT_PATHS and k not in RETIRED_PATHS] + \
             [f"[{s}] {k}" for s, keys in CONFIG_KEYS.items() if isinstance(data.get(s), dict)
              for k in data[s] if k not in keys]

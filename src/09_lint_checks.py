@@ -1214,6 +1214,11 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         if cfg.get("ops", "max_flat_files") is not None or cfg.get("ops", "dir_roles") is not None \
                 or cfg.get("ops", "doc_dup_threshold") is not None:
             out += lint_dir_state(cfg)
+        # declarative governance (ported from pioneer-qf's fork): silent when undeclared
+        out += lint_hooks(cfg)        # E211: a declared hook that can inject nothing
+        out += lint_currency(cfg)     # W202: banned vocabulary outside its exemptions
+        out += lint_rules(cfg)        # E213: a declared rule that can never fire
+        out += lint_alternation(cfg)  # W203: the open alternation cycles
     return out
 
 

@@ -24,6 +24,22 @@ def cmd_status(args) -> None:
 
 def cmd_plan(args, role: str = "plans") -> None:
     cfg = find_cfg()
+    _t = getattr(args, "title", "")
+    _title = _t if isinstance(_t, str) else " ".join(_t or [])
+    _r = check_rules(cfg, "plan", _title)
+    if _r:
+        die("\n".join(_r))
+    if role == "audits":
+        # a context-pack round is opened here; the alternation gate binds the opener
+        _a = check_alternation(cfg, "round.open")
+        if _a:
+            die("\n".join(_a))
+        _op = open_cycles(cfg)
+        if _op:
+            die(f"REFUSED [alternation]: {len(_op)} round(s) already have a synthesis and no integration "
+                f"receipt ({', '.join(_op[:3])}). Write INTEGRATION.md naming the owner each adopted "
+                f"finding changed, or settle the round in the registry, before opening another.")
+    _inject(cfg, "plan", _title, stream=sys.stderr if getattr(args, "json", False) else None)
     d = cfg.require(role, f"genome {role[:-1]}")
     d.mkdir(parents=True, exist_ok=True)
     # M017 — mint-time admission. A plan is minted into a tree that already carries dated
@@ -217,6 +233,8 @@ def cmd_handoff(args) -> None:
 def cmd_q(args) -> None:
     """Operator questions and rulings: asked → ruled → applied to the owner."""
     cfg = find_cfg()
+    _inject(cfg, "q", " ".join(getattr(args, "text", []) or []),
+            stream=sys.stderr if getattr(args, "json", False) else None)
     p = cfg.require("asks", "genome q")
     if args.q_cmd == "add":
         text = " ".join([args.id or ""] + args.text).strip() or die("q add needs the question text")

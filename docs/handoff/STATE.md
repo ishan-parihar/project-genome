@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-05 (pioneer-qf governance ported, -12)](#state--2026-12-05-pioneer-qf-governance-ported-12)
 - [State — 2026-12-05 (operant's six clusters ported, -10)](#state--2026-12-05-operants-six-clusters-ported-10)
 - [State — 2026-12-05 (F1 ported, stray vendored CLIs retired)](#state--2026-12-05-f1-ported-stray-vendored-clis-retired-612605-9)
 - [State — 2026-12-05 (fleet lint executed, kernel -6)](#state--2026-12-05-fleet-lint-executed-kernel-612605-6)
@@ -28,6 +29,32 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-05, pioneer-qf governance ported (2026.12.05-12)
+
+- **Operator ruling: port hooks+rules to the kernel before pioneer-qf's fork
+  retires.** New `src/04b_governance.py` carries the fork's four mechanisms,
+  fleet-generic (the fork hardcoded PQF paths/vocabulary; the port takes them
+  from config): `[hooks.<cmd>]` BM25 corpus injection into
+  wake/ask/close/plan/q/rec/hyp/prereg (`_inject`, stderr under `--json`,
+  fail-closed); `[rules.<id>]` declarative refusals at plan / hyp.add /
+  prereg.freeze (E212); the alternation gate — `ops.alternation_cycles` glob +
+  `ops.alternation_settlement` registry + `ops.alternation_rd_quota` (E214/W203);
+  and banned-vocabulary lint — `ops.currency_terms`/`currency_scope`/
+  `currency_exempt`/`frozen_globs` (W202). Lint codes E211/E213/W203 run in the
+  unfiltered pass; all four are silent when undeclared.
+- `Cfg` gained `hooks`/`rules` as open sub-tabled sections (like kinds/views —
+  member names are the repo's own, exempt from key checks). `ops` gained the
+  seven alternation/currency keys. Codes classified in 09c; documented in
+  references/lint-rules.md (which also gained the missing E311–E314 rows the
+  -10 port owed). Case `governance_hooks_rules_alternation` pins all four
+  mechanisms plus the undeclared-silent contract. Suite 92/92.
+- **pioneer-qf swap is now unblocked mechanically** but still owed: its
+  genome.toml needs `alternation_cycles`, `alternation_settlement`,
+  `currency_terms`, `currency_scope` declared (the fork hardcoded them), plus
+  the fork's seven `law_owners` paths folded into `currency_exempt`. The
+  180E/136W post-swap lint debt (E020×168, W106×114) remains a separate
+  reconciliation pass.
 
 ## State — 2026-12-05, operant's six clusters ported (2026.12.05-10)
 

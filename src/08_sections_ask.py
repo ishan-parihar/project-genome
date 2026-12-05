@@ -425,6 +425,7 @@ def routing_rows(cfg: Cfg, question: str, k: int = 3) -> list[tuple[str, str]]:
 def cmd_ask(args) -> None:
     cfg = find_cfg()
     q = " ".join(args.question)
+    _inject(cfg, "ask", q, stream=sys.stderr if getattr(args, "json", False) else None)
     # Two SHARED tokens is not an overlap. Measured 2026-12-02: "where does a new
     # script belong" matched the routing row "where does the project stand right now"
     # on `where` + `does` — both stopwords the old guard counted, because `toks()`

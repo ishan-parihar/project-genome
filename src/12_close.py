@@ -133,6 +133,7 @@ def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
 def cmd_close(args) -> None:
     """Mechanical iteration close: emit, lint, secrets, gate; print the judgement left."""
     cfg = find_cfg()
+    _inject(cfg, "close", "close iteration wrap up", stream=sys.stderr if getattr(args, "json", False) else None)
     red = False
     findings = run_lint(cfg) if "records" in cfg.modules else []
     unapplied = [f for f in findings if f.startswith("W013")]

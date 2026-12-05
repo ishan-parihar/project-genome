@@ -106,7 +106,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.05-10"
+VERSION = "2026.12.05-12"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -194,7 +194,10 @@ CONFIG_KEYS = {
             "dir_requires", "dir_globs", "stale_terms", "stale_exempt", "external_ok",
             "dir_name_patterns", "dir_name_exempt", "dir_roles", "max_flat_files", "forbid_db_tracked",
             "doc_dup_threshold", "coverage_surfaces", "coverage_units", "doc_claims",
-            "library_pages", "gates_present", "coverage_exempt", "coverage_label"},
+            "library_pages", "gates_present", "coverage_exempt", "coverage_label",
+            "alternation_rd_quota", "alternation_max_rd_streak", "alternation_cycles",
+            "alternation_settlement", "currency_terms", "currency_scope", "currency_exempt",
+            "frozen_globs"},
     # `app` is the language-agnostic application/system-integrity declaration. A repo
     # writes what its toolchain IS (python, cargo, npm...) and genome runs the check
     # that toolchain defines, instead of the operator hand-writing one shell string

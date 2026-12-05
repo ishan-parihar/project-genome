@@ -86,6 +86,10 @@ REMEDIATION: dict[str, str] = {
     "E312": "G",   # a doc-claims script reports DRIFT — run/fix the declared script
     "E313": "G",   # a library-pages script reports a contract break — run/fix it
     "E314": "G",   # a gates-present script reports a lost check — restore the marker
+    "E211": "G",   # a declared [hooks.<cmd>] corpus resolves to nothing — fix the declaration
+    "E212": "G",   # a [rules.<id>] artefact refusal fired — satisfy the declared rule
+    "E213": "G",   # a declared [rules.<id>] can never fire — fix `when`/`scope`
+    "E214": "G",   # the alternation gate refused: an open cycle's synthesis is unintegrated
     "E658": "G",   # an install script is not executable
     "W655": "G",   # an install script names no verification step
     "E022": "G",   # a runtime database is tracked in git
@@ -157,6 +161,8 @@ REMEDIATION: dict[str, str] = {
     "E101": "H",   # a record without a title
     "W106": "H",   # a live file cites a record retired with no successor
     "W201": "H",   # a research section has a figure but no evidence class
+    "W202": "T",   # a normative surface quotes declared banned vocabulary — rewrite or exempt
+    "W203": "T",   # alternation cycles are open — write INTEGRATION.md or settle the round
     # G: the fix is a tool invocation or a renumbering, not a judgement.
     "E008": "G",   # an in-progress board row without a well-formed claim
     "E014": "G",   # two worklog files share a number — rename one

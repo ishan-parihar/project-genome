@@ -3519,6 +3519,57 @@ def operant_port_features(root: Path) -> None:
 
 
 @case
+def governance_hooks_rules_alternation(root: Path) -> None:
+    """The pioneer-qf fork port: [hooks] BM25 injection, [rules] refusals,
+    the alternation gate, and banned-vocabulary lint — all silent undeclared."""
+    full_repo(root)
+    toml = root / "genome.toml"
+    # silent when undeclared: wake/ask emit nothing extra
+    assert "INJECTED CONTEXT" not in run(root, "wake").stdout + run(root, "wake").stderr
+    # -- declare a hook corpus and a rule
+    (root / "docs/lenses.md").write_text(
+        "# Lenses\n\n## Alpha\n\nFORBIDS: quoting the budget figure directly.\n\n"
+        "## Beta\n\nFORBIDS: skipping the prereg.\n")
+    # [ops] already exists in the template — append keys inside it
+    t = toml.read_text().replace(
+        'coverage_exempt = []',
+        'coverage_exempt = []\ncurrency_terms = ["S_req"]\ncurrency_scope = ["docs/plans/**"]\n'
+        'alternation_cycles = "docs/audits/round-*"\nalternation_rd_quota = 1\ncurrency_exempt = []\nfrozen_globs = []')
+    t += ('\n[hooks.wake]\ncorpus = ["docs/lenses.md"]\nchunk = "section"\nk = 2\n'
+          'query = "budget prereg"\n'
+          '\n[rules.no_budget]\nowner = "docs/decisions/AD-1-x.md"\nwhen = "plan"\n'
+          'require_fields = ["G*_LB"]\nmessage = "name the sanctioned budget field"\n')
+    toml.write_text(t)
+    # hook fires on wake (stderr)
+    w = run(root, "wake")
+    assert "INJECTED CONTEXT (wake)" in w.stderr, w.stderr[-400:]
+    assert "FORBIDS" in w.stderr
+    # rules refuse a plan missing the required field
+    r = run(root, "plan", "a plan without the field", ok=False)
+    assert "E212" in r.stdout + r.stderr and "G*_LB" in r.stdout + r.stderr, (r.stdout, r.stderr)
+    # a compliant plan mints
+    run(root, "plan", "uses G*_LB properly")
+    # alternation: an open cycle dir refuses `audit`
+    cyc = root / "docs/audits/round-1"
+    cyc.mkdir(parents=True)
+    (cyc / "VERIFICATION.md").write_text("synthesis\n")
+    r2 = run(root, "audit", "round 2 G*_LB", ok=False)
+    assert "E214" in r2.stdout + r2.stderr or "REFUSED [alternation]" in r2.stdout + r2.stderr, (r2.stdout, r2.stderr)
+    # INTEGRATION.md closes the cycle
+    (cyc / "INTEGRATION.md").write_text("AD-1 changed\n")
+    run(root, "audit", "round 2 G*_LB", "--force", "--reason", "cycle closed")
+    # currency: banned term in a scoped plan flags W202
+    plan = sorted((root / "docs/plans").glob("*.md"))[-1]
+    plan.write_text(plan.read_text() + "\nThe S_req budget is 5.\n")
+    out = run(root, "lint", "--code", "W202", ok=False).stdout
+    assert "W202" in out and "S_req" in out, out
+    # E211: a hook with an unresolvable corpus
+    toml.write_text(toml.read_text().replace('corpus = ["docs/lenses.md"]', 'corpus = ["docs/nope.md"]', 1))
+    out2 = run(root, "lint", "--code", "E211", ok=False).stdout
+    assert "E211" in out2, out2
+
+
+@case
 def append_only_publication_rule(root: Path) -> None:
     """The append-only check judges a REMOVED line against what was PUBLISHED.
 

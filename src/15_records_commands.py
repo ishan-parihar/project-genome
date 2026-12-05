@@ -19,6 +19,8 @@ def recon_tokens(cfg: Cfg) -> dict[str, dict]:
 
 def cmd_rec(args) -> None:
     cfg = find_cfg()
+    _inject(cfg, "rec", " ".join(getattr(args, "keywords", []) or []),
+            stream=sys.stderr if getattr(args, "json", False) else None)
     cfg.need("records")
     a = args.rec_cmd
     if a == "recon":

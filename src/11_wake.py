@@ -18,6 +18,7 @@ def cmd_wake(args) -> None:
     if getattr(args, "write", False):  # the handoff zone lives here now; `handoff` is its alias
         return cmd_handoff(args)
     cfg = find_cfg()
+    _inject(cfg, "wake", "orientation resume state next step", stream=sys.stderr)
     if getattr(args, "json", False):
         # The whole wake document as one line an agent can parse, and NOTHING else on
         # stdout. Measured 2026-12-03: `--json` was registered at src/19_main.py but
