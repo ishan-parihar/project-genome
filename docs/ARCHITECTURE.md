@@ -1,3 +1,8 @@
+---
+verified: "5255db8c68f9f8bcff19cb5a28e8f0a12480046f"
+covers: "src/**,scripts/genome,scripts/build.py,project_genome/**"
+---
+
 <!-- kb: seam role="architecture" -->
 
 # ARCHITECTURE
