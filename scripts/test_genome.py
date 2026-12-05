@@ -3451,6 +3451,28 @@ def pointer_ignore_audit(root: Path) -> None:
     assert "W00A" not in out2 and "ev/real.md" not in out2, ("a reasoned entry was not exempt:\n" + out2)
     assert "W00B" in out2 and "ev/missing.md" in out2, ("the reason leaked to the next entry:\n" + out2)
 
+    # a dot-dir token keeps its dots: `.hid/` must not collapse to `hid/`
+    (root / ".hid").mkdir(exist_ok=True)
+    (root / ".hid" / "real.md").write_text("# h\n")
+    toml.write_text(toml.read_text().replace(
+        '"ev/real.md",  # prose cites it on purpose\n  "ev/missing.md", "ev/ghost-dir/x.md", "bare-name.md"',
+        '"ev/missing.md", "ev/ghost-dir/x.md", "bare-name.md", ".hid/real.md", ".hid/missing.md"', 1))
+    out3 = run(root, "lint", "--code", "W00", ok=False).stdout
+    assert "W00A" in out3 and ".hid/real.md" in out3, ("a dot-dir path lost its dots:\n" + out3)
+    assert "W00B" in out3 and ".hid/missing.md" in out3, out3
+
+    # a target that exists only under a declared evidence_roots sibling is a LIVE
+    # suppression (pointer_exists never consults those roots), not a W00A
+    (root / "sib" / "sub").mkdir(parents=True, exist_ok=True)
+    (root / "sib" / "sub" / "real.md").write_text("# s\n")
+    t = toml.read_text().replace("[core]\n", '[core]\nevidence_roots = ["sib"]\n', 1)
+    t = t.replace('".hid/real.md", ".hid/missing.md"',
+                  '".hid/real.md", ".hid/missing.md", "sub/real.md", "sub/missing.md"')
+    toml.write_text(t)
+    out4 = run(root, "lint", "--code", "W00", ok=False).stdout
+    assert "sub/real.md" not in out4, ("a sibling-root suppression was flagged dead:\n" + out4)
+    assert "W00B" in out4 and "sub/missing.md" in out4, ("a nowhere-path under a live sibling dir went unaudited:\n" + out4)
+
 
 @case
 def append_only_publication_rule(root: Path) -> None:

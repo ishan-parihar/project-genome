@@ -161,7 +161,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.05-7"
+VERSION = "2026.12.05-9"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 # ---------------------------------------------------------------- project seed
@@ -1941,21 +1941,34 @@ def lint_pointer_ignore(cfg: Cfg) -> list[str]:
     for token in sorted(ign):
         if _is_reasoned(token, reasoned):
             continue  # carries an inline reason: an auditable decision, not an unexplained suppression
-        rel = token.lstrip("./")
+        # `lstrip("./")` would eat the dots of `.tmp-test/` and the `..` of a sibling
+        # path; strip leading `./` segments and fold a leading `/` instead.
+        rel = token
+        while rel.startswith("./"):
+            rel = rel[2:]
+        rel = rel.lstrip("/")
         if "/" not in rel:
             continue  # a bare name (BRIEF.md, INDEX.md): nothing on disk can be checked against it
         if token.startswith(("$", "~")):
             continue  # an instance path the distribution does not carry, by design
-        if list(cfg.root.glob(rel)) if any(c in rel for c in "*?[") else (cfg.root / rel).exists():
+        # A suppression is live when its target resolves under ANY declared root —
+        # `evidence_roots` siblings carry the cross-checkout paths a federation cites,
+        # and `pointer_exists` does not consult them, so a sibling-only hit still needs
+        # the suppression. W00A is narrower: "exists in THIS repo" means cfg.root.
+        roots = [cfg.root] + cfg.evidence_roots()
+        globby = any(c in rel for c in "*?[")
+        def _hit(r):
+            return any(r.glob(rel)) if globby else (r / rel).exists()
+        if _hit(cfg.root):
             out.append(f"W00A core.pointer_ignore names `{token}`, which exists in this repo: "
                        f"a suppression that suppresses nothing hides the check it excuses")
-        else:
-            base = re.split(r"[*?\[]", rel, 1)[0].rstrip("/")
-            if any(c in rel for c in "*?[") and base and (cfg.root / base).is_dir():
+        elif not any(_hit(r) for r in roots):
+            base = re.split(r"[*?\[]", rel, maxsplit=1)[0].rstrip("/")
+            if globby and base and any((r / base).is_dir() for r in roots):
                 out.append(f"W00B core.pointer_ignore names `{token}`, a glob whose directory "
                            f"exists here but which matches no file: the reason may have been "
                            f"'not in this repo'")
-            elif not any(c in rel for c in "*?[") and (cfg.root / rel).parent.is_dir():
+            elif not globby and any((r / rel).parent.is_dir() for r in roots):
                 out.append(f"W00B core.pointer_ignore names `{token}`, whose directory exists here "
                            f"but whose file does not: the reason may have been 'not in this repo'")
     return out

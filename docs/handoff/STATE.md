@@ -9,7 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
-- [State — 2026-12-05 (F1 ported, stray vendored CLIs retired)](#state--2026-12-05-f1-ported-stray-vendored-clis-retired-612605-7)
+- [State — 2026-12-05 (F1 ported, stray vendored CLIs retired)](#state--2026-12-05-f1-ported-stray-vendored-clis-retired-612605-9)
 - [State — 2026-12-05 (fleet lint executed, kernel -6)](#state--2026-12-05-fleet-lint-executed-kernel-612605-6)
 - [State — 2026-12-05 (post-migration audit executed)](#state--2026-12-05-post-migration-audit-executed20261204-9)
 - [State — 2026-12-04 (night, PATH migration executed)](#state--2026-12-04-night-path-migration-executed20261204-8)
@@ -28,13 +28,19 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
 
-## State — 2026-12-05, F1 ported + stray vendored CLIs retired (2026.12.05-7)
+## State — 2026-12-05, F1 ported + stray vendored CLIs retired (2026.12.05-9)
 
 - **holon's F1 patch is upstreamed.** W00A/W00B (the pointer_ignore suppression
   audit: an entry that suppresses nothing, or a glob matching no file, is named;
   an inline `#` reason exempts) plus the W006 date-strip, ported verbatim from
   `9510b35`'s vendored build into `09_lint_checks.py`. Codes classified L/L;
   case `pointer_ignore_audit` pins reasoned-vs-unreasoned both directions.
+- **-9 hardened the port against the fleet it was built for.** `lstrip("./")`
+  ate the dots of `.tmp-test/` and the `..` of sibling paths — now strips `./`
+  segments only. Existence checks consult `evidence_roots`: a suppression whose
+  target lives under a declared sibling root is LIVE (pointer_exists never
+  reads those roots), not a W00A; W00B's parent-dir probe reads all roots.
+  `re.split` positional `maxsplit` (3.13 DeprecationWarning) → keyword.
 - **sourcehound's vendored -21 was secretly patched** — 3 hunks vs the
   ledger-clean -21 (a `third_party_licenses` path role + a clippy string),
   never declared. Now declared in its `genome.toml` with the measured diff.
@@ -45,6 +51,11 @@ section — a `## Contents` here would have become wake's state read.)
   in-flight) — left alone. All four registered as `kb` rows.
 - **E512 stays in holon's vendored copy** — it's a domain rule (next_rung needs
   axis) that belongs in `holon/integrity/lint.py` beside E514, not the kernel.
+- **First sweep paid off:** federation's 11 dead suppressions now carry `#`
+  reasons (instance homes, renamed ventures, operant tmp dirs); technical-
+  authority's `"""` string form couldn't carry a reason at all — the triple
+  quote defeats the comment pairing — converted to a single-quoted string with
+  one honest reason. Federation E003 (V-142) also closed. Holon lints clean.
 - **Gate baseline:** suite 90/90, counts 14/12, docs-lint, command-map, ps1, lint 0E/1I.
 
 ## State — 2026-12-05, fleet lint executed, kernel -6 (2026.12.05-6)
