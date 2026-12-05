@@ -33,6 +33,7 @@ REMEDIATION: dict[str, str] = {
     # -- A: archive moves a document to archive/ with an INDEX row. Nothing is deleted, so
     #    the action is reversible; the judgement is only WHICH document survives.
     "W006": "A",   # two dated plans with overlapping titles — keep one owner
+    "E513": "A",   # two live entities share a key_fields tuple — keep one owner
     "W011": "A",   # a living plan keeps a section whose heading says superseded
     "W009": "A",   # a docs page reachable from neither README nor another page
     "W008": "A",   # README and a docs page answer the same question
@@ -43,6 +44,8 @@ REMEDIATION: dict[str, str] = {
     "E303": "L",   # a link surface cites a path that does not exist
     "E005": "L",   # the agent contract points at a tombstone
     "E019": "L",   # a tombstone points at an archived file that does not exist
+    "W00A": "L",   # pointer_ignore names a path that exists: the suppression suppresses nothing
+    "W00B": "L",   # pointer_ignore names a glob/file whose directory exists but matches nothing
     "W404": "L",   # `covers` matches no tracked file
     "E652": "L",   # a declared entry or manifest does not exist
 

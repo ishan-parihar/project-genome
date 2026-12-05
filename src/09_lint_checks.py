@@ -2,6 +2,107 @@
 
 import difflib
 
+# W00A/W00B suppression audit — ported 2026-12-05 from holon's F1 patch
+# (vendored commit 9510b35, re-applied by holon/scripts/genome_apply_f1.py): three rules
+# upstream never carried. An unexplained `pointer_ignore` entry is a suppression that can
+# hide the check it excuses; an entry that suppresses nothing — or a glob that matches no
+# file — is drift the audit names.
+_PI_KEY = re.compile(r"^\s*pointer_ignore\s*=\s*", re.M)
+_QSTR = re.compile(r'"([^"\n]*)"')
+_QSTR1 = re.compile(r"'([^'\n]*)'")
+
+
+def _reasoned_entries(raw: str, key: str = "pointer_ignore") -> set[str]:
+    """The entries of `key` that carry an inline reason, read from raw text.
+
+    The parser strips TOML comments, so a parsed `pointer_ignore` entry loses the reason that
+    was written beside it — and the suppression audit needs that reason: an entry a reviewer
+    can read is a dated decision (exempt), while an unexplained one is exactly what the audit
+    is for. The block is located by key so an unrelated section's commented string can never
+    exempt a suppression by coincidence, and the comment must sit INSIDE the entry's own
+    extent (after its value, before the next value) so a list-level note after the closing
+    bracket does not exempt whichever entry it happens to precede. A `#` before the key's value
+    (the key itself being commented out) is not a reason."""
+    m = _PI_KEY.search(raw)
+    if not m:
+        return set()
+    rest = raw[m.end():]
+    # The value's form, decided by what immediately follows the `=` — not by the first `[` in
+    # the rest of the file: a string form with a bracket in its trailing comment ("... [core]
+    # ...") would otherwise capture an unrelated array several hundred characters away.
+    # A list reads its inner text and stops at its own `]`; a string reads to the end of its line.
+    if rest.lstrip().startswith("["):
+        inner = re.match(r"\s*\[(.*?)\]", rest, re.S)
+        if not inner:
+            return set()          # an unclosed list: nothing can be reasoned from it
+        body = inner.group(1)
+    else:
+        body = rest.splitlines()[0]
+    # Tokens are double- or single-quoted strings only. A reason like "every pool's contract"
+    # contains an apostrophe, and an `'...'` alternative will happily pair it with the next
+    # apostrophe and emit a garbage token that sends the walk backwards. The offsets are
+    # explicit (`at`) for the same reason: `re.search` on a slice returns slice-relative
+    # positions, and re-feeding one as an index into the whole body walks in circles.
+    out: set[str] = set()
+    at = 0
+    while True:
+        tok = _QSTR.search(body, at) or _QSTR1.search(body, at)
+        if not tok:
+            break
+        after = body[tok.end():]
+        nxt = _QSTR.search(after) or _QSTR1.search(after)
+        tail = after[:nxt.start()] if nxt else after
+        if tok.group(1).strip() and "#" in tail:   # a comment before the next value is its reason
+            out.add(tok.group(1) if tok.group(1) is not None else tok.group(2))
+        at = tok.end()
+    return out
+
+
+def _is_reasoned(token: str, reasoned: set[str]) -> bool:
+    """Is this parsed `ign` token explained by a reasoned raw entry?
+
+    A list form holds one path per entry, so the token matches its entry exactly. A string
+    form (`pointer_ignore = "docs/brief.md docs/absent.md"  # reason`) holds several
+    space-separated paths in ONE entry whose reason covers every path in it — and the audit's
+    token, split from that single string, would match nothing and lose its exemption."""
+    return any(token == e or token in e.split() for e in reasoned)
+
+
+def lint_pointer_ignore(cfg: Cfg) -> list[str]:
+    """W00A/W00B: audit `core.pointer_ignore` — a suppression that suppresses nothing
+    hides the check it excuses, and a glob that matches no file is drift."""
+    out = []
+    ign = cfg.ignore()
+    if not ign:
+        return out
+    cfg_file = cfg.root / "genome.toml"
+    if not cfg_file.is_file():
+        cfg_file = cfg.root / "kb.toml"
+    raw_cfg = read(cfg_file) if cfg_file.is_file() else ""
+    reasoned = _reasoned_entries(raw_cfg)
+    for token in sorted(ign):
+        if _is_reasoned(token, reasoned):
+            continue  # carries an inline reason: an auditable decision, not an unexplained suppression
+        rel = token.lstrip("./")
+        if "/" not in rel:
+            continue  # a bare name (BRIEF.md, INDEX.md): nothing on disk can be checked against it
+        if token.startswith(("$", "~")):
+            continue  # an instance path the distribution does not carry, by design
+        if list(cfg.root.glob(rel)) if any(c in rel for c in "*?[") else (cfg.root / rel).exists():
+            out.append(f"W00A core.pointer_ignore names `{token}`, which exists in this repo: "
+                       f"a suppression that suppresses nothing hides the check it excuses")
+        else:
+            base = re.split(r"[*?\[]", rel, 1)[0].rstrip("/")
+            if any(c in rel for c in "*?[") and base and (cfg.root / base).is_dir():
+                out.append(f"W00B core.pointer_ignore names `{token}`, a glob whose directory "
+                           f"exists here but which matches no file: the reason may have been "
+                           f"'not in this repo'")
+            elif not any(c in rel for c in "*?[") and (cfg.root / rel).parent.is_dir():
+                out.append(f"W00B core.pointer_ignore names `{token}`, whose directory exists here "
+                           f"but whose file does not: the reason may have been 'not in this repo'")
+    return out
+
+
 def _owner_row_hint(cfg: Cfg) -> str:
     """An E301 row, ready to paste — because writing the map row by hand is the whole fix.
 
@@ -89,6 +190,7 @@ def lint_core(cfg: Cfg) -> list[str]:
                 f"`genome migrate` writes `**/{p}`" for s, k, p in membership_problems(cfg.sec)]
     names = tracked(cfg)
     ign = cfg.ignore()
+    out += lint_pointer_ignore(cfg)
     # agent contract pointers
     if cfg.has("agents"):
         text = read(cfg.path("agents"))
@@ -248,7 +350,11 @@ def lint_core(cfg: Cfg) -> list[str]:
             if is_tombstone(body):
                 continue
             h = next((ln for ln in body.splitlines() if ln.startswith("#")), "")
-            titles.append((f.name, set(re.findall(r"[a-z0-9]{4,}", h.lower()))))
+            # The dates are not part of the question (F1 port): two plans named `2026-10-24`
+            # and `2026-10-17` shared `2026` and scored exactly 0.50 against the threshold —
+            # a false positive on the document pair an operator is most likely to open.
+            bare = re.sub(r"\b\d[\d-]*\d?\b", " ", h.lower())
+            titles.append((f.name, set(re.findall(r"[a-z0-9]{4,}", bare))))
         for i in range(len(titles)):
             for j in range(i + 1, len(titles)):
                 a, b = titles[i][1], titles[j][1]

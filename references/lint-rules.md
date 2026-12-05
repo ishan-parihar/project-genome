@@ -53,6 +53,8 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | W015 | a directory holds more than `ops.max_flat_files` files and has no `README.md` / `INDEX.md` | write the index that says what belongs here, or split it into sub-directories |
 | W016 | two living docs answer the same question: matching H1 words, or `>= ops.doc_dup_threshold` shared section headings | keep one owner and link the other; `ops.dir_roles` may name the survivor |
 | W017 | a script or a top-level directory that no role points at (`ops.dir_roles` is declared) | `genome place --file <path>` names the canonical home, or add it to `ops.root_files` / `ops.dir_roles` |
+| W00A | `core.pointer_ignore` names a path that exists in this repo — a suppression that suppresses nothing | remove the entry, or give it an inline `#` reason if the suppression is deliberate |
+| W00B | `core.pointer_ignore` names a glob or file whose directory exists but which matches nothing | fix the glob, or give it an inline `#` reason if "not in this repo" is the point |
 
 ## records
 
@@ -116,7 +118,7 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 
 | Code | Meaning | Fix |
 |---|---|---|
-| E501–E511, W501–W502, W506–W507 | a declared kind or one of its entities breaks its schema (E510 an edge to a tainted target, E511 a required relation missing); W506 a membership glob that matches at any depth on an old `schema_version`, W507 a retired `[paths]` key still declared | `references/kinds.md` lists each; W506/W507 name the `genome migrate` rewrite |
+| E501–E511, E513, W501–W502, W506–W507 | a declared kind or one of its entities breaks its schema (E510 an edge to a tainted target, E511 a required relation missing, E513 a live row duplicating another's `key_fields` tuple); W506 a membership glob that matches at any depth on an old `schema_version`, W507 a retired `[paths]` key still declared | `references/kinds.md` lists each; W506/W507 name the `genome migrate` rewrite |
 | W511–W512 | an entity transitively downstream of a tainted target (W511), or a hypothesis past `proposed` with no prediction or test (W512) | W511: review each hop, or clear the taint (`genome impact` shows the closure); W512: record the prediction or the test, or rewind the state |
 | W401 / E401 | a manual's `covers` paths changed after its `verified` sha | review the manual, then `genome verify <doc> --reviewed` |
 | W402 | `covers` without `verified` | review, then `genome verify` |

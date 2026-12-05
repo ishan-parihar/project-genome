@@ -3427,6 +3427,32 @@ def register_evidence_grammar(root: Path) -> None:
 
 
 @case
+def pointer_ignore_audit(root: Path) -> None:
+    """W00A/W00B (the F1 port): a suppression that suppresses nothing is named, and a
+    reasoned entry — an inline `#` comment — is an auditable decision, exempt."""
+    full_repo(root)
+    (root / "ev").mkdir(exist_ok=True)
+    (root / "ev" / "real.md").write_text("# r\n")
+    toml = root / "genome.toml"
+    # list form, no reasons: ev/real.md exists (W00A), ev/missing.md's dir exists but
+    # the file does not (W00B), ev/ghost-dir/x.md's dir does not exist (silent)
+    toml.write_text(toml.read_text().replace(
+        "[core]\n",
+        '[core]\npointer_ignore = ["ev/real.md", "ev/missing.md", "ev/ghost-dir/x.md", "bare-name.md"]\n', 1))
+    out = run(root, "lint", "--code", "W00", ok=False).stdout
+    assert "W00A" in out and "ev/real.md" in out, ("an existing path went unaudited:\n" + out)
+    assert "W00B" in out and "ev/missing.md" in out, ("a dead pointer went unaudited:\n" + out)
+    assert "ev/ghost-dir/x.md" not in out and "bare-name.md" not in out, out
+    # a reasoned entry is exempt: the comment must sit inside the entry's own extent
+    toml.write_text(toml.read_text().replace(
+        '"ev/real.md", "ev/missing.md", "ev/ghost-dir/x.md", "bare-name.md"',
+        '"ev/real.md",  # prose cites it on purpose\n  "ev/missing.md", "ev/ghost-dir/x.md", "bare-name.md"', 1))
+    out2 = run(root, "lint", "--code", "W00", ok=False).stdout
+    assert "W00A" not in out2 and "ev/real.md" not in out2, ("a reasoned entry was not exempt:\n" + out2)
+    assert "W00B" in out2 and "ev/missing.md" in out2, ("the reason leaked to the next entry:\n" + out2)
+
+
+@case
 def append_only_publication_rule(root: Path) -> None:
     """The append-only check judges a REMOVED line against what was PUBLISHED.
 
