@@ -92,6 +92,42 @@ commands go away:
    inline stamp again once it is the single-file CLI. `installs verify` returns
    it to the ordinary BEHIND/dispatch cycle.
 
+## Re-measured 2026-12-05 — the fork's surface is larger than §Measured state counted
+
+The swap was executed mechanically on 2026-12-05 (kernel `-10` copied over
+`bin/genome`, verified `wake` works) and then **rolled back the same day**
+after the blast radius proved the plan's count wrong. What the fork carries
+that upstream has no equivalent for — all live, all wired into `genome.toml`:
+
+- **`[hooks.*]` — a BM25 corpus-injection engine** (`core.py:1397-1508`,
+  `lint_hooks`): `hooks.ask/close/plan/wake` each inject ranked rows from
+  `epistemological-lenses.md` into command output. This is the repo's
+  "which lens applies" mechanism — load-bearing R&D governance, not plumbing.
+- **`[rules.*]` — declarative prereg refusals** (`rules.l8_factor` etc.,
+  fork E204/E208): positive narrow checks that refuse artefacts which cannot
+  be what they claim. `prereg freeze` enforcement lives here.
+- **`[ops] alternation_rd_quota` / `alternation_max_rd_streak`** — the Q42
+  alternation quota (3 artefacts / streak 5) enforced fork-side.
+- **`currency_exempt` and other `[ops]`/`[hooks]` fork keys** — upstream lint
+  flags all of them E017 ("unknown key").
+- Fork-only commands confirmed: `consult` (AD-035 s7 consult register,
+  `core/consults.md` live) and `slate` (caller for
+  `scripts/tools/operator_slate.py`).
+
+Post-swap lint under `-10`: 180E/136W — dominated by E020×168 (unadopted
+dated files; many are living plans, so blanket `tadopt` is wrong) and
+W106×114 (citations of retired PQF-AD-033). Fork-dependent tests fail by
+design: `test_genome_cli_parity`, `test_consult_loop{,_wired}`,
+`test_hook_engine` (its subject — the hook engine — no longer exists).
+
+**State on disk:** `bin/genome` is restored to the fork launcher
+(`.genome/bin-genome.fork-launcher-2026-12-05` = pre-swap bytes;
+`.genome/bin-genome.upstream-2026-12-05-10` = the `-10` single-file copy,
+ready to re-apply). **This plan needs a new ruling**: the options are now
+(a) port hooks+rules+quota to the kernel first, then swap; (b) swap and
+accept the governance loss, recording it in doctrine; (c) keep the fork
+declared (the option Q1 declined, now with the true cost measured).
+
 ## Migration steps — verification per step
 
 | step | gate |
