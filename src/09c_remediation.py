@@ -96,6 +96,7 @@ REMEDIATION: dict[str, str] = {
     "W015": "A",   # a flat directory with no index
     "W016": "A",   # two living docs answer the same question
     "W017": "G",   # a script or a top-level directory no role points at
+    "W018": "G",   # a workflow auto-fires on push/PR/schedule — metered minutes
     "E651": "G",   # a declared build/test/typecheck/lint phase failed
     "W654": "G",   # an advisory fmt/doc phase failed
     "E655": "G",   # a declared directory does not exist

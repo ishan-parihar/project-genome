@@ -3519,6 +3519,48 @@ def operant_port_features(root: Path) -> None:
 
 
 @case
+def ci_trigger_guard(root: Path) -> None:
+    """W018: a workflow that auto-fires on push-to-branch/PR/schedule is named;
+    tags-only push, dispatch, call and release triggers are compliant, and
+    ops.ci_trigger_exempt silences a declared exemption."""
+    full_repo(root)
+    wf = root / ".github" / "workflows"
+    wf.mkdir(parents=True)
+    # flow form: bare push + PR — both automatic
+    (wf / "flow.yml").write_text("name: flow\non: [push, pull_request]\njobs: {}\n")
+    # block form: tags-only push + dispatch — compliant
+    (wf / "tags.yml").write_text(
+        "name: tags\non:\n  push:\n    tags: ['v*']\n  workflow_dispatch:\n"
+        "  workflow_call:\njobs: {}\n")
+    # block form: branch push — automatic
+    (wf / "branch.yml").write_text(
+        "name: branch\non:\n  push:\n    branches: [main]\n    tags: ['v*']\njobs: {}\n")
+    # block form: bare push (paths-ignore only) — still fires on every push
+    (wf / "bare.yml").write_text(
+        "name: bare\non:\n  push:\n    paths-ignore: ['docs/**']\njobs: {}\n")
+    # schedule — automatic
+    (wf / "cron.yml").write_text(
+        "name: cron\non:\n  schedule:\n    - cron: '0 * * * *'\n"
+        "  workflow_dispatch:\njobs: {}\n")
+    # dispatch-only — compliant
+    (wf / "manual.yml").write_text("name: manual\non: workflow_dispatch\njobs: {}\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "workflows")
+    out = run(root, "lint", "--code", "W018", ok=False).stdout
+    for name in ("flow.yml", "branch.yml", "bare.yml", "cron.yml"):
+        assert f"W018 .github/workflows/{name}" in out, (name, out)
+        assert "push" in out or "pull_request" in out or "schedule" in out, out
+    for name in ("tags.yml", "manual.yml"):
+        assert f"W018 .github/workflows/{name}" not in out, (name, out)
+    # the declared exemption silences the named workflow
+    toml = root / "genome.toml"
+    toml.write_text(toml.read_text().replace(
+        "ci_trigger_exempt = []",
+        'ci_trigger_exempt = [".github/workflows/cron.yml"]', 1))
+    out2 = run(root, "lint", "--code", "W018", ok=False).stdout
+    assert "cron.yml" not in out2 and "flow.yml" in out2, out2
+
+
+@case
 def governance_hooks_rules_alternation(root: Path) -> None:
     """The pioneer-qf fork port: [hooks] BM25 injection, [rules] refusals,
     the alternation gate, and banned-vocabulary lint — all silent undeclared."""

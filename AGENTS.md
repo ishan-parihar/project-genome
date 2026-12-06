@@ -36,7 +36,7 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           32 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (12,708 lines) — generated, never hand-edited
+scripts/genome        the built artifact (12,819 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       14 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
@@ -62,7 +62,7 @@ derived structural zone gated against drift). A small app needs `core`; the rest
 ## Gate
 
 ```
-python3 scripts/test_genome.py     # 92/92 suites: the CLI, against a scratch copy
+python3 scripts/test_genome.py     # 93/93 suites: the CLI, against a scratch copy
 ```
 
 The `[core] gate` here is `pytest -q`, but **`pytest` has nothing to collect** — the
@@ -72,7 +72,7 @@ the vendored `scripts/genome`.
 
 | suite | what it proves | last measured |
 |---|---|---|
-| `scripts/test_genome.py` | 92/92 cases: the CLI against a scratch copy, never your project | 2026-12-03 |
+| `scripts/test_genome.py` | 93/93 cases: the CLI against a scratch copy, never your project | 2026-12-05 |
 | `scripts/test_package.py` | 10/10: the wheel installs, the console script and `-m` both run, byte parity, the installed-mode cases read no live machine state, and the sdist ships the files its own suites need | 2026-11-05 |
 | `scripts/test_package_modes.py` | 8/8: the sdist path, the whole command surface in installed mode, the exit codes a CI job chains on, and the Python floor | 2026-11-05 |
 | `scripts/check_docs_lint.py` | 11/11: the docs gate — a failing check fails the gate, `--staged` reports on the commit, `--json` stdout is one document | 2026-11-05 |
@@ -146,8 +146,8 @@ both installers after a reset discarded a working-tree copy in operant).
    breaks copy-one-file installability breaks the property the whole design rests on.
 8. **A new lint code takes the next free flat number, never a gap.** The live
    catalogue, derived from the shipped script on 2026-11-05 (`grep -rhoE` over `src/`):
-   **19 E-codes and 13 W-codes** — E001-E006, E008-E010, E013-E022 (max **E022**; free
-   **E023-E025**) and W000, W006-W017. The gaps — **E007, E011, E012** and
+   **19 E-codes and 14 W-codes** — E001-E006, E008-E010, E013-E022 (max **E022**; free
+   **E023-E025**) and W000, W006-W018. The gaps — **E007, E011, E012** and
    **W001-W005** — are deliberately not reused, because older fleet copies may carry them
    with meanings a new code cannot derive. (The 2026-10-28 audit's "44 E-codes and 21
    W-codes" counts every code the module can emit, including ones assembled at runtime and

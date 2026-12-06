@@ -35,6 +35,7 @@ def genome_toml(mods: list[str], gate: str) -> str:
                 'coverage_surfaces = []     # docs whose TEXT is the coverage surface (E311)',
                 'coverage_units = []        # code globs; every unit\'s stem must appear in a surface',
                 'coverage_exempt = []       # units with no doc, each with the reason in a comment',
+                'ci_trigger_exempt = []     # .github/workflows globs allowed to auto-fire (W018)',
                 '# jobs = "bin/jobs status"   # shown by `genome wake`']
     return "\n".join(out) + "\n"
 

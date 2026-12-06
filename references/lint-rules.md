@@ -53,6 +53,7 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | W015 | a directory holds more than `ops.max_flat_files` files and has no `README.md` / `INDEX.md` | write the index that says what belongs here, or split it into sub-directories |
 | W016 | two living docs answer the same question: matching H1 words, or `>= ops.doc_dup_threshold` shared section headings | keep one owner and link the other; `ops.dir_roles` may name the survivor |
 | W017 | a script or a top-level directory that no role points at (`ops.dir_roles` is declared) | `genome place --file <path>` names the canonical home, or add it to `ops.root_files` / `ops.dir_roles` |
+| W018 | a `.github/workflows/*` file auto-fires on `push` to branches, `pull_request*`, `schedule` or `merge_group` | keep `v*` tags + `workflow_dispatch` (operator-caused triggers only), or exempt the file via `ops.ci_trigger_exempt` |
 | W00A | `core.pointer_ignore` names a path that exists in this repo — a suppression that suppresses nothing | remove the entry, or give it an inline `#` reason if the suppression is deliberate |
 | W00B | `core.pointer_ignore` names a glob or file whose directory exists but which matches nothing | fix the glob, or give it an inline `#` reason if "not in this repo" is the point |
 | E211 | a declared `[hooks.<cmd>]` corpus resolves to no file (or declares none) | fix the corpus path/glob/`role:` reference — a hook that cannot inject is a control an agent believes it has |

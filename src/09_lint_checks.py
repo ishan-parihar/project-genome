@@ -189,6 +189,7 @@ def lint_core(cfg: Cfg) -> list[str]:
     # about git, not an option, so it runs everywhere too.
     out += lint_dir_names(cfg)
     out += lint_tracked_but_ignored(cfg)
+    out += lint_ci_triggers(cfg)
     # E020: every dated plan and audit has a transients row, and every terminal row says
     # where its durable knowledge went. This is a LINT and not only a mint gate because
     # agents create files with their editor, not with `genome plan` — a gate on the command
@@ -1107,6 +1108,114 @@ def lint_tracked_but_ignored(cfg: Cfg) -> list[str]:
             continue
         out.append(f"E309 {f} is tracked and also matches .gitignore — `git rm --cached {f}` "
                    f"(keeps the file, stops the contradiction)")
+    return out
+
+
+# W018: GitHub Actions quota guard (operator ruling 2026-12). Private-repo
+# minutes are metered, and an agent's bare `git push` must never be what spends
+# them — so a workflow may only fire on things the operator deliberately
+# causes: a `v*` tag push, a manual `workflow_dispatch`, a GitHub `release`, a
+# `workflow_call`/`workflow_run` chained off one of those, or an issue/PR-comment
+# surface. Everything automatic — push to branches, pull_request*, schedule,
+# merge_group — runs on every commit and is the burn the ruling removed.
+# `on:` is parsed as TEXT (the CLI is stdlib-only, no YAML): both the flow form
+# (`on: [push, pull_request]`) and the block form are read; a `push:` counts as
+# compliant only when its own block narrows to `tags:` with no `branches` /
+# `branches-ignore` — `push:` bare or branch-scoped fires on commits.
+_CI_AUTO_EVENTS = {"pull_request", "pull_request_target", "pull_request_review",
+                   "pull_request_review_comment", "schedule", "merge_group"}
+_ON_LINE = re.compile(r"(?m)^\s*[\"']?on[\"']?\s*:(.*)$")
+_EVT_KEY = re.compile(r"^ {2}([A-Za-z_]+)\s*:")
+
+
+def _workflow_auto_events(text: str) -> set:
+    """The automatic triggers a workflow file declares, as a set of event names.
+
+    `push` appears in the set only when it is NOT tags-only: a bare `push:`, a
+    flow-list `on: [push]`, or a block carrying `branches`/`branches-ignore`
+    (with or without `tags`) all fire on commits. `tags:`-only push, and the
+    operator-caused events (workflow_dispatch/call/run, release, issues,
+    comment surfaces), never appear.
+    """
+    m = _ON_LINE.search(text)
+    if not m:
+        return set()
+    inline = m.group(1).strip()
+    if inline.startswith("["):
+        events = set(re.findall(r"[A-Za-z_]+", inline))
+        return (events & _CI_AUTO_EVENTS) | ({"push"} if "push" in events else set())
+    if inline and not inline.startswith("#"):
+        # `on: push` / `on: workflow_dispatch` scalar form
+        events = set(re.findall(r"[A-Za-z_]+", inline.split("#", 1)[0]))
+        return (events & _CI_AUTO_EVENTS) | ({"push"} if "push" in events else set())
+    # Block form: event keys sit at two-space indent under `on:`.
+    body, indent = [], None
+    for ln in text[m.end():].splitlines()[1:]:
+        if not ln.strip():
+            continue
+        cur = len(ln) - len(ln.lstrip())
+        if indent is None:
+            indent = cur
+        if cur < indent:
+            break
+        body.append(ln)
+    events, push_bad = set(), False
+    i = 0
+    while i < len(body):
+        km = _EVT_KEY.match(body[i])
+        if not km:
+            i += 1
+            continue
+        ev = km.group(1)
+        # collect this event's sub-block (deeper-indented lines)
+        sub = []
+        j = i + 1
+        while j < len(body) and (not body[j].strip() or
+                                 len(body[j]) - len(body[j].lstrip()) > 2):
+            sub.append(body[j])
+            j += 1
+        events.add(ev)
+        if ev == "push":
+            joined = "\n".join(sub)
+            has_tags = re.search(r"^\s+tags\s*:", joined, re.M) is not None
+            has_branches = re.search(r"^\s+branches(-ignore)?\s*:", joined, re.M) is not None
+            # A push block with neither tags nor branches still fires on every
+            # push; tags AND branches together still fires on branch pushes.
+            push_bad = push_bad or not (has_tags and not has_branches)
+        i = j
+    bad = events & _CI_AUTO_EVENTS
+    if push_bad:
+        bad = bad | {"push"}
+    return bad
+
+
+def lint_ci_triggers(cfg: Cfg) -> list[str]:
+    """W018: a workflow with an automatic trigger spends metered minutes on bare pushes.
+
+    Warn, not error: public repos meter nothing, and a repo whose CI genuinely
+    gates every commit declares the exemption in `ops.ci_trigger_exempt`
+    (fnmatch globs over `.github/workflows/` paths). The check exists so the
+    2026-12 quota ruling is visible in `genome lint` instead of living only in
+    commit messages — and so an agent that adds a `push:` trigger is named.
+    """
+    wfdir = cfg.root / ".github" / "workflows"
+    if not wfdir.is_dir():
+        return []
+    exempt = cfg.get("ops", "ci_trigger_exempt", [])
+    out = []
+    for f in sorted(wfdir.glob("*.y*ml")):
+        rel = cfg.rel(f)
+        if any(gmatch(rel, g, cfg) for g in exempt):
+            continue
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        bad = _workflow_auto_events(text)
+        if bad:
+            out.append(f"W018 {rel} auto-fires on {', '.join(sorted(bad))} — metered Actions "
+                       f"minutes burn on every push/PR/schedule; keep `v*` tags + "
+                       f"workflow_dispatch, or exempt via ops.ci_trigger_exempt")
     return out
 
 

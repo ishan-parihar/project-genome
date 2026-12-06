@@ -119,6 +119,22 @@ records carry one) and `idmap`. A whole generated file is a short header plus on
 
 Other emitters run from `genome close` through `core.emitters`.
 
+## CI triggers are operator-owned
+
+GitHub Actions minutes on private repos are metered, and an agent's bare `git push`
+must never be what spends them. The fleet rule (operator ruling, 2026-12):
+
+- **Agents never create or push version tags and never dispatch workflows.** A `v*`
+  tag push, a `workflow_dispatch`, a GitHub release — those are release actions the
+  operator performs. An agent that needs a build says so and stops.
+- **A workflow may only auto-fire on operator-caused events**: `tags:`-only `push`,
+  `workflow_dispatch`, `workflow_call`/`workflow_run` chained off one of those,
+  `release`, and issue/comment surfaces. `push` to branches, `pull_request*`,
+  `schedule` and `merge_group` are automatic triggers — they run on every commit.
+- `genome lint` enforces the shape: **W018** names any workflow that auto-fires.
+  A repo whose CI genuinely gates every commit (or that is public and meters
+  nothing) declares the exemption per file in `ops.ci_trigger_exempt`.
+
 ## Budgets
 
 `core.budgets = { "AGENTS.md" = 60000, "docs/STATE.md" = 16000 }` (bytes; about 4 bytes per token). Over budget is
