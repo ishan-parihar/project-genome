@@ -380,6 +380,32 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
         # home makes is silently gone, so say so instead of letting agents trust flock that isn't there
         info.append("linked worktree resolved to LOCAL coordination — the main checkout carries no "
                     "genome.toml/kb.toml; claims and the feed are per-worktree until it is restored")
+    idx = index_path(cfg)
+    if idx.exists():
+        # The index is a cache that refresh_index rebuilds on the next indexed command, so a
+        # stale one is information, not a finding — but silence hid it entirely: a repo whose
+        # index predated every edit still answered `ask --index` from old bytes.
+        try:
+            newest = idx.stat().st_mtime
+            stale = False
+            for f in corpus(cfg):
+                try:
+                    if f.stat().st_mtime > newest:
+                        stale = True
+                        break
+                except OSError:
+                    pass
+            if not stale:
+                for k in kind_specs(cfg).values():
+                    d = kind_dir(cfg, k)
+                    if d.is_dir() and any(f.stat().st_mtime > newest for f in d.rglob("*") if f.is_file()):
+                        stale = True
+                        break
+            if stale:
+                info.append("index stale: .genome/index.db predates corpus edits — the next "
+                            "`ask --index`/`graph` rebuilds it incrementally")
+        except OSError:
+            pass
     return finds, info
 
 

@@ -7,6 +7,23 @@ import os
 
 INDEX_VERSION = 1
 
+# Front-matter keys that name a typed cross-link, normalized to the edge `rel` stored.
+# A record that says `supersedes: AD-004` or `depends_on: EN-0002` is declaring topology;
+# reading it here is what turns the index from a text cache into a graph.
+REL_FIELD = {
+    "supersedes": "supersedes", "superseded_by": "superseded_by", "superseded-by": "superseded_by",
+    "depends_on": "depends_on", "depends-on": "depends_on", "governs": "governs",
+    "synthesizes": "synthesizes", "relates_to": "relates_to", "relates-to": "relates_to",
+    "related": "relates_to", "references": "references", "requires": "requires",
+    "blocks": "blocks", "implements": "implements", "part_of": "part_of",
+    "owned_by": "owned_by", "owns": "owns", "cites": "cites",
+}
+# An entity-id-shaped token: PREFIX-WORD-NNNN (AD-001, JE-AD-001, EN-0002, TL-0001).
+_IDISH = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d{1,6}$")
+_MENTION = re.compile(r"\b[A-Z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*-\d{1,6}\b")
+_MAX_FILE_EDGES = 60
+_MAX_FILE_MENTIONS = 25
+
 
 def index_path(cfg: Cfg) -> Path:
     return cfg.root / ".genome" / "index.db"
@@ -68,6 +85,14 @@ def _refresh_index_locked(cfg: Cfg, con) -> dict:
         d = kind_dir(cfg, k)
         for f in ([d] if k["store"] == "jsonl" and d.is_file() else sorted(d.glob("*.md")) if d.is_dir() else []):
             live[cfg.rel(f)] = (f, f"kind:{k['name']}")
+    # Record roots are knowledge even when the `records` module is off or the files sit
+    # outside the doc corpus (a department's `core/decisions`): they index as docs so
+    # their front-matter entities and cross-links reach the graph.
+    for role in ("decisions", "regressions"):
+        for d in cfg.record_dirs(role):
+            for f in sorted(d.glob("*.md")):
+                live.setdefault(cfg.rel(f), (f, "doc"))
+    derived: list[tuple[str, dict]] = []
     for rel in set(have) - set(live):
         drop_doc(con, rel)
         stats["removed"] += 1
@@ -90,7 +115,12 @@ def _refresh_index_locked(cfg: Cfg, con) -> dict:
                 for r, tos in e["rels"].items():
                     con.executemany("insert into edges values (?,?,?,?)", [(e["id"], r, t, rel) for t in tos])
                 stats["entities"] += 1
+        if kind == "doc":
+            ent = _doc_entity(cfg, f, rel)
+            if ent is not None:
+                derived.append((rel, ent))
         con.execute("insert or replace into docs values (?,?,?)", (rel, sha, kind))
+    _index_derived(cfg, con, derived, stats)
     if cfg.get("index", "embed"):  # embed every section that has no vector yet (new, changed, or the hook was just set)
         todo = con.execute("select sec.rowid, sec.body from sec left join vec on vec.sid = sec.rowid "
                            "where vec.sid is null").fetchall()
@@ -142,9 +172,125 @@ def cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb else 0.0
 
 
-def index_ask(cfg: Cfg, question: str, k: int = 6) -> tuple[list[tuple[float, Path, str, int, int, str]], list[dict]]:
+def _doc_entity(cfg: Cfg, f: Path, rel: str) -> dict | None:
+    """A front-matter or record-shaped file becomes a first-class index entity.
+
+    Returns {id, kind, state, title, path, fts_body, edge_specs, mentions} or None when the
+    file declares no identity worth a node. Edge specs are (rel, raw-target) pairs from
+    front-matter; mentions are id-shaped tokens in the body — both resolved to entity ids
+    in `_index_derived`, after every changed file's entities are known.
+    """
+    text = read(f)
+    fm = frontmatter(text)
+    rid = fm.get("id") or fm.get("ID")
+    stem = f.stem
+    m = re.match(r"^([A-Za-z]+(?:-[A-Za-z]+)*-\d{1,6})\b", stem)
+    if not rid and m:
+        rid = m.group(1)
+    in_record = any(rel.startswith(cfg.rel(d).rstrip("/") + "/")
+                    for role in ("decisions", "regressions") for d in cfg.record_dirs(role))
+    if not rid and not in_record:
+        return None
+    eid = rid or f"doc:{rel}"
+    kind = (fm.get("kind") or fm.get("type") or "").strip().lower()
+    if not kind:
+        kind = ("decision" if re.search(r"(^|-)AD-", eid) else
+                "regression" if re.search(r"(^|-)RG-", eid) else "doc")
+    state = (fm.get("status") or fm.get("Status") or fm.get("state") or "active").strip().lower()
+    title = (fm.get("Title") or fm.get("title") or fm.get("name") or "").strip()
+    if not title:
+        h = re.search(r"^#\s+(.+)$", text, re.M)
+        title = h.group(1).strip() if h else stem
+    edge_specs = []
+    for k, v in fm.items():
+        relname = REL_FIELD.get(str(k).strip().lower().replace(" ", "_"))
+        if relname and v:
+            edge_specs += [(relname, t.strip("`'\"")) for t in re.split(r"[,\s]+", str(v)) if t.strip("`'\"")]
+    mentions = list(dict.fromkeys(t for t in _MENTION.findall(text[:40000]) if t != eid))[:_MAX_FILE_MENTIONS]
+    body = text.split("---", 2)[-1][:1200] if text.startswith("---") else text[:1200]
+    return {"id": eid, "kind": kind, "state": state, "title": title, "path": rel,
+            "fts_body": f"{title} {' '.join(map(str, fm.values()))} {body[:800]}",
+            "edge_specs": edge_specs, "mentions": mentions}
+
+
+def _resolve_dst(cfg: Cfg, src_rel: str, tok: str, ids: set[str]) -> str | None:
+    """A front-matter target is an entity id, a repo-relative path, or a sibling path."""
+    tok = tok.strip().rstrip(".,;")
+    if not tok:
+        return None
+    if tok in ids:
+        return tok
+    cand = Path(tok)
+    if not cand.is_absolute() and ("/" in tok or tok.endswith(".md")):
+        for base in (cfg.root, cfg.root / Path(src_rel).parent):
+            try:
+                rel = cfg.rel((base / cand).resolve())
+            except (OSError, ValueError):
+                continue
+            if f"doc:{rel}" in ids:
+                return f"doc:{rel}"
+    return tok if _IDISH.match(tok) and tok in ids else None
+
+
+def _index_derived(cfg: Cfg, con, derived: list[tuple[str, dict]], stats: dict) -> None:
+    """Insert the collected doc/record entities and resolve their edges against the
+    now-complete id set (kind entities plus every derived one)."""
+    if not derived:
+        return
+    ids = {r[0] for r in con.execute("select id from ent")}
+    accepted = []
+    for rel, ent in derived:
+        row = con.execute("select path from ent where id=?", (ent["id"],)).fetchone()
+        if row and row[0] != rel:
+            continue  # a declared-kind entity already owns this id; the cache yields
+        con.execute("insert or replace into ent values (?,?,?,?,?)",
+                    (ent["id"], ent["kind"], ent["state"], ent["title"], rel))
+        con.execute("delete from ent_fts where id=?", (ent["id"],))
+        con.execute("insert into ent_fts(id, kind, title, body) values (?,?,?,?)",
+                    (ent["id"], ent["kind"], ent["title"], ent["fts_body"]))
+        ids.add(ent["id"])
+        accepted.append((rel, ent))
+        stats["entities"] += 1
+    budget = _MAX_FILE_EDGES * max(1, len(accepted))
+    edges = 0
+    for rel, ent in accepted:
+        seen = set()
+        specs = ent["edge_specs"] + [("relates_to", t) for t in ent["mentions"]]
+        for rname, tok in specs:
+            dst = _resolve_dst(cfg, rel, tok, ids)
+            if dst is None or dst == ent["id"] or (ent["id"], rname, dst) in seen:
+                continue
+            seen.add((ent["id"], rname, dst))
+            con.execute("insert into edges values (?,?,?,?)", (ent["id"], rname, dst, rel))
+            edges += 1
+            if edges >= budget:
+                break
+        if edges >= budget:
+            break
+    stats["edges"] = con.execute("select count(*) from edges").fetchone()[0]
+
+
+def graph_context(con, ids: list[str], per: int = 8, total: int = 8) -> list[dict]:
+    """Bounded 1-hop neighbourhood of the matched entities: the graph answer beside BM25."""
+    out, seen = [], set()
+    for i in ids[:4]:
+        for s, r, d in con.execute("select src, rel, dst from edges where src=? or dst=? limit ?",
+                                   (i, i, per * 2)):
+            other = d if s == i else s
+            key = (i, r, other)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"id": i, "rel": r, "other": other})
+            if len(out) >= total:
+                return out
+    return out
+
+
+def index_ask(cfg: Cfg, question: str, k: int = 6, depth: int = 0) -> tuple[list[tuple[float, Path, str, int, int, str]], list[dict]]:
     """BM25 over sections (heading weighted 3x) plus the nearest entities. With an embed hook, the BM25 pool is
-    re-ranked by cosine. Same tuple shape as `ask_rank`."""
+    re-ranked by cosine. Same tuple shape as `ask_rank`. A `[genome] parent` scope contributes its
+    own index hits at reduced weight — a child inherits, never outranks."""
     con = open_index(cfg)
     refresh_index(cfg, con)
     q = fts_query(question)
@@ -162,6 +308,20 @@ def index_ask(cfg: Cfg, question: str, k: int = 6) -> tuple[list[tuple[float, Pa
         hits = [(round(c, 4), *h[1:]) for c, h in ranked[:k]]
     ents = [{"id": i, "kind": kd, "title": t, "score": round(-s, 1)} for s, i, kd, t in con.execute(
         "select bm25(ent_fts, 0.0, 0.0, 4.0, 1.0), id, kind, title from ent_fts where ent_fts match ? order by 1 limit ?", (q, k))]
+    if ents:
+        nb = graph_context(con, [e["id"] for e in ents])
+        for e in ents:
+            e["neighbors"] = [n for n in nb if n["id"] == e["id"]]
+            e["origin"] = cfg.root.name
+    if depth < 3:
+        pc = parent_cfg(cfg)
+        if pc is not None and pc.root != cfg.root:
+            try:
+                ph, pe = index_ask(pc, question, k, depth + 1)
+            except Exception:
+                ph, pe = [], []
+            hits = sorted(hits + [(round(s * 0.9, 4), *rest) for s, *rest in ph], key=lambda t: -t[0])[:k]
+            ents += [{**e, "origin": e.get("origin", pc.root.name)} for e in pe]
     return hits, ents
 
 
@@ -362,9 +522,9 @@ def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
 
 def cmd_graph(args) -> None:
     cfg = find_cfg()
-    if not cfg.kinds:
-        die("no kinds declared — graph queries run over typed entities (see [kinds.*] in genome.toml)")
     info, und, out, edges = load_graph(cfg)
+    if not info:
+        die("no entities in the index — declare [kinds.*] in genome.toml or give records front-matter ids")
     if args.kind:
         if args.kind not in kind_specs(cfg):
             die(f"no kind `{args.kind}`")

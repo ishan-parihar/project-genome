@@ -459,7 +459,10 @@ def cmd_ask(args) -> None:
     for a, b in route:  # routing-table rows whose question cell matches
         print(f"routing  {a[:70]} → {b[:90]}")
     for e in ents:
-        print(f"entity  {e['id']}  [{e['kind']}] {e['title'][:80]}  ({e['score']})  → `genome show {e['id']}`")
+        where = f"  @{e['origin']}" if e.get("origin") and e["origin"] != cfg.root.name else ""
+        print(f"entity  {e['id']}  [{e['kind']}] {e['title'][:80]}  ({e['score']}){where}  → `genome show {e['id']}`")
+        for nb in (e.get("neighbors") or [])[:4]:
+            print(f"    graph  --{nb['rel']}--> {nb['other']}")
     if not hits and not ents:
         print("ask: no section matches — try other words, or `genome ask --k 12`")
         return

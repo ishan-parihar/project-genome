@@ -30,6 +30,10 @@ class Cfg:
                                           if isinstance(v, str) or _record_roots(k, v)}}
         self.sec = {s: dict(data.get(s, {})) for s in tuple(CONFIG_KEYS) + ("paths", "project")}
         self.schema_version = int(g.get("schema_version", 0))
+        # `[federation] parent` names the genome this scope inherits from (org → dept):
+        # a path to its root or its genome.toml, resolved in `parent_cfg`.
+        par = (data.get("federation") or {}).get("parent")
+        self.parent = par if isinstance(par, str) else None
         self.kinds = dict(data.get("kinds", {}))
         self.views = dict(data.get("views", {}))
         # `[hooks.<cmd>]` and `[rules.<id>]` are open sub-tabled sections like kinds/views:
@@ -184,5 +188,33 @@ def find_cfg(start: Path | None = None) -> Cfg:
                 except tomllib.TOMLDecodeError as e:
                     die(f"{f}: {e}")
     die("no genome.toml upward of cwd — run `genome init` at the project root")
+
+
+def parent_cfg(cfg: Cfg):
+    """The genome `[federation] parent` points at, or None. The parent may name its
+    root or its genome.toml; a missing or unreadable parent is no parent, never a die —
+    inheritance is a bonus, not a gate."""
+    if not getattr(cfg, "parent", None):
+        return None
+    p = Path(cfg.parent)
+    if not p.is_absolute():
+        p = cfg.root / p
+    try:
+        p = p.resolve()
+    except OSError:
+        return None
+    if p.is_file():
+        p = p.parent
+    # Quiet upward search: an absent parent is "no inheritance", not an error — unlike
+    # find_cfg, which must die because the caller needed SOME genome.
+    for cand in [p, *p.parents]:
+        for name, legacy in (("genome.toml", False), ("kb.toml", True)):
+            f = cand / name
+            if f.is_file():
+                try:
+                    return Cfg(cand, tomllib.loads(f.read_text()), legacy)
+                except (tomllib.TOMLDecodeError, OSError):
+                    return None
+    return None
 
 
