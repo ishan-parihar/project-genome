@@ -80,6 +80,17 @@ REMEDIATION: dict[str, str] = {
     # -- G: the defect is in the repo's plumbing or in the code itself.
     "E305": "G",   # regenerable bulk / an oversized file is tracked in git
     "E309": "G",   # a file is tracked AND ignored at the same time
+    "E310": "X",   # sensitive file tracked, staged, or unignored on disk
+    "E315": "X",   # compiled doc refused to inline sensitive or git-ignored file
+    "E030": "G",   # polyglot code file exceeds [code_budgets] in error mode
+    "W030": "G",   # polyglot code file exceeds [code_budgets] in warn mode
+    "E601": "A",   # classified doc sits outside its declared allowed_dirs
+    "E602": "H",   # classified doc is missing required frontmatter fields
+    "E603": "T",   # doc exceeds typology max_chars budget (error)
+    "W603": "T",   # doc exceeds typology max_chars budget (warn)
+    "W604": "A",   # directory exceeds typology max_flat_files
+    "W605": "A",   # ephemeral doc past grace/TTL ready for `genome archive`
+    "W606": "A",   # multiple competing state docs
     "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
     "E307": "G",   # a tracked symlink points out of the repo
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation

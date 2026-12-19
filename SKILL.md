@@ -234,6 +234,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | outline | `outline` `outline-check` |
 | estate | `installs list\|verify\|register\|unregister\|scan\|relocate [--dry-run]\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
 | transients | `tadopt <path> [--status S] [--target P] [--nothing-durable W] [--evidence E]` `transients list\|lint` |
+| typology | `compile [--check\|--dry-run]` `categorize [--dir D] [--apply\|--dry-run]` `budgets [--all]` `archive [--apply\|--dry-run\|--rollback ID]` |
 
 `--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place`, `atlas` and `card`: one compact document, ids and line ranges, for piping. `wake` has two machine forms of its own document: `--json` (one parseable line) and `--compact` (dense `key=value` lines, no braces).
 

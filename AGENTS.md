@@ -34,9 +34,9 @@ plain stdlib script. The build is byte-stable: the same `src/` always produces t
 why `scripts/releases.txt` can compare checksums.
 
 ```
-src/NN_*.py           32 source modules, the only place the CLI is edited
+src/NN_*.py           33 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (13,178 lines) — generated, never hand-edited
+scripts/genome        the built artifact (14,392 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       14 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
@@ -146,8 +146,8 @@ both installers after a reset discarded a working-tree copy in operant).
    breaks copy-one-file installability breaks the property the whole design rests on.
 8. **A new lint code takes the next free flat number, never a gap.** The live
    catalogue, derived from the shipped script on 2026-11-05 (`grep -rhoE` over `src/`):
-   **19 E-codes and 14 W-codes** — E001-E006, E008-E010, E013-E022 (max **E022**; free
-   **E023-E025**) and W000, W006-W018. The gaps — **E007, E011, E012** and
+   **20 E-codes and 14 W-codes** — E001-E006, E008-E010, E013-E022, E030 (max **E030**; free
+   **E031-E035**) and W000, W006-W018. The gaps — **E007, E011, E012** and
    **W001-W005** — are deliberately not reused, because older fleet copies may carry them
    with meanings a new code cannot derive. (The 2026-10-28 audit's "44 E-codes and 21
    W-codes" counts every code the module can emit, including ones assembled at runtime and

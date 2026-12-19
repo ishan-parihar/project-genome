@@ -117,7 +117,18 @@ def pointer_exists(cfg: Cfg, t: str, files: list[str]) -> bool:
 
 
 def is_archived(cfg: Cfg, rel: str) -> bool:
+    rel_n = rel.replace("\\", "/")
+    while rel_n.startswith("./"):
+        rel_n = rel_n[2:]
+    rel_n = rel_n.lstrip("/")
     arch = cfg.paths["archive"].rstrip("/") + "/"
-    return rel.startswith(arch) or "/archive/" in f"/{rel}"
+    if rel_n.startswith(arch) or "/archive/" in f"/{rel_n}":
+        return True
+    t_arch = getattr(cfg, "typology", {}).get("archive_dir")
+    if isinstance(t_arch, str) and t_arch.strip():
+        ta = t_arch.strip().strip("/") + "/"
+        if rel_n.startswith(ta):
+            return True
+    return False
 
 

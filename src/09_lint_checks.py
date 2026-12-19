@@ -189,6 +189,7 @@ def lint_core(cfg: Cfg) -> list[str]:
     # about git, not an option, so it runs everywhere too.
     out += lint_dir_names(cfg)
     out += lint_tracked_but_ignored(cfg)
+    out += lint_sensitive(cfg)
     out += lint_ci_triggers(cfg)
     # E020: every dated plan and audit has a transients row, and every terminal row says
     # where its durable knowledge went. This is a LINT and not only a mint gate because
@@ -1111,6 +1112,46 @@ def lint_tracked_but_ignored(cfg: Cfg) -> list[str]:
     return out
 
 
+def lint_sensitive(cfg: Cfg) -> list[str]:
+    """E310: a `.env` or sensitive-dictionary file is tracked, staged, or unignored on disk.
+
+    Local `.env`/`.env.*` files are allowed on disk ONLY when properly git-ignored.
+    Example templates (`.env.example`, `.env.sample`, `.env.template`, plus any
+    `sensitive.example_exemptions`) are always exempt so normal project templates never
+    false-positive. Non-git directories have no `.gitignore` contract and are skipped.
+    """
+    if not is_git(cfg):
+        return []
+    seen: dict[str, set[str]] = {}
+
+    def _scan(cmd: tuple[str, ...], state: str, require_exists: bool = False) -> None:
+        raw = sh(cfg.root, *cmd)
+        for f in raw.split("\0"):
+            f = f.strip()
+            if not f:
+                continue
+            if require_exists and not os.path.lexists(cfg.root / f):
+                continue
+            reason = sensitive_match(f, cfg)
+            if reason:
+                seen.setdefault(f, set()).add(state)
+
+    _scan(("git", "ls-files", "-z"), "tracked", require_exists=True)
+    _scan(("git", "diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"), "staged", require_exists=False)
+    _scan(("git", "ls-files", "--others", "--exclude-standard", "-z"), "unignored", require_exists=True)
+
+    out: list[str] = []
+    for f in sorted(seen):
+        states = "/".join(sorted(seen[f]))
+        reason = sensitive_match(f, cfg) or "sensitive pattern"
+        if "tracked" in seen[f] or "staged" in seen[f]:
+            fix = f"`git rm --cached {f}` + add to .gitignore (and rotate if ever committed/pushed)"
+        else:
+            fix = f"add `{f}` (or its pattern) to .gitignore or move it outside the repo (`chmod 600`)"
+        out.append(f"E310 {f} is {states} and {reason} — {fix}")
+    return out
+
+
 # W018: GitHub Actions quota guard (operator ruling 2026-12). Private-repo
 # minutes are metered, and an agent's bare `git push` must never be what spends
 # them — so a workflow may only fire on things the operator deliberately
@@ -1328,6 +1369,10 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         out += lint_currency(cfg)     # W202: banned vocabulary outside its exemptions
         out += lint_rules(cfg)        # E213: a declared rule that can never fire
         out += lint_alternation(cfg)  # W203: the open alternation cycles
+        if isinstance(getattr(cfg, "typology", None), dict) and cfg.typology.get("enabled"):
+            out += lint_typology(cfg)
+        if cfg.get("code_budgets", "enabled", False):
+            out += lint_code_budgets(cfg)
     return out
 
 

@@ -2,7 +2,7 @@
 
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
-            "close", "installs", "kb", "transients", "wf", "feed", "wake"}  # commands with a --json form
+            "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
@@ -106,9 +106,79 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.19-1"
+VERSION = "2026.12.20-1"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
+
+# ---------------------------------------------------------------- sensitive file dictionary
+#
+# Single canonical pattern list shared by E310 (lint_sensitive), E315 (compile inline guard),
+# and ignore_runtime() (.gitignore managed block). Local `.env`/`.env.*` files are allowed on
+# disk ONLY when properly git-ignored; example templates are always exempt.
+SENSITIVE_LOCAL_ALLOWED = (".env", ".env.*")
+SENSITIVE_EXAMPLE_EXEMPT = (".env.example", ".env.sample", ".env.template")
+SENSITIVE_DICT_PATTERNS = (
+    "*.key", "*.pem", "*.p12", "*.pfx", "*.jks", "*.keystore",
+    "*.token", "credentials*.json", "service-account*.json",
+    "id_rsa", "id_ed25519", "id_ecdsa", "*.secret", "*.secret.*",
+    "web_auth.json", "telegram*.json", ".netrc",
+)
+SENSITIVE_DIR_SEGMENTS = ("secrets",)
+
+
+def _sensitive_cfg(cfg=None) -> tuple[tuple[str, ...], set[str], tuple[str, ...]]:
+    """(local_allowed_patterns, example_exempt_lower, all_dict_patterns) with additive config."""
+    local = list(SENSITIVE_LOCAL_ALLOWED)
+    exempt = {x.casefold() for x in SENSITIVE_EXAMPLE_EXEMPT}
+    extra: list[str] = []
+    if cfg is not None:
+        cl = cfg.get("sensitive", "allowed_local_patterns", None)
+        if isinstance(cl, list):
+            for p in cl:
+                if isinstance(p, str) and p.strip() and p.strip() not in local:
+                    local.append(p.strip())
+        ce = cfg.get("sensitive", "example_exemptions", None)
+        if isinstance(ce, list):
+            for p in ce:
+                if isinstance(p, str) and p.strip():
+                    exempt.add(p.strip().casefold())
+        cx = cfg.get("sensitive", "extra_patterns", None)
+        if isinstance(cx, list):
+            extra = [p.strip() for p in cx if isinstance(p, str) and p.strip()]
+    # Additive only: base SENSITIVE_DICT_PATTERNS can never be disabled by config.
+    return tuple(local), exempt, SENSITIVE_DICT_PATTERNS + tuple(extra)
+
+
+def sensitive_match(rel: str, cfg=None) -> str | None:
+    """Return the reason string if repo-relative path `rel` matches a sensitive pattern, else None.
+
+    Example templates (`.env.example`, `.env.sample`, `.env.template` and any configured
+    `sensitive.example_exemptions`) are always exempt so normal project templates never false-positive.
+    """
+    norm = rel.replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    norm = norm.lstrip("/")
+    if not norm:
+        return None
+    parts = [p for p in norm.split("/") if p]
+    if not parts:
+        return None
+    base = parts[-1]
+    base_cf = base.casefold()
+    local_pats, exempt, dict_pats = _sensitive_cfg(cfg)
+    if base_cf in exempt:
+        return None
+    for seg in parts[:-1]:
+        if seg.casefold() in SENSITIVE_DIR_SEGMENTS:
+            return f"inside `{seg}/`"
+    for pat in local_pats:
+        if fnmatch.fnmatch(base_cf, pat.casefold()):
+            return f"matches `{pat}`"
+    for pat in dict_pats:
+        if fnmatch.fnmatch(base_cf, pat.casefold()):
+            return f"matches `{pat}`"
+    return None
 # ---------------------------------------------------------------- project seed
 #
 # The cold-start foundation. A genome scaffold answers "what did this project decide
@@ -213,6 +283,8 @@ CONFIG_KEYS = {
     "project": {"surfaces", "state", "custom"},
     "docs": {"required", "sections", "max_lines", "min_lines", "require_toc"},
     "outline": {"zones", "gate"},
+    "code_budgets": {"enabled", "max_lines", "max_chars", "extensions", "exclude", "mode", "by_ext"},
+    "sensitive": {"allowed_local_patterns", "example_exemptions", "extra_patterns"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.

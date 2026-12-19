@@ -130,7 +130,25 @@ def listed_docs(cfg: Cfg) -> list[Path]:
     return list(out.values())
 
 
-def corpus(cfg: Cfg) -> list[Path]:
+def archive_corpus(cfg: Cfg) -> list[Path]:
+    """Archived markdown files, returned ONLY when the caller passes `--include-archive`."""
+    roots = [cfg.path("archive")]
+    t_arch = getattr(cfg, "typology", {}).get("archive_dir")
+    if isinstance(t_arch, str) and t_arch.strip():
+        roots.append(cfg.root / t_arch.strip().strip("/"))
+    seen, out = set(), []
+    for base in roots:
+        if not base.is_dir():
+            continue
+        for f in sorted(base.rglob("*.md")):
+            k = f.resolve()
+            if k not in seen and f.is_file() and f.stat().st_size < 1_500_000:
+                seen.add(k)
+                out.append(f)
+    return out
+
+
+def corpus(cfg: Cfg, *, include_archive: bool = False) -> list[Path]:
     """Every live doc `ask` may answer from.
 
     The gap this closed, measured 2026-12-02: `genome ask "how is it built"` could not
@@ -163,10 +181,12 @@ def corpus(cfg: Cfg) -> list[Path]:
     files += cfg.globs(cfg.get("core", "ask_globs", []))
     if "records" in cfg.modules:
         files += [r["path"] for r in records(cfg)]
+    if include_archive:
+        files += archive_corpus(cfg)
     seen, out = set(), []
     for f in files:
         k = f.resolve()
-        if k not in seen and f.is_file() and f.stat().st_size < 1_500_000 and not is_archived(cfg, cfg.rel(f)):
+        if k not in seen and f.is_file() and f.stat().st_size < 1_500_000 and (include_archive or not is_archived(cfg, cfg.rel(f))):
             seen.add(k)
             out.append(f)
     return out
@@ -215,9 +235,9 @@ def enabled_plan(cfg: Cfg, rel: str) -> bool:
     return False
 
 
-def ask_rank(cfg: Cfg, question: str, k: int = 6) -> list[tuple[float, Path, str, int, int, str]]:
+def ask_rank(cfg: Cfg, question: str, k: int = 6, *, include_archive: bool = False) -> list[tuple[float, Path, str, int, int, str]]:
     q = toks(question)
-    secs = [(f, *s) for f in corpus(cfg) for s in chunks(f)]
+    secs = [(f, *s) for f in corpus(cfg, include_archive=include_archive) for s in chunks(f)]
     df: dict[str, int] = {}
     stoks = []
     for f, h, a, b, body in secs:
@@ -301,10 +321,14 @@ def cmd_context(args) -> None:
         f = cfg.root / args.path
         hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:args.k]
     else:
+        inc_arch = bool(getattr(args, "include_archive", False))
         if args.index or cfg.get("core", "ask_index", False):
             hits, ents = index_ask(cfg, q, args.k)
+            if inc_arch:
+                arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
+                hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
         else:
-            hits = ask_rank(cfg, q, args.k)
+            hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
     if for_pats:
         bump = []
         for s, f, h, a, b, body in hits:
@@ -447,10 +471,14 @@ def cmd_ask(args) -> None:
             print(f"ask --all: no card matches in {cards_dir(cfg)} — `genome federate` at the meta root builds them")
         return
     ents: list[dict] = []
+    inc_arch = bool(getattr(args, "include_archive", False))
     if args.index or cfg.get("core", "ask_index", False):  # BM25 from the rebuildable index; also finds entities
         hits, ents = index_ask(cfg, q, args.k)
+        if inc_arch:
+            arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
+            hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
     else:
-        hits = ask_rank(cfg, q, args.k)
+        hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
     if args.json:
         jprint({"question": q, "routing": [{"question": a, "answer": b} for a, b in route], "entities": ents,
                 "hits": [{"score": round(s, 1), "path": cfg.rel(f), "start": a, "end": b, "heading": h}

@@ -35,16 +35,50 @@ def scaffold_roles(cfg: Cfg) -> list[str]:
     return made
 
 
+_SENSITIVE_GI_BEGIN = "# genome sensitive & local secrets (begin)"
+_SENSITIVE_GI_END = "# genome sensitive & local secrets (end)"
+
+
+def _sensitive_gitignore_block() -> list[str]:
+    """Canonical managed .gitignore block matching SENSITIVE_* constants."""
+    lines = [_SENSITIVE_GI_BEGIN]
+    for pat in SENSITIVE_LOCAL_ALLOWED:
+        lines.append(pat)
+    for pat in SENSITIVE_EXAMPLE_EXEMPT:
+        lines.append(f"!{pat}")
+    for pat in SENSITIVE_DICT_PATTERNS:
+        lines.append(pat)
+    for seg in SENSITIVE_DIR_SEGMENTS:
+        lines.append(f"{seg}/")
+    lines.append(_SENSITIVE_GI_END)
+    return lines
+
+
 def ignore_runtime(root: Path) -> list[str]:
-    """Locks, temp files, recon tokens and read marks are machine state: never committed."""
+    """Locks, temp files, recon tokens, read marks, and sensitive patterns are never committed."""
     gi = root / ".gitignore"
-    have = read(gi).splitlines()
+    text = read(gi)
+    have = text.splitlines()
+    changes: list[str] = []
     want = [g for g in ("*.genome-lock", "*.genome-tmp", ".genome/") if g not in have]
-    if not want:
-        return []
-    with open(gi, "a") as f:
-        f.write("\n# genome runtime state (locks, temp files, recon tokens, read marks)\n" + "\n".join(want) + "\n")
-    return [f".gitignore (+{', '.join(want)})"]
+    if want:
+        text = text + ("\n" if text and not text.endswith("\n") else "")
+        text += "\n# genome runtime state (locks, temp files, recon tokens, read marks)\n" + "\n".join(want) + "\n"
+        changes.append(f".gitignore (+{', '.join(want)})")
+    block_text = "\n".join(_sensitive_gitignore_block()) + "\n"
+    if _SENSITIVE_GI_BEGIN in text and _SENSITIVE_GI_END in text:
+        pat = re.compile(re.escape(_SENSITIVE_GI_BEGIN) + r".*?" + re.escape(_SENSITIVE_GI_END) + r"\n?", re.S)
+        new_text = pat.sub(block_text, text, count=1)
+        if new_text != text:
+            text = new_text
+            changes.append(".gitignore (updated sensitive block)")
+    else:
+        text = text + ("\n" if text and not text.endswith("\n") else "")
+        text += "\n" + block_text
+        changes.append(".gitignore (+sensitive block)")
+    if changes:
+        gi.write_text(text)
+    return changes
 
 
 def wt_hooks(root: Path) -> list[str]:
