@@ -39,6 +39,7 @@ def open_index(cfg: Cfg):
     # for the whole index. Measured 2026-12-02 on this repo: index.db is ~200 kB, 8 repos.
     con = sqlite3.connect(p, timeout=30.0)
     con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=FULL")
     con.execute("PRAGMA busy_timeout=30000")
     if con.execute("pragma user_version").fetchone()[0] != INDEX_VERSION:
         for t in ("docs", "sec", "ent", "ent_fts", "edges"):
