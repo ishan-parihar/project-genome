@@ -3,7 +3,8 @@
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets"}  # commands with a --json form
-MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity")
+MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
+           "objective", "dept")   # objective/dept are schema_version=3 opt-ins; no profile enables them
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -13,7 +14,7 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": list(MODULES),
+    "full": [m for m in MODULES if m not in ("objective", "dept")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -106,7 +107,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.20-1"
+VERSION = "2026.12.20-6"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -285,6 +286,10 @@ CONFIG_KEYS = {
     "outline": {"zones", "gate"},
     "code_budgets": {"enabled", "max_lines", "max_chars", "extensions", "exclude", "mode", "by_ext"},
     "sensitive": {"allowed_local_patterns", "example_exemptions", "extra_patterns"},
+    # schema_version=3 opt-in modules (src/18f_v3.py): `dir` is the record root
+    # (comma-separated for several), `scan` extra dirs joined to the id universe.
+    "objective": {"dir", "scan"},
+    "dept": {"dir", "scan"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.

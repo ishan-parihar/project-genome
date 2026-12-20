@@ -278,6 +278,8 @@ MODULE_HELP = {
     "agents": "wf new|add|list, claim, done, claim-register, post, feed (parallel agents)",
     "outline": "outline | outline-check (the stack zone in AGENTS.md, derived from the tree)",
     "integrity": "app build/test/lint by toolchain, [docs] required docs and sections, ops.dir_globs",
+    "objective": "schema_version=3: OB-* objective records, SMART/first-principles/inversion lint (OB001-OB009)",
+    "dept": "schema_version=3: PR-* department-process records and bindings lint (PR001-PR007)",
 }
 
 

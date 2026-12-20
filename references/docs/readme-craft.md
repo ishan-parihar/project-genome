@@ -1,5 +1,39 @@
 # README Craft — Gold-Standard README Generation
 
+## Contents
+
+- [Quick Start](#quick-start)
+- [The Patterns](#the-patterns)
+  - [1. Lead with the problem, not the framework](#1-lead-with-the-problem-not-the-framework)
+  - [2. Acknowledge prior art](#2-acknowledge-prior-art)
+  - [3. Show, don't claim](#3-show-dont-claim)
+  - [4. State your differentiator once](#4-state-your-differentiator-once)
+  - [5. Trust block near install](#5-trust-block-near-install)
+  - [6. Collapse depth, don't delete it](#6-collapse-depth-dont-delete-it)
+  - [7. Strip guru tone](#7-strip-guru-tone)
+  - [8. Section order serves adoption](#8-section-order-serves-adoption)
+- [Execution Steps](#execution-steps)
+  - [Step 1: Pre-flight](#step-1-pre-flight)
+  - [Step 2: Gather Context](#step-2-gather-context)
+  - [Step 3: Interview](#step-3-interview)
+  - [Step 4: Generate README](#step-4-generate-readme)
+  - [{Problem statement — one line}](#problem-statement-one-line)
+- [The Problem](#the-problem)
+- [See It Work](#see-it-work)
+- [Install](#install)
+- [Getting Started](#getting-started)
+- [How It Works](#how-it-works)
+- [{Reference sections as needed}](#reference-sections-as-needed)
+- [FAQ](#faq)
+- [Contributing](#contributing)
+- [License](#license)
+  - [Step 4b: Docs prose pass (required)](#step-4b-docs-prose-pass-required)
+  - [Step 5: Deterministic checks](#step-5-deterministic-checks)
+  - [Step 6: Report](#step-6-report)
+- [README Evidence](#readme-evidence)
+- [Anti-Patterns to Detect](#anti-patterns-to-detect)
+- [Troubleshooting](#troubleshooting)
+
 > Generate a README that converts skimmers into users and satisfies deep readers, then run deterministic documentation checks and return factual evidence to the caller.
 
 **YOU MUST EXECUTE THIS WORKFLOW. Do not just describe it.**

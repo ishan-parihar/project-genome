@@ -1,5 +1,31 @@
 # Art of README
 
+## Contents
+
+- [Etymology](#etymology)
+- [For creators, for consumers](#for-creators-for-consumers)
+- [Many modules: some good, some bad](#many-modules-some-good-some-bad)
+- [All roads lead to README.md](#all-roads-lead-to-readmemd)
+- [Professional module spelunking](#professional-module-spelunking)
+  - [The README: Your one-stop shop](#the-readme-your-one-stop-shop)
+  - [Brevity](#brevity)
+  - [Learn from the past](#learn-from-the-past)
+  - [No README? No abstraction](#no-readme-no-abstraction)
+  - [Key elements](#key-elements)
+- [Cognitive funneling](#cognitive-funneling)
+- [Care about people's time](#care-about-peoples-time)
+- [Call to arms!](#call-to-arms)
+- [Bonus: other good practices](#bonus-other-good-practices)
+- [Bonus: *common-readme*](#bonus-common-readme)
+- [Bonus: Exemplars](#bonus-exemplars)
+- [Bonus: The README Checklist](#bonus-the-readme-checklist)
+- [The author](#the-author)
+- [Further Reading](#further-reading)
+- [Footnotes](#footnotes)
+- [Credits](#credits)
+- [Other Resources](#other-resources)
+- [License](#license)
+
 > Source: [hackergrrl/art-of-readme](https://github.com/hackergrrl/art-of-readme)
 
 *This article can also be read in [Chinese](README-zh.md),

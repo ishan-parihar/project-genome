@@ -1347,6 +1347,9 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
     reads the cached verdict instead of re-running them.
     """
     out = []
+    _v3s = globals().get("V3_STRUCTURED")   # schema_version=3 findings channel (18f_v3)
+    if _v3s is not None:
+        _v3s.clear()
     for mod in MODULES:
         if mod in cfg.modules and (only is None or only == mod):
             # `integrity` is the module that owns lint_app; skipping it skips the app
@@ -1376,6 +1379,21 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
     return out
 
 
+def _lint_parts(f: str) -> tuple[str, str, str]:
+    """(code, severity, text) for one finding line.
+
+    Classic codes are `E|W|I` + 3 digits; the schema_version=3 modules (18f_v3)
+    mint `OB###`/`PR###` codes whose first letter is not a severity. Those are
+    governance-spine rules: an objective missing its board approval or a process
+    with no entrypoint is a defect, so they read as errors. The text channel
+    prints the line verbatim either way — this only decides the bucket."""
+    code = f.split(None, 1)[0]
+    sev = SEVERITY.get(code[0])
+    if sev is None:
+        sev = "error" if code.startswith(("OB", "PR")) else "warning"
+    return code, sev, f[len(code):].strip()
+
+
 def cmd_lint(args) -> None:
     cfg = find_cfg()
     fast = getattr(args, "fast", False)
@@ -1398,7 +1416,7 @@ def cmd_lint(args) -> None:
         # fingerprint is not one: a repo whose only finding is the toolchain info line is
         # effectively clean, and nagging it about a filter would be the same defect the note
         # exists to prevent — a message nobody can act on. `--code I` matches those.
-        if not filtered and any(f.startswith(("E", "W")) for f in found):
+        if not filtered and any(_lint_parts(f)[1] in ("error", "warning") for f in found):
             # The note names no code at all. A code in the text would be matched by the very
             # filter that did not match: `lint --code E015` on an E015-free tree would read
             # "E015" in the note and conclude the stale finding was present. Measured
@@ -1407,8 +1425,8 @@ def cmd_lint(args) -> None:
             # The severity COUNTS are safe to name (they are counts, not codes) and they are
             # the whole point: a gate that reads "lint: clean" while the tree holds a real
             # error is the silent weakening this note exists to prevent. Measured 2026-11-03.
-            hid_e = sum(1 for f in found if f.startswith("E"))
-            hid_w = sum(1 for f in found if f.startswith("W"))
+            hid_e = sum(1 for f in found if _lint_parts(f)[1] == "error")
+            hid_w = sum(1 for f in found if _lint_parts(f)[1] == "warning")
             hid = [f"{hid_e} error(s)", f"{hid_w} warning(s)"]
             hid = ", ".join(p for p in hid if not p.startswith("0"))
             # JSON stdout is a CONTRACT: an agent pipes it into json.loads(). Measured
@@ -1437,12 +1455,19 @@ def cmd_lint(args) -> None:
     # binary is on PATH) that no check can call a defect: flagging it as a warning
     # would train the reader to ignore warnings, and as an error it would block a
     # commit for something the environment, not the repo, owns.
-    errs = [f for f in found if f.startswith("E")]
-    infos = [f for f in found if f.startswith("I")]
-    warns = [f for f in found if f.startswith("W")]
+    parts_l = [_lint_parts(f) for f in found]
+    errs = [f for f, (_, s, _) in zip(found, parts_l) if s == "error"]
+    infos = [f for f, (_, s, _) in zip(found, parts_l) if s == "info"]
+    warns = [f for f, (_, s, _) in zip(found, parts_l) if s == "warning"]
     if args.json:
         doc = {"errors": len(errs), "warnings": len(warns), "info": len(infos), "modules": sorted(cfg.modules),
-               "findings": [{"code": f[:4], "severity": SEVERITY[f[0]], "text": f[5:]} for f in sorted(found)]}
+               "findings": [{"code": c, "severity": s, "text": t} for c, s, t in parts_l]}
+        # schema_version=3 modules (src/18f_v3.py) additionally emit STRUCTURED
+        # findings — {code, severity, path, record_id, why, fix_hint} — for
+        # consumers like dept_lint that need fields, not prose. Absent when empty.
+        structured = globals().get("V3_STRUCTURED") or []
+        if structured:
+            doc["structured"] = list(structured)
         # The hidden counts ride along so a JSON consumer sees what the filter hid, rather
         # than reading an empty findings list as a clean tree. Absent, not zero, when
         # nothing was hidden — "hidden: {errors: 0}" would read as "the filter hid nothing
@@ -1453,7 +1478,7 @@ def cmd_lint(args) -> None:
         raise SystemExit(ERR if errs and not args.advisory else 0)
     by: dict[str, list[str]] = {}
     for f in sorted(found):
-        by.setdefault(f[:4], []).append(f)
+        by.setdefault(_lint_parts(f)[0], []).append(f)
     for code, items in by.items():  # capped per code: lint output is read by agents, every line costs
         for f in items if args.all else items[:5]:
             print(f)

@@ -34,6 +34,9 @@ def main() -> None:
     s.add_argument("--fast", action="store_true", dest="fast",
                    help="skip the [app] toolchain phases (build/test of the app itself) — "
                         "`wake` reads their cached verdict, so this is the check that does not pay for them")
+    s.add_argument("--format", choices=("text", "json"), default=None,
+                   help="output form; `json` is exactly `--json` (added for consumers that "
+                        "read a format flag rather than a boolean)")
     # The remediation plan. Read-only: it joins live findings to the class table in
     # 09c_remediation.py and prints what each finding asks for and who may do it.
     # `add` RETURNS the new subparser, so it must be bound to `s` before any
@@ -316,6 +319,8 @@ def main() -> None:
     # Every command that can take `--json` now also FAILS as JSON, so a pipeline never
     # sees prose on a channel it does not read. Set before dispatch: a command that dies
     # during argument checks needs the mode already in effect.
+    if getattr(args, "format", None) == "json":
+        args.json = True
     json_mode(getattr(args, "json", False))
     if args.cmd == "hyp" and args.hyp_cmd == "verdict":
         args.status = args.status or (args.text[0] if args.text else None)
