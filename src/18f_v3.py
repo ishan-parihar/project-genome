@@ -69,7 +69,7 @@ def _v3_scan_dirs(cfg: Cfg, section: str, dirs: list[Path]) -> list[Path]:
     return out
 
 
-_ID_RE = re.compile(r"^([A-Z]{2,4})-(\d+)")
+_ID_RE = re.compile(r"^([A-Z]{1,4})-(\d+)")
 
 
 def _v3_id_universe(cfg: Cfg, dirs: list[Path]) -> tuple[set[str], dict[str, dict]]:

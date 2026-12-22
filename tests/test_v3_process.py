@@ -94,6 +94,18 @@ class ProcessV3(ScratchRepo):
         for c in ("PR005", "PR006", "PR007"):
             self.assertIn(c, codes(doc), c)
 
+    def test_pr007_single_letter_guard_id(self):
+        self._both()
+        self.record("guards/G-001.md", "G-001", {"state": "active"})
+        self.record("processes/PR-1.md", "PR-1",
+                    {**GOOD_PR, "guard_ids": '["G-001", "G-999"]'},
+                    kind="process")
+        doc = lint_json(self.repo)
+        pr7 = [s for s in structured(doc) if s["code"] == "PR007"]
+        self.assertEqual(len(pr7), 1, pr7)
+        self.assertIn("G-999", pr7[0]["why"])
+        self.assertNotIn("G-001`", pr7[0]["why"])
+
     def test_dept_module_off_silent(self):
         self.config(modules=("core", "objective"))
         self.record("processes/PR-1.md", "PR-1", {}, kind="process")
