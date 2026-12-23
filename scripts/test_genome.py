@@ -5511,5 +5511,90 @@ def lint_ops_wave2_codes(root: Path) -> None:
     assert "E319" not in out, out
 
 
+@case
+def e317_audits_log(root: Path) -> None:
+    """E317: a tracked `*.log` inside a dump directory fires at ANY size (`audits/`
+    counts alongside `audit/`); the same small log outside a dump dir does not."""
+    full_repo(root)
+    (root / "audits").mkdir()
+    (root / "audits" / "run.log").write_text("tiny\n")          # plural dump dir, small
+    (root / "audit").mkdir()
+    (root / "audit" / "old.log").write_text("tiny\n")          # singular dump dir
+    (root / "logs").mkdir()
+    (root / "logs" / "debug.log").write_text("tiny\n")         # not a dump dir
+    git(root, "add", "-A"); git(root, "commit", "-qm", "logs")
+    out = run(root, "lint", "--code", "E317", ok=False).stdout
+    assert "E317 audits/run.log" in out, out
+    assert "E317 audit/old.log" in out, out
+    assert "logs/debug.log" not in out, out
+    # ops.bulk_allow still exempts a declared path
+    toml = (root / "genome.toml").read_text()
+    (root / "genome.toml").write_text(toml.replace(
+        'max_bytes = 5000000', 'max_bytes = 5000000\nbulk_allow = ["audits/*"]'))
+    out = run(root, "lint", "--code", "E317", ok=False).stdout
+    assert "audits/run.log" not in out and "audit/old.log" in out, out
+
+
+@case
+def ledger_toc_e015_w010(root: Path) -> None:
+    """core.ledger_tocs: E015 fires while the derived TOC zone is absent or stale and
+    `genome emit` repairs it; a `ledger-toc` zone counts as the TOC for W010."""
+    full_repo(root)
+    toml = root / "genome.toml"
+    toml.write_text(toml.read_text().replace(
+        'ledger_tocs = []', 'ledger_tocs = ["docs/kb/WORKLOG.md"]\ntoc_lines = 2'))
+    # a long doc WITH a ledger-toc zone is not W010; a long doc without one is
+    long = root / "docs/kb/LONG.md"
+    long.write_text("# Long\n\n" + "\n".join(f"line {i}" for i in range(20)) + "\n")
+    agents = root / "AGENTS.md"
+    agents.write_text(agents.read_text()
+                      + "\n| log | `docs/kb/WORKLOG.md` |\n| notes | `docs/kb/LONG.md` |\n")
+    git(root, "add", "-A"); git(root, "commit", "-qm", "long docs")
+    # zone absent -> E015; both over-long docs -> W010
+    out = run(root, "lint", "--code", "E015", "W010", "--all", ok=False).stdout
+    assert "E015 docs/kb/WORKLOG.md" in out and "absent" in out, out
+    assert "W010 docs/kb/LONG.md" in out, out
+    assert "W010 docs/kb/WORKLOG.md" in out, out
+    run(root, "emit")
+    out = run(root, "lint", "--code", "E015", "W010", "--all", ok=False).stdout
+    assert "E015" not in out, out
+    assert "W010 docs/kb/LONG.md" in out, out              # still no TOC of its own
+    assert "W010 docs/kb/WORKLOG.md" not in out, out       # the zone IS its TOC
+    # an out-of-band append stales the zone -> E015; emit repairs
+    # (`genome log` re-emits the TOC itself, so the drift has to come from elsewhere)
+    with open(root / "docs/kb/WORKLOG.md", "a") as f:
+        f.write("- **2026-12-24** · `tester` — parity: manual append\n")
+    out = run(root, "lint", "--code", "E015", ok=False).stdout
+    assert "E015 docs/kb/WORKLOG.md" in out and "stale" in out, out
+    run(root, "emit")
+    assert "E015" not in run(root, "lint", "--code", "E015", ok=False).stdout
+
+
+@case
+def archive_flat_dedup(root: Path) -> None:
+    """`genome archive` (flat form): a destination holding byte-identical content is a
+    re-run, not a conflict — the live copy is removed; divergent bytes still refuse."""
+    full_repo(root)
+    body = "# dup\n\nsame bytes\n"
+    (root / "docs/one").mkdir(parents=True)
+    (root / "docs/one/dup.md").write_text(body)
+    run(root, "archive", "docs/one/dup.md", "--reason", "old")
+    dst = root / "docs/archive/dup.md"
+    assert dst.is_file() and dst.read_text() == body
+    # a second live file with the SAME bytes archives cleanly by de-duplication
+    (root / "docs/two").mkdir(parents=True)
+    (root / "docs/two/dup.md").write_text(body)
+    out = run(root, "archive", "docs/two/dup.md", "--reason", "old").stdout
+    assert "de-duplicated" in out and "byte-for-byte" in out, out
+    assert not (root / "docs/two/dup.md").exists()
+    assert dst.read_text() == body
+    # divergent bytes at the same archive name are a real conflict and still die
+    (root / "docs/three").mkdir(parents=True)
+    (root / "docs/three/dup.md").write_text("# dup\n\nDIFFERENT\n")
+    r = run(root, "archive", "docs/three/dup.md", "--reason", "old", ok=False)
+    assert r.returncode != 0 and "archive already holds" in (r.stdout + r.stderr), (r.stdout, r.stderr)
+    assert (root / "docs/three/dup.md").read_text() == "# dup\n\nDIFFERENT\n"
+
+
 if __name__ == "__main__":
     main()

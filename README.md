@@ -91,7 +91,7 @@ gap-fill extractors (`graph-patch.json`) for `.mq4/.mq5`, `.ipynb`, `.tex`,
 - **It is a linter with opinions, not a generator.** It checks that docs have owners and
   mutability classes; it does not write your architecture for you.
 - **The eval suite is the proof.** `evals/` holds 16 graded scenarios run end-to-end by
-  `evals/grade.py`; the release gate is `python3 scripts/test_genome.py` (97 cases) plus
+  `evals/grade.py`; the release gate is `python3 scripts/test_genome.py` (100 cases) plus
   `scripts/test_package.py` (wheel install, byte parity with the vendored CLI).
 
 ## Documentation

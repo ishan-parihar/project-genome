@@ -117,7 +117,21 @@ def cmd_archive(args) -> None:
     else:
         dst = (arch / gen / rel) if gens else arch / src.name
         if dst.exists():
-            die(f"archive already holds {cfg.rel(dst)}")
+            # A move whose destination ALREADY holds the same bytes is not a
+            # conflict, it is a re-run: the original was archived, the archive
+            # survived, and something (a rebase, a peer's unscoped commit, a
+            # restore) put the original back. Removing the duplicate is the
+            # whole operation; refusing leaves the duplicate owner in place,
+            # which is the defect the caller is trying to close. DIVERGENT
+            # bytes are a real conflict and still stop here — picking a winner
+            # between two different texts is a human's call, not the tool's.
+            if not gens and dst.is_file() and src.is_file() \
+                    and dst.read_bytes() == src.read_bytes():
+                src.unlink()
+                print(f"de-duplicated: {rel} already archived byte-for-byte at {cfg.rel(dst)}; "
+                      f"removed the live copy")
+                return
+            die(f"archive already holds {cfg.rel(dst)} (and it differs from `{rel}`)")
         dst.parent.mkdir(parents=True, exist_ok=True)
         src.rename(dst)
         moved = rel

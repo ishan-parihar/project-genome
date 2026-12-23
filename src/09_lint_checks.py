@@ -289,7 +289,16 @@ def lint_core(cfg: Cfg) -> list[str]:
                 out.append(f"W011 living plan {lp}: section '{h[:60]}' is superseded — `genome archive {lp} --section ...`")
     # generated zones: hand edits
     zfiles = {f.resolve(): f for f in corpus(cfg) + [cfg.root / t for t in record_zone_targets(cfg)]
+              + [p for p, _ in ledger_toc(cfg)]
               + ([worklog_index(cfg)] if worklog_numbered(cfg) else [])}
+    # A ledger's TOC is generated, so a new entry that did not re-emit it is drift
+    # with a known fix — the same E015 the numbered worklog index carries. Without
+    # this the zone would be advisory: `genome log` appends, nobody runs `emit`,
+    # and the contents block quietly stops listing the newest work.
+    for p, name in ledger_toc(cfg):
+        z = zones(read(p)).get(name)
+        if z is None or z[1] != render_ledger_toc(cfg, p):
+            out.append(f"E015 {cfg.rel(p)}: zone `{name}` {'absent' if z is None else 'stale'} — `genome emit`")
     for f in zfiles.values():
         out += [f"E006 {cfg.rel(f)}: zone `{n}` start marker without its end, or duplicated" for n in broken_zones(read(f))]
         for name, (sha, body) in zones(read(f)).items():
@@ -300,12 +309,20 @@ def lint_core(cfg: Cfg) -> list[str]:
         p = cfg.root / rel
         if p.is_file() and p.stat().st_size > limit:
             out.append(f"E016 {rel} is {p.stat().st_size} bytes > budget {limit} — move history out, do not add prose")
-    # TOC on long docs
+    # TOC on long docs. Two forms count: a hand-written heading / anchor link, and a
+    # GENERATED `ledger-toc` zone — which is how an append-only ledger carries its
+    # contents, because a manual block is stale on the next append. Blanking the zone
+    # bodies hides the latter, so the zone MARKERS are tested before the blanking:
+    # measured 2026-11-17, the derived ledger TOCs landed and W010 still fired on both
+    # files, the rule contradicting the tree it was judging.
     toc = cfg.get("core", "toc_lines", 300)
     for f in listed_docs(cfg):
-        lines = read(f).splitlines()
-        if len(lines) > toc and not re.search(r"^#+\s*(contents|table of contents|toc)\b|\]\(#", read(f), re.I | re.M):
-            out.append(f"W010 {cfg.rel(f)} has {len(lines)} lines and no table of contents (`genome ask` still finds its sections)")
+        text = read(f)
+        has_toc = (re.search(r"^#+\s*(contents|table of contents|toc)\b|\]\(#", blank_zones(text), re.I | re.M)
+                   or "<!-- genome:zone ledger-toc" in text)
+        if len(text.splitlines()) > toc and not has_toc:
+            out.append(f"W010 {cfg.rel(f)} has {len(text.splitlines())} lines and no table of contents "
+                       f"(`genome ask` still finds its sections)")
     # asks / rulings
     if cfg.has("asks"):
         days = cfg.get("core", "ask_days", 3)
@@ -695,12 +712,14 @@ def lint_agent_residue(cfg: Cfg) -> list[str]:
     return out
 
 
-# E317: binary/audit bloat the configured bulk_globs do not name. Two nets beyond
+# E317: binary/audit bloat the configured bulk_globs do not name. Three nets beyond
 # E305: the extended binary extensions (parquet/pkl/npz were already coverable via
-# ops.bulk_globs — onnx/ex5/ex4/h5 are the ones no repo remembers to declare) and
-# dump directories whose CONTENTS are individually small but collectively a dump.
+# ops.bulk_globs — onnx/ex5/ex4/h5 are the ones no repo remembers to declare),
+# `*.log` inside a dump directory (audit litter is regenerable at ANY size — a
+# context-pack SEND.log is small but still not project truth), and dump
+# directories whose other CONTENTS are individually small but collectively a dump.
 _E317_BINARY_EXTS = frozenset((".parquet", ".pkl", ".npz", ".onnx", ".ex5", ".ex4", ".h5"))
-_E317_DUMP_DIRS = frozenset(("audit", "ops_audit", "visual-audit"))
+_E317_DUMP_DIRS = frozenset(("audit", "audits", "ops_audit", "visual-audit"))
 
 
 def lint_binary_bloat(cfg: Cfg) -> list[str]:
@@ -716,7 +735,12 @@ def lint_binary_bloat(cfg: Cfg) -> list[str]:
             out.append(f"E317 {f} is a tracked binary bulk file ({Path(f).suffix}) — "
                        f"`git rm --cached` + .gitignore, or ops.bulk_allow with a reason")
             continue
-        if big and any(seg in _E317_DUMP_DIRS for seg in f.split("/")[:-1]):
+        in_dump = any(seg in _E317_DUMP_DIRS for seg in f.split("/")[:-1])
+        if Path(f).suffix.lower() == ".log" and in_dump:
+            out.append(f"E317 {f} is a tracked log inside a dump directory — "
+                       f"`git rm --cached` + .gitignore, or ops.bulk_allow with a reason")
+            continue
+        if big and in_dump:
             try:
                 sz = (cfg.root / f).stat().st_size
             except OSError:
