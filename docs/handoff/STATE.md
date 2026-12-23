@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-23 (Wave 2 kernel vNext core, -6)](#state--2026-12-23-wave-2-kernel-vnext-core-20261223-6)
 - [State — 2026-12-23 (Wave 1 kernel hardening, -3)](#state--2026-12-23-wave-1-kernel-hardening-20261223-3)
 - [State — 2026-12-05 (federation rulings executed, -13)](#state--2026-12-05-federation-rulings-executed-20261205-13)
 - [State — 2026-12-05 (pioneer-qf governance ported, -12)](#state--2026-12-05-pioneer-qf-governance-ported-12)
@@ -31,6 +32,82 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-23, Wave 2 kernel vNext core (2026.12.23-6)
+
+- **New lint codes (P0-4):** E316 tracked agent-tool residue
+  (`.claude/`, `.omo/`, `.cortexkit/`, `.scratch/`, `.wrangler/`,
+  `.token-savior-cache.json`, `.aider*`, `.continue/`, `.cursor/`, `.serena/`,
+  `.memsearch/`, `.jcode-scratch/`, `.freebuff/`, `.contexty/`; `[ops]
+  agent_residue_exempt` allowlists), E317 tracked binary/audit bloat (extended
+  `bulk_globs` + `audit/`/`ops_audit/`/`visual-audit/` dirs over `ops.max_bytes`),
+  E318 tracked runtime state (`.genome/**`, `*.genome-lock`, `*.pyc`), E319
+  stale/undeclared vendored CLI (checksum absent from `releases.txt` and no
+  `[core] vendored_cli_patch`), E607 unknown `[typology]` profile, W607
+  enabled-without-profile. All six wired through `lint_ops`/`lint_typology_profile`
+  with REMEDIATION rows (G/G/X/G/H/T) and `lint-rules.md` entries.
+- **Archetype profiles v2 + manual (P0-5):** `TYPOLOGY_PROFILES` gained
+  `quant-research` (Shared/data, strategies/mql5, engine, doctrine/, prereg
+  frontmatter, sanctioned `archive/`, logs/runs), `infra-docker`
+  (`allowed_root_scripts` so declared root entrypoints never false-positive
+  W017) and `kb-vault` (the real medical-research/toe Markdown shape:
+  `docs/{agents,answer,archive,audit,generated,handoff,plans,playbooks,records,
+  registers,kb}`, `research/`, `prereg/`, optional `ontology/`, `genome/kinds/`,
+  non-git safe). `references/typology.md` is the 16th manual — 7 classes, 8
+  profiles, budgets, auto-archive, categorize, compile — linked from
+  `docs/INDEX.md` and README.
+- **Self-dogfood (P0-6):** project-genome's own `genome.toml` now declares
+  `[typology] enabled, profile = "library"` with honest overrides (state 64k,
+  ephemeral 40960 for the long-form dated plans/audits, evidence → docs/kb,
+  no required frontmatter on dated files) plus `ops.ci_trigger_exempt = true`.
+  `genome lint`: 0 errors.
+- **Workspace boundary (OD-6):** `[workspace] boundary_only = true` in a
+  genome.toml binds only the directory that declares it; `find_cfg` treats the
+  boundary as a WALL — the upward walk stops there, so a child repo (or bare
+  dir) beneath a federation root never binds the workspace config, and nothing
+  above the boundary captures it either. `workspace_boundary_only` proves all
+  three cases.
+- **Runtime vs source (P1-1):** the app-health cache moved out of the repo to
+  `$XDG_CACHE_HOME/genome/health/<repo-id>.json` (default `~/.cache/genome/`),
+  dual-path read keeps the legacy `.genome/app-health.json` fallback;
+  `genome state migrate` untracks `.genome/**`/`*.genome-lock`/`*.pyc`
+  (`git rm --cached`, files stay on disk — reversible), ensures the ignore
+  rules and moves a legacy cache. `genome init` already ignored `.genome/`.
+- **Canonical repo-id (P1-2, OD-3=A):** `genome repo-id` implements the
+  memory-wire ladder — `[federation] repo_id` → origin owner/repo parsed as
+  text from `.git/config` (worktree/commondir aware, no subprocess) →
+  sanitized basename, `kb-<slug>` for non-git/KB roots. The same id names the
+  health-cache file. Documented in `references/federation.md`.
+- **CI hardening (P1-6, OD-2=A):** W018 honours `ci_trigger_exempt = true`
+  (whole-repo) alongside the per-path list form. `.github/workflows/ci.yml`
+  now triggers on push/PR to main + dispatch, and the excluded-suite triage
+  ran: `check_suite_counts` (count drift fixed), `test_typology_phase10a`
+  (10/10), `tests/` pytest (29/29), `test_package` (10/10 after `uv build`),
+  `test_package_modes` (8/8) all JOIN the gate; `mutation_check` stays
+  manual/on-demand, `docs/validate.sh` is a foreign fixture, `evals/grade.py`
+  is a driver not a check, `docs_lint.py` is the linter not a suite — each
+  reason recorded in the workflow header.
+- **Code-free pioneer-qf ports:** E304 `refs()` matches hyphenated stems;
+  `replace_row_cells` landed losslessly AND hardened — the pioneer-qf original
+  splits on every `|` (an escaped `\|` inside a cell shifts every later index)
+  and splices raw values (a newline/pipe in a ruling splits the row); ours
+  splits on unescaped pipes only and normalises the written cell exactly like
+  `fmt_row` — redteam2 R3 caught both halves. Module docstring blurbs added.
+- **Packaging defects the triage surfaced (fixed, not excluded):**
+  `check_command_map` flagged `repo-id`/`state` undocumented → SKILL.md command
+  map rows; the sdist shipped README links to TODO.md/CONTRIBUTING.md it did
+  not ship → both added to `pyproject.toml` sdist include; the same gate
+  reported 4 orphan doc pages → README's Documentation list now links
+  ARCHITECTURE/INDEX/PUBLISHING/installer-guard-parity (and typology.md), so
+  `docs_lint.py` exits 0 on the live tree too — it had been failing silently.
+- **VERSION 2026.12.23-6** (-4 carried the first build, -5 the escape-aware
+  `replace_row_cells`, -6 the boundary wall; each bump is the ledger doing its
+  job). sha256 `f7d796a1530ca12ff50ab9b815ac8aa57fd7dc1b3a72e3cf8b8d4d7b45ab04cb`.
+  Gates: frontier 140 emitted / 141 documented / 0 phantom / 0 undocumented,
+  docs-lint 11/11, counts 16/16, command-map 64/64, test_genome 97/97,
+  typology 10/10, pytest 29/29, bundle_repro (in pytest), test_package 10/10,
+  test_package_modes 8/8, `build.py --check` clean, py3.11 ast.parse clean,
+  self-lint 0 errors.
 
 ## State — 2026-12-23, Wave 1 kernel hardening (2026.12.23-3)
 
