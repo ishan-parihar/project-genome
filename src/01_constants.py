@@ -60,6 +60,14 @@ DEFAULT_PATHS = {
     # dated plan or audit leaves behind when its work is done. Without it a dated file is
     # either silently kept or silently deleted, and nothing can tell which happened.
     "transients": "docs/kb/TRANSIENTS.md",
+    # Third-party attribution. It lives at the ROOT, not under docs/, because a repo
+    # that ships a binary or a vendored engine has to carry the licences and NOTICE
+    # beside the artifact, and a docs/ path would be the wrong home, not a tidier one.
+    # It belongs to NO module on purpose: most repos have no such file, so `init`
+    # does not scaffold it and `doctor` does not require it — a repo that ships one
+    # gets the role (and a `[paths]` remap) for free, and `legal_root_files` already
+    # treats a root-level role path as a legal root file.
+    "third_party_licenses": "THIRD_PARTY_LICENSES.md",
 }
 MODULE_ROLES = {
     "core": ["agents", "state", "entry", "register", "ledger", "worklog", "asks", "plans",
@@ -107,7 +115,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.23-1"
+VERSION = "2026.12.23-3"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 

@@ -18,11 +18,11 @@ drifts from it is a row that lies.
 | `docs/plans/2026-10-28-KB-GATE-NUMBERING-ADDENDUM.md` | archived | docs/plans/2026-11-01-remaining-implementation-gaps-outline.md Tier 1 and the 2026-11-22 renumbering correction | — | 2026-11-22T01:00 |
 | `docs/plans/2026-10-28-KB-MANAGEMENT-PROTOCOL.md` | open | — | still the protocol PQ-2 tracks; its three gates are unimplemented | 2026-11-22T01:00 |
 | `docs/plans/2026-10-30-remaining-implementation-gaps-outline.md` | archived | — | superseded by the 2026-11-01 outline, which says so in its Supersedes line | 2026-11-22T01:00 |
-| `docs/plans/2026-11-01-remaining-implementation-gaps-outline.md` | open | — | live: criteria 3/4/5 met, criteria 1 (fleet) and 2 (KB gates) outstanding | 2026-11-22T01:00 |
+| `docs/plans/2026-11-01-remaining-implementation-gaps-outline.md` | archived | docs/plans/2026-12-04-remaining-gaps-after-the-2026-12-02-wave.md | superseded: executed snapshot; fleet pass + KB gates landed per STATE 2026-12-04/05 | 2026-11-22T01:00 |
 | `docs/plans/2026-11-05-worktrunk-parallel-agent-integration.md` | open | — | scaffolding landed (worktree_coordination case); full parallel-agent integration outstanding | 2026-11-22T01:00 |
 | `docs/plans/2026-11-21-project-genome-gaps-outline.md` | archived | its own execution record, plus docs/plans/2026-11-22-kb-protocol-and-guard-wiring-outline.md | — | 2026-11-22T01:00 |
 | `docs/plans/2026-11-22-kb-protocol-and-guard-wiring-outline.md` | open | — | Tiers 0-3 executed: command-map guard gated, frontier checker, tadopt+E020, M017/E021 minted | 2026-11-22T01:00 |
-| `docs/plans/2026-11-26-remaining-implementation-gaps-outline.md` | open | — | Tiers 0+1+2 executed (frontier gated and proved, lint_app cost measured, version-scan refactor shipped as 2026.11.26-2); Tier 3 open — orphan copy deletion is the operator's call, opencode-link writer unnamed | 2026-11-26T11:36 |
+| `docs/plans/2026-11-26-remaining-implementation-gaps-outline.md` | open | — | plan archived 2026-12-23 as dated snapshot; Tier 3 items remain the operator's (orphan ~/.agents/skill copy, opencode-link writer) — tracked here until ruled | 2026-11-26T11:36 |
 | `docs/plans/2026-12-02-context-engine-and-directory-upgrade-plan.md` | open | — | Baseline recursive audit (Waves 0-4) | 2026-12-02T01:27 |
 | `docs/plans/2026-12-04-remaining-gaps-after-the-2026-12-02-wave.md` | open | — | A,B,C,D(§1.1),F(docstring) executed 2026-12-04 (VERSION 2026.12.04-6, lint 0E/1W); E and D's plans-exemption remain — E waits on operator ruling Q1 | 2026-12-04T00:07 |
 | `docs/audit/2026-12-04-post-wave-audit.md` | open | — | post-wave recursive audit; its open items live in the 2026-12-04 plan's Status section | 2026-12-04T14:52 |

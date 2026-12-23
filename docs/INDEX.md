@@ -43,6 +43,7 @@ here, it is unowned: `E301` fires for an owner-location doc that no row names, a
 | `references/ops.md` | LIVE | the ops gates: ownership, links, dead code, bulk, secrets, layout | what each gate's code means |
 | `references/agents.md` | LIVE | parallel agents: claims, worktrees, the feed, coordination | the CLI's surface list |
 | `references/lint-rules.md` | LIVE | every lint code, what it means, and the fix for it | how the CLI is used |
+| `references/v3.md` | LIVE | schema_version 3: `OB-*` objective and `PR-*` process records, codes OB001–OB009 / PR001–PR007 | the code catalogue — that is `references/lint-rules.md` |
 | `references/blueprints.md` | LIVE | ready-made and custom knowledge bases | the genome's own shape |
 | `references/kinds.md` | LIVE | declaring entity types with lifecycles and typed relations | the built-in kinds' meaning |
 | `references/federation.md` | LIVE | cards, federation, cross-repo resolution and drift | single-repo operation |

@@ -9,6 +9,7 @@ Newest first; each section is one session's closing snapshot. (`###`, not `##`:
 `genome wake` shows the FIRST `## ` block, and that block must stay a State
 section — a `## Contents` here would have become wake's state read.)
 
+- [State — 2026-12-23 (Wave 1 kernel hardening, -3)](#state--2026-12-23-wave-1-kernel-hardening-20261223-3)
 - [State — 2026-12-05 (federation rulings executed, -13)](#state--2026-12-05-federation-rulings-executed-20261205-13)
 - [State — 2026-12-05 (pioneer-qf governance ported, -12)](#state--2026-12-05-pioneer-qf-governance-ported-12)
 - [State — 2026-12-05 (operant's six clusters ported, -10)](#state--2026-12-05-operants-six-clusters-ported-10)
@@ -30,6 +31,48 @@ section — a `## Contents` here would have become wake's state read.)
 - [State — 2026-10-31 (upgrade mechanism proved)](#state--2026-10-31-after-the-upgrade-mechanism-was-proved-by-a-real-scoped---apply-20261030-29)
 - [State — 2026-10-30 (installer rework)](#state--2026-10-30-after-the-installer-rework-made-one-command-deliver-both)
 - [What is deliberately NOT done here](#what-is-deliberately-not-done-here)
+
+## State — 2026-12-23, Wave 1 kernel hardening (2026.12.23-3)
+
+- **Frontier/docs parity (P0-1):** `check_code_frontier.py` now sees every code
+  shape the kernel emits — `[A-Z]{1,3}\d{3}` literals, else-arm strings and
+  `_v3_findings` parameters — and reads `references/v3.md` alongside
+  `lint-rules.md`. The typology section of `lint-rules.md` gained the missing
+  rows (E030, W030, E310, E315, E601–E603, W603–W606) and `v3.md` documents
+  OB001–OB009 / PR001–007. Gate: 134 emitted, 135 documented, 0 phantom,
+  0 undocumented.
+- **Rule 8 told the truth (P0-2):** AGENTS.md now states the family-range
+  convention (flat E/W series plus the E3xx/W6xx/OB/PR families) with the real
+  flat counts — 20 E / 15 W — instead of the stale "max E030" claim;
+  `check_suite_counts` scans the same widened code shapes. 16 claims across
+  13 surfaces match the code.
+- **One builder (P0-3):** `build_singlefile.py` is retired; `scripts/build.py
+  --single-file` writes `dist/genome.py` with the py3.11 AST + stdlib-import
+  checks, and `--check` covers both modes. `test_bundle_repro.py` drives the
+  consolidated path (2/2). The superseded 2026-11-01 and 2026-11-26 gap
+  outlines moved to `docs/archive/` with tombstones; the live plan stays
+  `2026-12-04-remaining-gaps-after-the-2026-12-02-wave.md`.
+- **Vendored patches upstreamed (P0-8):** the holon py3.11 f-string fix landed
+  at `src/18a_kinds.py` (`cmd_show` relation labels join via a local `names`
+  variable — PEP 701 nesting is gone; `python3.11 -c 'ast.parse'` on the built
+  file passes, and `build.py` now runs a tokenize-based same-quote f-string
+  check so a ≥3.12 host cannot wave a 3.11-incompatible build through).
+  sourcehound's two kernel hunks landed: `third_party_licenses` →
+  `THIRD_PARTY_LICENSES.md` as a module-less `[paths]` role (opt-in by
+  design — no MODULE_ROLES entry, so `init`/`doctor` do not mandate a file
+  most repos lack) and the rust lint suggestion is now
+  `cargo clippy --workspace --all-targets -- -D warnings` (both intents:
+  workspace coverage AND all targets, keeping `-D warnings`). operant's six
+  clusters were already upstream since -10 (commit 931b854); pioneer-qf's
+  -12 follow-ups are NOT upstream — the domain-bound ones (RG-092 gate,
+  prereg rho_max criterion, wake briefing fields) cannot move into the
+  generic kernel, the generic ones (E304 hyphenated stems, W204/W205,
+  replace_row_cells, plan_question_tokens) are Wave 2 candidates; the full
+  delta matrix is in the R03_E1 exec report.
+- **VERSION 2026.12.23-3** (two bumps this wave: -2 carried the v3 +
+  builder work, -3 the P0-8 ports). Gates: frontier 134/135/0/0, docs-lint
+  11/11, counts 16/13, test_genome 93/93, typology 9/9, bundle_repro 2/2,
+  `build.py --check` clean, py3.11 parse clean.
 
 ## State — 2026-12-05, federation rulings executed (2026.12.05-13)
 

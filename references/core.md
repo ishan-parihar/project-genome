@@ -20,6 +20,11 @@ operator questions and rulings · generated zones · budgets · wake / ask / clo
 | archive | `docs/archive/` | write-once | superseded history, findably |
 | readme / docs | `README.md`, `docs/` | current | the outward pair: audience questions and depth |
 
+One role sits outside every module: `third_party_licenses` → `THIRD_PARTY_LICENSES.md`.
+It exists so a repo that ships a binary or a vendored engine can keep the licences and
+NOTICE beside the artifact at the root — `init` does not scaffold it and `doctor` does
+not require it, but `[paths]` can remap it and the file is already a legal root file.
+
 **State holds no history.** Its first `## ` block is the current snapshot, and it is what `wake` prints. Older
 snapshots go to the worklog or the archive. A state page that accumulates dated blocks has become a log, and its
 "current state" is whichever block an agent reads first.

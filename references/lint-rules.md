@@ -105,6 +105,7 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E307 | a tracked symlink points out of the repo (another machine's tree, an external organism) | vendor the file, remove the link, or list it in `ops.external_ok` |
 | E308 | a directory whose NAME is illegal: it matches `ops.dir_name_patterns`, or two under one parent normalize to one name (`PHANTOM` / `phantom`, `Docs` / `docs`) | rename or merge them, or list the name in `ops.dir_name_exempt` |
 | E309 | a file git tracks AND `.gitignore` ignores at the same time — tracking wins, so the ignore rule applies to nothing | `git rm --cached <file>` (keeps the file, ends the contradiction) |
+| E310 | a `.env` or sensitive-dictionary file is tracked, staged, or sitting unignored on disk (`.env.example`/`.sample`/`.template` and `sensitive.example_exemptions` are exempt; non-git dirs are skipped) | `git rm --cached <file>` + add it to `.gitignore`; rotate the secret if it was ever committed or pushed |
 
 ## agents
 
@@ -212,3 +213,24 @@ fill as the work happens, so its emptiness is a project's lifecycle, not a defec
 
 
 
+
+## typology (document classes & code budgets)
+
+The `[typology]` profile classes every doc and source file, and `[code_budgets]`
+caps polyglot source size. Severity follows each class's `budget_mode` /
+`[code_budgets] mode`: `error` mints an `E`, `warn` a `W`. The `OB-*` /
+`PR-*` record codes live in `references/v3.md` (schema_version 3 only), which
+`check_code_frontier.py` reads alongside this file.
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E030 | a polyglot source file exceeds `[code_budgets]` `max_lines`/`max_chars` (or its `by_ext` override) with `mode = "error"` | split by subsystem/module, or extract helpers/data tables; or set `mode = "warn"` |
+| W030 | the same budget breach with `mode = "warn"` | same fix, advisory only |
+| E315 | the deterministic compiler refused to inline a sensitive or git-ignored file — an `<!-- genome:inline ... -->` directive, a `compile_target`, or an archive `INDEX.md` names one | remove the directive or fix the target path; sensitive/ignored content is never compiled into a doc |
+| E601 | a classified doc sits outside its class's `allowed_dirs` | `mv` it into the canonical dir the finding names (archive-class docs: `genome archive --apply`) |
+| E602 | a classified doc is missing frontmatter fields its class requires | add the fields the finding lists |
+| E603 | a doc exceeds its class's `max_chars` under `budget_mode = "error"` | split the doc or archive its history — never drop invariants |
+| W603 | the same `max_chars` breach under `budget_mode = "warn"` | same fix, advisory only |
+| W604 | a directory holds more flat docs than its class's `max_flat_files` | `genome categorize --dir <dir>` groups them into buckets + INDEX.md |
+| W605 | an ephemeral doc is past its grace/TTL with 0 live inbound links | `genome archive --apply` |
+| W606 | more than one competing state doc exists | keep one canonical state doc; archive or consolidate the rest |

@@ -28,13 +28,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 RULES = ROOT / "references" / "lint-rules.md"
+# The v3 objective/process codes (OB001-OB009, PR001-PR007) live in their own
+# manual; the frontier reads every rules surface, not just the first one.
+V3_RULES = ROOT / "references" / "v3.md"
+DOCS = (RULES, V3_RULES)
 
 # A code literal in source: the quoted form (`"E651"`), or the message-prefix form
 # (`f"E651 [app] ..."`). Requiring the quote or the f-string prefix keeps prose in comments
 # from being read as an emitter.
-_LITERAL = re.compile(r'(?:"([EWM]\d{3})")|(?:f"([EWM]\d{3})\b)')
+_LITERAL = re.compile(r'(?:"([A-Z]{1,3}\d{3})")|(?:f"([A-Z]{1,3}\d{3})\b)')
 # A row in the rules table: `| E651 | ... |`
-_ROW = re.compile(r'^\|\s*`?([A-Z]\d{3}(?:\s*/\s*[A-Z]\d{3})*|`?[A-Z]\d{3}\s*[–-]\s*`?[A-Z]?\d{3}`?|[A-Z]+)`?\s*\|')
+_ROW = re.compile(r'^\|\s*`?([A-Z]{1,3}\d{3}(?:\s*/\s*[A-Z]{1,3}\d{3})*|`?[A-Z]{1,3}\d{3}\s*[–-]\s*`?[A-Z]{0,3}\d{3}`?|[A-Z]+)`?\s*\|')
 _RESERVED = re.compile(r'reserved', re.I)
 # A range row: `| E501–E511, W501–W502, W506–W507 | ... |` — one row documenting whole
 # families, with per-code detail deferred to another reference (`references/kinds.md`).
@@ -42,9 +46,9 @@ _RESERVED = re.compile(r'reserved', re.I)
 # as undocumented; the table does document them, one row for the family. The second read
 # exactly two ranges and missed the third on this row. A row may name as many as it likes:
 # split on commas, and each part is either one code or a `LO–HI` range.
-_RANGE_PART = re.compile(r'^`?([A-Z])(\d{3})\s*[–-]\s*`?[A-Z]?(\d{3})`?$')
-_SLASH = re.compile(r'([A-Z]\d{3})')
-_RANGE_ONE = re.compile(r'^`?([A-Z]\d{3})`?$')
+_RANGE_PART = re.compile(r'^`?([A-Z]{1,3})(\d{3})\s*[–-]\s*`?[A-Z]{0,3}(\d{3})`?$')
+_SLASH = re.compile(r'([A-Z]{1,3}\d{3})')
+_RANGE_ONE = re.compile(r'^`?([A-Z]{1,3}\d{3})`?$')
 
 
 # Any severity letter, not just E/W/M. Measured 2026-12-02: `references/lint-rules.md`
@@ -53,7 +57,7 @@ _RANGE_ONE = re.compile(r'^`?([A-Z]\d{3})`?$')
 # read as a phantom while the code was live. The one gate that asks "is this code
 # documented" must read every letter a finding can start with, and I is one: it is a
 # severity in this CLI's own vocabulary (SEVERITY, src/01_constants.py).
-_CODE = re.compile(r'^[A-Z]\d{3}$')
+_CODE = re.compile(r'^[A-Z]{1,3}\d{3}$')
 
 
 def _prefix_letters(text: str, pre: str) -> list[str]:
@@ -94,14 +98,26 @@ def emitted() -> dict[str, list[str]]:
         text = f.read_text(errors="replace")
         # f-string form, wherever it sits (`out.append(f"E501 ...")` and
         # `out += [f"W507 ..." for k in ...]` are both emissions)
-        for m in re.finditer(r'f"([A-Z]\d{3})\b', text):
+        for m in re.finditer(r'f"([A-Z]{1,3}\d{3})\b', text):
             out.setdefault(m.group(1), []).append(f.name)
         # the plain-string form, where the code is the whole payload
         # (`out.append("W000 no agent contract ...")`)
-        for m in re.finditer(r'(?:append|extend|out \+=)\s*\(?\s*"([A-Z]\d{3})\b', text):
+        for m in re.finditer(r'(?:append|extend|out \+=)\s*\(?\s*"([A-Z]{1,3}\d{3})\b', text):
             out.setdefault(m.group(1), []).append(f.name)
         # the `code = "E..."` form where the code IS the payload
-        for m in re.finditer(r'=\s*"([A-Z]\d{3})"', text):
+        for m in re.finditer(r'=\s*"([A-Z]{1,3}\d{3})"', text):
+            out.setdefault(m.group(1), []).append(f.name)
+        # the ternary's second arm: `code = "E030" if mode == "error" else "W030"`.
+        # The `=` pattern above sees only the first arm, so the warn-mode sibling
+        # was invisible — measured 2026-12-23: W030 and W603 were live on every
+        # lint run and undocumented to this gate in both directions.
+        for m in re.finditer(r'else\s+"([A-Z]{1,3}\d{3})"', text):
+            out.setdefault(m.group(1), []).append(f.name)
+        # the helper-param form: `_v3_findings(cfg, out, "OB001", ...)` passes the
+        # code as an argument rather than embedding it in an output string, so no
+        # pattern above sees it. OB001-OB009 and PR001-PR007 are live on every
+        # schema_version=3 repo and were likewise invisible until 2026-12-23.
+        for m in re.finditer(r'_v3_findings\([^)]*?"([A-Z]{1,3}\d{3})"', text):
             out.setdefault(m.group(1), []).append(f.name)
         # the runtime-prefix form: `f"{err}659 {path} ..."` and `f"{err}660 ..."`.
         # A check whose severity depends on repo state computes the prefix from a variable,
@@ -140,10 +156,16 @@ def _expand(first_cell: str) -> list[str]:
 
 def documented() -> dict[str, bool]:
     """code -> whether its row says (reserved)."""
-    if not RULES.exists():
-        sys.exit(f"missing {RULES}")
     out: dict[str, bool] = {}
-    for line in RULES.read_text(errors="replace").splitlines():
+    for rules in DOCS:
+        if not rules.exists():
+            sys.exit(f"missing {rules}")
+        _documented_file(rules, out)
+    return out
+
+
+def _documented_file(rules: Path, out: dict[str, bool]) -> None:
+    for line in rules.read_text(errors="replace").splitlines():
         m = _ROW.match(line)
         if m:
             # the first cell may name several codes (`| W401 / E401 | …`) or a
@@ -159,9 +181,10 @@ def documented() -> dict[str, bool]:
         if not cells:
             continue
         first = cells[0].strip("` ")
-        # `^[A-Z]\d{3}` not `^[EWM]`: a row whose code uses any other severity letter
-        # reaches no branch at all and silently passes, the same hole W656 left open.
-        if not re.match(r'^[A-Z]\d{3}', first):
+        # `^[A-Z]{1,3}\d{3}` not `^[EWM]`: a row whose code uses any other severity
+        # letter — or a multi-letter family prefix like OB/PR — reaches no branch at
+        # all and silently passes, the same hole W656 left open.
+        if not re.match(r'^[A-Z]{1,3}\d{3}', first):
             continue
         reserved = bool(_RESERVED.search(line))
         for code in _expand(cells[0]):

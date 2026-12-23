@@ -36,9 +36,9 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           34 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (14,740 lines) — generated, never hand-edited
+scripts/genome        the built artifact (14,754 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
-references/*.md       14 manuals: the rules, the modules, the lint codes, blueprints
+references/*.md       15 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
 evals/                16 graded scenarios + the grader; how the skill is tested end to end
 project_genome/       the thin package wrapper: `python -m project_genome`, the console
@@ -103,7 +103,7 @@ It runs in its own worktree and proves the live checkout came through untouched.
 | what does a fresh agent read, in order | `docs/handoff/README.md` |
 | what is left to do, and what was decided about each item | `TODO.md` |
 | what did we ask the operator, and what did they rule | `docs/kb/ASKS.md` |
-| how will we do X (plans) | `docs/plans/` — the live execution order is `docs/plans/2026-11-01-remaining-implementation-gaps-outline.md` |
+| how will we do X (plans) | `docs/plans/` — the live execution order is `docs/plans/2026-12-04-remaining-gaps-after-the-2026-12-02-wave.md` |
 | what was audited, what was found | `docs/audit/` |
 | what was tried and rejected — do not re-litigate | `docs/kb/CLOSED.md` |
 | exact commands, environment traps | `docs/RUNBOOK.md` |
@@ -144,15 +144,20 @@ both installers after a reset discarded a working-tree copy in operant).
    is built from `src/`; run `python3 scripts/build.py`. `dist/` is generated too.
 7. **The CLI stays one stdlib-only file.** No imports, no dependencies. A change that
    breaks copy-one-file installability breaks the property the whole design rests on.
-8. **A new lint code takes the next free flat number, never a gap.** The live
-   catalogue, derived from the shipped script on 2026-11-05 (`grep -rhoE` over `src/`):
-   **20 E-codes and 14 W-codes** — E001-E006, E008-E010, E013-E022, E030 (max **E030**; free
-   **E031-E035**) and W000, W006-W018. The gaps — **E007, E011, E012** and
-   **W001-W005** — are deliberately not reused, because older fleet copies may carry them
-   with meanings a new code cannot derive. (The 2026-10-28 audit's "44 E-codes and 21
-   W-codes" counts every code the module can emit, including ones assembled at runtime and
-   doc tables alone; the 19/13 here is what the source literally names.) This is the rule
-   the KB-protocol addendum was written to enforce
+8. **A new lint code takes the next free number inside its family, never a gap.**
+   The catalogue is organized in per-family ranges — flat `E0xx`/`W0xx` for the core
+   contract, then E1xx records, E2xx research, E3xx ops, E4xx/W4xx verification,
+   E5xx/W5xx kinds, E6xx/W6xx/I6xx integrity + typology + seed, and the multi-letter
+   OB0xx/PR0xx schema_version-3 families — each documented in `references/lint-rules.md`
+   (`references/v3.md` for OB/PR). The flat allocation is **20 E-codes and 15 W-codes**:
+   E001-E006, E008-E010, E013-E022, E030 (max **E030**; free **E031-E035**) and
+   W000, W006-W018, W030 (max **W030**; free **W031-W035**). The gaps — **E007, E011,
+   E012** and **W001-W005** — are deliberately not reused, because older fleet copies may
+   carry them with meanings a new code cannot derive; the same rule holds inside each
+   family range. (The 2026-10-28 audit's "44/21" totals counted every code the module
+   can emit, including ones assembled at runtime; the flat 20/15 here is what
+   `src/` literally emits in the E0xx/W0xx space.) This is the rule the KB-protocol
+   addendum was written to enforce
    (`docs/plans/2026-10-28-KB-GATE-NUMBERING-ADDENDUM.md`).
 9. **Worklog entries are committed.** A logged-but-uncommitted entry is invisible to
    every session that reads from the entry contract.

@@ -18,7 +18,7 @@ APP_KINDS = {
     "rust": {"manifest": ["Cargo.toml"], "probe": ["cargo", "--version"],
              "build": "cargo build --workspace --locked",
              "test": "cargo test --workspace",
-             "lint": "cargo clippy --workspace -- -D warnings",
+             "lint": "cargo clippy --workspace --all-targets -- -D warnings",
              "fmt": "cargo fmt --check"},
     "node": {"manifest": ["package.json"], "probe": ["node", "--version"],
              "build": "npm run build", "test": "npm test",

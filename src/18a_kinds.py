@@ -944,7 +944,13 @@ def cmd_show(args) -> None:
         for f, v in e["fields"].items():
             print(f"  {f}: {v}")
         for r, tos in e["rels"].items():
-            print(f"  {r} → {', '.join(f'{t} ({ents[t]['title'] or ents[t]['kind']})' if t in ents else t + ' (missing)' for t in tos)}")
+            # PEP 701 (3.12+) permits a same-quote f-string nest; the 3.11 floor does
+            # not, so the join is spelled out — output is byte-identical to the
+            # one-liner. Upstreamed from holon's vendored_cli_patch (py311-fstring).
+            names = ", ".join(
+                f"{t} ({ents[t]['title'] or ents[t]['kind']})" if t in ents else t + " (missing)"
+                for t in tos)
+            print(f"  {r} → {names}")
         for r, sid in inv:
             print(f"  {r} ← {sid} ({ents[sid]['title'] or ents[sid]['kind']})")
         if e["body"]:

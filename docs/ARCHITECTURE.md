@@ -1,5 +1,5 @@
 ---
-verified: "1c14ece"
+verified: "300ecf1"
 covers: "src/**,scripts/genome,scripts/build.py,project_genome/**"
 ---
 
@@ -15,20 +15,29 @@ a change of any size asks first.
 
 The `integrity` module's `[docs] sections` declaration names `Modules` and `Commands`.
 Keeping the names in the file and in `genome.toml` the same is the point: a section
-renamed here without the config is **E604**, which is how the two stay honest.
+renamed here without the config is **E654**, which is how the two stay honest.
 
 | Module | Codes | What it answers |
 |---|---|---|
-| `core` | E001–E018, W001–W014 | the genome's own roles: state, register, worklog, plans, resume |
-| `records` | E101–E107 | decisions and regressions, recon-gated, immutable or amendable |
-| `research` | E201–E206, W201 | hypotheses, pre-registration, quarantined figures |
-| `ops` | E301–E309 | the tree's shape: ownership, links, dead code, bulk, layout, names |
-| `agents` | E009 | the workflow board's claims |
-| `outline` | E104 | a stale zone outline |
-| `integrity` | E651–E659, W651–W655, W659, I651 | the app, its docs, its dirs |
+| `core` | the flat E0xx/W0xx contract codes | the genome's own roles: state, register, worklog, plans, resume |
+| `records` | E1xx | decisions and regressions, recon-gated, immutable or amendable |
+| `research` | E2xx | hypotheses, pre-registration, quarantined figures |
+| `ops` | E3xx | the tree's shape: ownership, links, dead code, bulk, layout, names, secrets |
+| `agents` | the board-claim codes | the workflow board's claims and feed |
+| `outline` | the zone-drift codes | a stale generated zone outline |
+| `integrity` | E6xx/W6xx/I6xx | the app, its docs, its dirs |
+| `objective` | OB001–OB009 | schema_version-3 `OB-*` objective records — opt-in only |
+| `dept` | PR001–PR007 | schema_version-3 `PR-*` process records — opt-in only |
 
 `core` always runs: it is what makes a repo a genome rather than a folder with a
-`genome.toml` in it.
+`genome.toml` in it. `objective` and `dept` are schema_version-3 opt-ins — a repo
+opts in by BOTH `schema_version = 3` and the module name in `[genome] modules`, and
+a version-2 repo sees zero v3 findings (`references/v3.md`).
+
+Outside the module gate, `run_lint` always adds the unconditional layer when its
+config declares it: kinds (E5xx/W5xx) and doc-drift (W4xx) when `[kinds]`/`covers`
+exist, `[typology]` document classes (E601–E606/W603–W606), `[code_budgets]`
+polyglot source caps (E030/W030), and the sensitive-file check (E310).
 
 ## Build
 
@@ -39,7 +48,10 @@ dependency, a virtualenv or a lockfile.
 It is not hand-written. `src/NN_*.py` concatenate, in filename order, into it, and
 `scripts/build.py` refuses to change the checksum of a released `VERSION` without a
 bump — because the fleet's vendored copies are compared by sha, and a new checksum at
-the same version makes every one of them look hand-patched.
+the same version makes every one of them look hand-patched. The same builder has a
+`--single-file` mode that writes the deterministic release artifact `dist/genome.py`
+instead — verified for the Python 3.11 floor and stdlib-only imports, with no ledger
+row — so there is exactly one concatenation, two output paths.
 
 So the edit loop is:
 
@@ -61,16 +73,16 @@ by the repo that needs it:
 - **app** — `[app] toolchain` names the language (`python`, `rust`, `node`,
   `typescript`, `go`, `java`, `shell`), inferred from the manifest when undeclared;
   `[app] build` / `test` / `typecheck` / `lint` / `fmt` / `doc` are the commands. A
-  failed phase is **E601**; a formatter is **W604** because the app still runs
+  failed phase is **E651**; a formatter is **W654** because the app still runs
   unformatted.
 - **docs** — `[docs] required` names the documents the project owes its readers,
   `sections` the headings one must carry, `max_lines`/`min_lines` the shape they must
-  hold. An absent or heading-only required doc is **E603**.
-- **dirs** — `ops.dir_globs` names directories that must exist (**E605**) and must
-  not be empty (**E606**, unless the dir is a genome role's home, because `genome init`
+  hold. An absent or heading-only required doc is **E653**; a missing section **E654**.
+- **dirs** — `ops.dir_globs` names directories that must exist (**E655**) and must
+  not be empty (**E656**, unless the dir is a genome role's home, because `genome init`
   creates those empty on purpose).
 
-Three severities, and only one fails a build. An **I** (`I601`) is a fact an operator
+Three severities, and only one fails a build. An **I** (`I651`) is a fact an operator
 should see — a toolchain genome found but could not run on this machine — that no
 check can call a defect. A **W** is a judgement. An **E** stops the gate.
 
@@ -84,6 +96,8 @@ put its worklog wherever it likes. `[kinds]` and `[views]` declare entity schema
 `schema_version = 2` is the one-dialect change: membership globs are root-relative and
 `*/`-anchored. A schema-1 repo is reported (**E018**) with the migration to run,
 because a mismatched dialect reads the wrong patterns rather than none.
+`schema_version = 3` opts the repo into the `objective` and `dept` modules
+(`references/v3.md`); lower versions see none of their findings.
 
 ## Severity and exit
 

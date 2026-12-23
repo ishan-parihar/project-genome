@@ -260,21 +260,29 @@ def _flat_codes(sev: str | None = None) -> set[str]:
 
     The scan matches `scripts/check_code_frontier.py`'s `emitted()` exactly — the
     f-string form, the bare-append form and the `code = "E..."` form — so a catalogue
-    claim and the frontier gate read the same truth. Family codes (E1xx, E2xx, E3xx,
-    E5xx, E6xx) are excluded: they are named ranges, never the flat allocation a
-    catalogue claim is about, and including them would make the claim unmatchable.
+    claim and the frontier gate read the same truth. The scan was widened with the
+    frontier on 2026-12-23 — the ternary `else` arm and the `_v3_findings` param
+    form are emissions too, and without them W030 read as nonexistent here while
+    `check_code_frontier.py` (once fixed) saw it live. Family codes (E1xx, E2xx,
+    E3xx, E5xx, E6xx, OB0xx, PR0xx) are excluded: they are named ranges, never the
+    flat allocation a catalogue claim is about, and including them would make the
+    claim unmatchable.
     """
     src = REPO / "src"
     out: set[str] = set()
     for f in sorted(src.glob("*.py")):
         text = f.read_text(errors="replace")
-        for m in re.finditer(r'(?:append|extend|out \+=)\s*\(?\s*"([EW]\d{3})\b', text):
+        for m in re.finditer(r'(?:append|extend|out \+=)\s*\(?\s*"([A-Z]{1,3}\d{3})\b', text):
             out.add(m.group(1))
-        for m in re.finditer(r'f"([EW]\d{3})\b', text):
+        for m in re.finditer(r'f"([A-Z]{1,3}\d{3})\b', text):
             out.add(m.group(1))
-        for m in re.finditer(r'=\s*"([EW]\d{3})"', text):
+        for m in re.finditer(r'=\s*"([A-Z]{1,3}\d{3})"', text):
             out.add(m.group(1))
-    return {c for c in out if (sev is None or c[0] == sev) and c[1] == "0"}
+        for m in re.finditer(r'else\s+"([A-Z]{1,3}\d{3})"', text):
+            out.add(m.group(1))
+        for m in re.finditer(r'_v3_findings\([^)]*?"([A-Z]{1,3}\d{3})"', text):
+            out.add(m.group(1))
+    return {c for c in out if (sev is None or c[0] == sev) and c[1] == "0" and len(c) == 4}
 
 
 def flat_codes() -> tuple[int, int]:
