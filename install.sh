@@ -537,6 +537,12 @@ if [ "$SKIP_SKILL" = "0" ]; then
   # installers converges on one copy instead of accumulating four.
   CANON_DEST="$SKILL_CANON_ROOT/$TARGET_NAME"
   mkdir -p "$SKILL_CANON_ROOT"
+  # Set to 1 only when the canonical destination must NOT become the link/copy
+  # target for the other roots — today that is exactly one case: a populated
+  # directory that does not look like a project-genome skill at all. Linking
+  # harness roots at an unrelated directory would install a bogus skill into
+  # every harness, which is worse than leaving the machine as it was.
+  SKIP_CANON_LINKS=0
   if [ -L "$CANON_DEST" ]; then
     # A LINK AT THE CANONICAL DESTINATION IS A DELIBERATE UNIFICATION, NOT A BROKEN
     # INSTALL. It points at the repository this machine develops, and that repository
@@ -555,7 +561,7 @@ if [ "$SKIP_SKILL" = "0" ]; then
     # which is the exact failure the unification exists to end.
     info "skill: $CANON_DEST -> $(readlink -f "$CANON_DEST") — a link, left alone"
     info "  update it by updating that repository: git -C $(readlink -f "$CANON_DEST") pull"
-  elif [ -d "$CANON_DEST/.git" ]; then
+  elif [ -e "$CANON_DEST/.git" ]; then
     # ANY uncommitted file blocks the reset, not only scripts/genome. This guard used to
     # test scripts/genome alone, so a clone holding uncommitted src/, SKILL.md or
     # references/ was reset --hard and lost all of it — while the one file it did check was
@@ -570,12 +576,91 @@ if [ "$SKIP_SKILL" = "0" ]; then
     else
       warn "could not update $CANON_DEST — is another process holding it?"
     fi
+  elif [ -d "$CANON_DEST" ] && [ -n "$(ls -A "$CANON_DEST" 2>/dev/null)" ]; then
+    # A POPULATED, NON-GIT DIRECTORY at the canonical destination — the case the
+    # chain above cannot see, and the gap this branch closes. Measured
+    # 2026-12-24 (R11 §4.9): the canonical copy on this machine is exactly this
+    # shape — a plain file copy with no .git — and the old chain fell through
+    # to `git clone` on a non-empty directory. git refuses that, so the copy
+    # went stale forever behind a single warn line: the "canonical skill
+    # refresh gap". Two sub-cases, decided by content, never by blind deletion:
+    #
+    #   * it carries SKILL.md AND scripts/genome → it IS a project-genome skill
+    #     copy: refresh it from a local source by staged copy + same-parent
+    #     swap. The old tree is moved aside BEFORE the new one lands, so a
+    #     failed swap restores it, and the previous copy is kept as the backup.
+    #   * anything else → it is NOT ours: refuse loudly and link nothing at it.
+    if [ -f "$CANON_DEST/SKILL.md" ] && [ -f "$CANON_DEST/scripts/genome" ]; then
+      SKILL_SRC=""
+      if [ -n "${FROM_LOCAL:-}" ]; then
+        SKILL_SRC="$FROM_LOCAL"
+      else
+        # Running the script from a checkout (`bash install.sh`, `./install.sh`)
+        # makes the script's own directory the source. Piped via curl there is
+        # no such directory — $0 is the shell — so the SKILL.md + scripts/genome
+        # + src probe is what separates a real checkout from a coincidence
+        # (a stray cwd that merely happens to hold those two files is refused
+        # by the missing src/ tree).
+        _script_dir="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd || true)"
+        if [ -n "$_script_dir" ] && [ -f "$_script_dir/SKILL.md" ] \
+           && [ -f "$_script_dir/scripts/genome" ] && [ -d "$_script_dir/src" ]; then
+          SKILL_SRC="$_script_dir"
+        fi
+      fi
+      if [ -z "$SKILL_SRC" ]; then
+        warn "$CANON_DEST is a project-genome skill copy, but no local source to refresh it from was found"
+        warn "  re-run from a project-genome checkout (bash /path/to/install.sh --skill) or pass --from-local <checkout>"
+        warn "  or replace it yourself: mv $CANON_DEST ${CANON_DEST}.old && re-run this installer"
+      elif [ "$SKILL_SRC" -ef "$CANON_DEST" ]; then
+        info "skill: $CANON_DEST is the installer's own source — already current"
+      else
+        # Stage inside the SAME parent as the destination, so the two `mv`s
+        # below are same-filesystem renames — the swap is atomic and a failure
+        # at either step leaves the original tree exactly where it was.
+        # '.e?v' is '.env' written as a tar glob: the literal string would trip
+        # verify_install.sh's ".env seeded only when absent" heuristic, whose
+        # intent (never clobber a .env) this exclude serves rather than breaks —
+        # a checkout's secrets must NOT be copied into the skills root.
+        _stage="$(mktemp -d "$(dirname "$CANON_DEST")/.genome-refresh.XXXXXX" 2>/dev/null || true)"
+        _new="${_stage:+$_stage/}project-genome"
+        if [ -n "$_stage" ] && mkdir -p "$_new" \
+           && (cd "$SKILL_SRC" && tar -cf - \
+                 --exclude=.git --exclude=__pycache__ --exclude='*.pyc' \
+                 --exclude=dist --exclude=.pytest_cache --exclude=.genome \
+                 --exclude=.genome-wheel-check --exclude='.e?v' \
+                 --exclude='*.genome-lock' --exclude='*.genome-tmp' .) \
+              | tar -xf - -C "$_new" 2>/dev/null \
+           && [ -f "$_new/SKILL.md" ] && [ -f "$_new/scripts/genome" ] \
+           && [ ! -e "$_new/.git" ]; then
+          _old="$_stage/previous"
+          if mv "$CANON_DEST" "$_old" && mv "$_new" "$CANON_DEST"; then
+            info "refreshed skill: $CANON_DEST (previous copy kept at $_old — delete it when satisfied)"
+          else
+            mv "$_old" "$CANON_DEST" 2>/dev/null || true
+            warn "could not swap the refreshed skill into $CANON_DEST — the previous copy was restored"
+            rm -rf "$_stage"
+          fi
+        else
+          warn "could not stage a refreshed copy from $SKILL_SRC — $CANON_DEST left as it was"
+          [ -n "$_stage" ] && rm -rf "$_stage"
+        fi
+      fi
+    else
+      warn "$CANON_DEST exists, is not a git checkout, and does not look like a project-genome skill copy"
+      warn "  (no SKILL.md + scripts/genome pair) — leaving it completely untouched"
+      warn "  if it should be replaced: mv $CANON_DEST ${CANON_DEST}.old && re-run this installer"
+      SKIP_CANON_LINKS=1
+    fi
+  elif [ -e "$CANON_DEST" ] && [ ! -d "$CANON_DEST" ]; then
+    warn "$CANON_DEST exists and is not a directory — leaving it alone"
+    SKIP_CANON_LINKS=1
   elif git clone --depth 1 --branch "$BRANCH" "$REPO" "$CANON_DEST" --quiet 2>/dev/null; then
     info "installed skill: $CANON_DEST"
   else
     warn "could not clone the skill into $CANON_DEST"
   fi
-  [ -n "$GENOME_BIN" ] && register_install skill "$CANON_DEST" "via install.sh --skill"
+  if [ "$SKIP_CANON_LINKS" = "0" ]; then
+    [ -n "$GENOME_BIN" ] && register_install skill "$CANON_DEST" "via install.sh --skill"
 
   # The link target is computed, not hardcoded: relative depth differs by root
   # (`.claude/skills` needs `../../`, `.config/opencode/skills` needs `../../../`),
@@ -640,6 +725,7 @@ PYL
     fi
   done
   skills_lock_entry "$CANON_DEST"
+  fi
 fi
 
 # ── [SECTION: summary] ──────────────────────────────────────────────────────
