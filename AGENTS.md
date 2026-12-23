@@ -36,9 +36,9 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           34 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (14,754 lines) — generated, never hand-edited
+scripts/genome        the built artifact (15,279 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
-references/*.md       15 manuals: the rules, the modules, the lint codes, blueprints
+references/*.md       16 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
 evals/                16 graded scenarios + the grader; how the skill is tested end to end
 project_genome/       the thin package wrapper: `python -m project_genome`, the console
@@ -62,7 +62,7 @@ derived structural zone gated against drift). A small app needs `core`; the rest
 ## Gate
 
 ```
-python3 scripts/test_genome.py     # 93/93 suites: the CLI, against a scratch copy
+python3 scripts/test_genome.py     # 97/97 suites: the CLI, against a scratch copy
 ```
 
 The `[core] gate` here is `pytest -q`, but **`pytest` has nothing to collect** — the
@@ -72,7 +72,7 @@ the vendored `scripts/genome`.
 
 | suite | what it proves | last measured |
 |---|---|---|
-| `scripts/test_genome.py` | 93/93 cases: the CLI against a scratch copy, never your project | 2026-12-05 |
+| `scripts/test_genome.py` | 97/97 cases: the CLI against a scratch copy, never your project | 2026-12-05 |
 | `scripts/test_package.py` | 10/10: the wheel installs, the console script and `-m` both run, byte parity, the installed-mode cases read no live machine state, and the sdist ships the files its own suites need | 2026-11-05 |
 | `scripts/test_package_modes.py` | 8/8: the sdist path, the whole command surface in installed mode, the exit codes a CI job chains on, and the Python floor | 2026-11-05 |
 | `scripts/check_docs_lint.py` | 11/11: the docs gate — a failing check fails the gate, `--staged` reports on the commit, `--json` stdout is one document | 2026-11-05 |

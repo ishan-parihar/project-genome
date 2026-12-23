@@ -6,7 +6,7 @@ TYPOLOGY_META_KEYS = frozenset(("profile", "enabled", "auto_archive_grace_days",
 TYPOLOGY_CLASS_KEYS = frozenset((
     "allowed_dirs", "required_frontmatter", "max_chars", "max_flat_files",
     "compile_target", "compile_block", "immutable", "exclude_from_hot_context",
-    "budget_mode", "canonical_files",
+    "budget_mode", "canonical_files", "allowed_root_scripts",
 ))
 
 DEFAULT_CODE_EXTENSIONS = (
@@ -109,6 +109,75 @@ TYPOLOGY_PROFILES: dict[str, dict[str, dict]] = {
         "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
                     "compile_block": "archive_index", "budget_mode": "warn"},
     },
+    # ---------------------------------------------------------------- typology v2 (2026-12-23)
+    # quant-research: the data-spine profile (pioneer-qf shape). Data dirs are
+    # evidence/structure, `archive/` is a SANCTIONED cold store (excluded from hot
+    # context), `logs/`+`runs/` are ephemeral, and `doctrine/`+`core/` carry the
+    # prereg vault pattern. Pair with `ops.bulk_globs` extended by the binary
+    # extensions E317 already nets (*.parquet *.pkl *.npz *.onnx *.ex5 *.ex4 *.h5).
+    "quant-research": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs", "strategies/mql5", "engine", "doctrine"],
+                      "canonical_files": ["docs/ARCHITECTURE.md"], "max_chars": 28000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff", "core"],
+                  "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md", "core/asks.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        # No required_frontmatter on record/ephemeral: a quant desk's doctrine/,
+        # core/ and logs/ docs are protocol prose and run logs, not AD/RG records —
+        # demanding `id/state` would false-positive the whole corpus. Repos that
+        # DO keep record frontmatter tighten it via [typology.record].
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions", "doctrine", "core"],
+                   "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "logs", "runs"],
+                      "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research", "Shared/data", "data", "strategies"],
+                     "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    # infra-docker: declared root entrypoints. `allowed_root_scripts` is the new
+    # class key that keeps `deploy-*.sh`-style launchers from reading as W017/E306
+    # strays; compose/docker/systemd/monitoring are the structure dirs.
+    "infra-docker": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "allowed_root_scripts": ["deploy-*.sh", "deploy.sh", "provision-*.sh", "sync-*.sh"],
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs", "docker", "compose", "systemd", "monitoring"],
+                      "canonical_files": ["docs/ARCHITECTURE.md", "docs/RUNBOOK.md"], "max_chars": 28000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff", "var"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions", "docs/adrs"],
+                   "required_frontmatter": ["id", "state"], "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/incidents", "var/log", "backups"],
+                      "required_frontmatter": ["status", "ttl_days"], "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research"], "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive", "backups/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    # kb-vault: a pure-Markdown knowledge vault (medical-research/toe shape).
+    # No required_frontmatter on `record`: the vault accepts BOTH knowledge
+    # dialects — `id/kind/state` records AND `title/updated/sources` notes — so
+    # demanding one shape would false-positive half the corpus. Non-git safe:
+    # nothing here needs git, and `genome/kinds/` is where a vault declares its
+    # own record kinds.
+    "kb-vault": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["README.md", "AGENTS.md"], "max_chars": 12000,
+                         "budget_mode": "warn"},
+        "structure": {"allowed_dirs": ["docs", "ontology", "genome"], "max_chars": 28000, "budget_mode": "warn"},
+        "state": {"allowed_dirs": ["docs/handoff", "docs/registers"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 12000, "budget_mode": "warn"},
+        "record": {"allowed_dirs": ["docs/records", "docs/registers", "prereg", "research"],
+                   "immutable": True, "max_flat_files": 60, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/handoff", "inbox"],
+                      "max_chars": 16000, "max_flat_files": 25, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["research", "papers", "assets", "data", "docs/answer", "docs/kb"],
+                     "max_flat_files": 40, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "budget_mode": "warn"},
+    },
 }
 
 _COMPETING_STATE_NAMES = frozenset(("PROGRESS.md", "STATUS.md", "STATE.md", "CURRENT_STATE.md"))
@@ -135,6 +204,15 @@ def resolve_typology(cfg: Cfg) -> dict:
                 if k in TYPOLOGY_CLASS_KEYS:
                     merged[k] = v
         classes[cls] = merged
+    # allowed_root_scripts is a class-level key that feeds the OPS checks
+    # (W017/E306), not a doc rule — collect the union across classes so a profile
+    # can declare its root entrypoints once, under whichever class owns context.
+    ars: list[str] = []
+    for cls in TYPOLOGY_CLASSES:
+        v = classes[cls].get("allowed_root_scripts")
+        for g in (v if isinstance(v, list) else [v] if isinstance(v, str) else []):
+            if str(g) not in ars:
+                ars.append(str(g))
     return {
         "enabled": bool(raw.get("enabled", False)),
         "profile": prof_name if prof_name in TYPOLOGY_PROFILES else "minimal",
@@ -142,6 +220,7 @@ def resolve_typology(cfg: Cfg) -> dict:
         "default_ttl_days": int(raw.get("default_ttl_days", 14)),
         "archive_dir": str(raw.get("archive_dir") or "archive").strip().strip("/") or "archive",
         "classes": classes,
+        "allowed_root_scripts": ars,
     }
 
 
@@ -296,6 +375,32 @@ def _categorize_bucket(rel: str, fm: dict[str, str]) -> str:
 
 
 # ---------------------------------------------------------------- lint_typology
+
+def lint_typology_profile(cfg: Cfg) -> list[str]:
+    """E607/W607: the declared profile name is law.
+
+    `resolve_typology` has always fallen back to `minimal` on an unknown name —
+    correct for forward compat, silent as a defect: a typo'd `profile = "libary"`
+    downgrades every class budget without saying so. E607 names the bad spelling
+    whenever a `[typology]` section declares one (enabled or not — the declaration
+    is the intent). W607 covers the other silent downgrade: `enabled = true` with
+    no `profile` at all runs the implicit `minimal`, which the reader may not know
+    is weaker than what they pictured.
+    """
+    raw = _typology_raw(cfg)
+    if not raw:
+        return []
+    out: list[str] = []
+    prof = raw.get("profile")
+    if prof is not None and str(prof) not in TYPOLOGY_PROFILES:
+        out.append(f"E607 [typology] profile `{prof}` is not a known profile "
+                   f"({', '.join(sorted(TYPOLOGY_PROFILES))}) — it fell back to `minimal`; "
+                   f"fix the spelling (a typo silently weakens every class budget)")
+    if raw.get("enabled") and prof in (None, ""):
+        out.append("W607 [typology] enabled with no `profile` — the implicit `minimal` "
+                   "profile applies; declare `profile = \"...\"` so the choice is explicit")
+    return out
+
 
 def lint_typology(cfg: Cfg, *, as_of: dt.date | None = None) -> list[str]:
     """Validate declarative 7-class document typology when `[typology] enabled = true`."""

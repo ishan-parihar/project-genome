@@ -165,14 +165,29 @@ def deep_merge(base: dict, more: dict) -> dict:
     return base
 
 
+def _boundary_only(data: dict) -> bool:
+    ws = data.get("workspace")
+    return isinstance(ws, dict) and ws.get("boundary_only") is True
+
+
 def find_cfg(start: Path | None = None) -> Cfg:
     p = (start or Path.cwd()).resolve()
+    home = p if p.is_dir() else p.parent  # the dir whose config may bind; a file start binds its parent
+    boundary = False
     for cand in [p, *p.parents]:
         for name, legacy in (("genome.toml", False), ("kb.toml", True)):
             f = cand / name
             if f.is_file():
                 try:
                     data = tomllib.loads(f.read_text())
+                    # [workspace] boundary_only: this genome.toml is a federation/workspace
+                    # ROOT, not a repo. It still binds the directory that declares it; below
+                    # that dir the upward walk must NOT capture a child repo that merely lives
+                    # underneath — and the boundary is a wall, so the walk stops here rather
+                    # than binding the child to a config above the workspace (OD-6).
+                    if cand != home and _boundary_only(data):
+                        boundary = True
+                        break
                     # genome/kinds/*.toml (a blueprint's copy, or hand-written) deep-merge in name order, so an
                     # extension adds a relation to a base kind without restating it; genome.toml merges last and wins
                     layered: dict = {"kinds": {}, "views": {}}
@@ -188,6 +203,8 @@ def find_cfg(start: Path | None = None) -> Cfg:
                     return Cfg(cand, data, legacy)
                 except tomllib.TOMLDecodeError as e:
                     die(f"{f}: {e}")
+        if boundary:
+            break
     die("no genome.toml upward of cwd — run `genome init` at the project root")
 
 
@@ -217,5 +234,109 @@ def parent_cfg(cfg: Cfg):
                 except (tomllib.TOMLDecodeError, OSError):
                     return None
     return None
+
+
+# ---------------------------------------------------------------- canonical repo id (P1-2, OD-3)
+#
+# One deterministic ladder, matching memory-wire's BANK_IDENTITY.md so a genome
+# repo-id and a memory bank-id name the same repository the same way:
+#   1. [federation] repo_id  — the operator's explicit override, always wins
+#   2. origin owner/repo     — parsed as TEXT from .git/config, never a subprocess
+#   3. sanitized basename    — `kb-<slug>` for non-git KBs and kb-profiled roots
+# The result is reused as the app-health cache filename under ~/.cache/genome/.
+
+def _git_config_paths(root: Path) -> list[Path]:
+    """Candidate `config` files for this checkout: `.git/config` for a normal repo,
+    the resolved gitdir's config for a worktree/submodule (`.git` is a `gitdir:` file),
+    and its `commondir` config when the gitdir is a linked worktree's own dir."""
+    g = root / ".git"
+    if g.is_dir():
+        return [g / "config"]
+    if not g.is_file():
+        return []
+    try:
+        text = g.read_text(errors="replace")
+    except OSError:
+        return []
+    m = re.search(r"^gitdir:\s*(\S+)\s*$", text, re.M)
+    if not m:
+        return []
+    gd = Path(m.group(1))
+    if not gd.is_absolute():
+        gd = root / gd
+    try:
+        gd = gd.resolve()
+    except OSError:
+        return []
+    out = [gd / "config"]
+    try:
+        common = (gd / "commondir").read_text(errors="replace").strip()
+    except OSError:
+        common = ""
+    if common:
+        cd = Path(common)
+        if not cd.is_absolute():
+            cd = gd / cd
+        out.append(cd / "config")
+    return out
+
+
+def _origin_owner_repo(root: Path) -> str | None:
+    """`owner/repo` from the `origin` remote's url, parsed as text — no subprocess.
+    Handles https/ssh/scp-like urls (`git@host:owner/repo.git`); a local-path or
+    missing remote yields None so the ladder falls through to the basename."""
+    for cfgp in _git_config_paths(root):
+        try:
+            text = cfgp.read_text(errors="replace")
+        except OSError:
+            continue
+        m = re.search(r'(?ms)^\[remote\s+"origin"\](.*?)(?=^\[|\Z)', text)
+        if not m:
+            continue
+        u = re.search(r'(?m)^\s*url\s*=\s*"?([^"\n]+?)"?\s*$', m.group(1))
+        if not u:
+            continue
+        url = u.group(1).strip()
+        # scp-like `git@host:owner/repo` -> `git@host/owner/repo` so one split works
+        if re.match(r"^[\w.-]+@[\w.-]+:", url):
+            url = re.sub(r"^([\w.-]+@[\w.-]+):", r"\1/", url)
+        # strip scheme+authority for http(s)/ssh/file urls; a bare local path has
+        # no authority and must NOT be mistaken for owner/repo
+        if "://" in url:
+            url = url.split("://", 1)[1]
+            url = url.split("/", 1)[1] if "/" in url else ""
+        else:
+            # no scheme: only scp-like (handled above) carries a host; anything else
+            # (`/home/x/repo`, `../sibling`) is a local path -> no owner/repo
+            if not re.match(r"^[\w.-]+@", url):
+                return None
+            url = url.split("/", 1)[1] if "/" in url else ""
+        path = re.sub(r"\.git/?$", "", url.split("?", 1)[0].split("#", 1)[0]).strip("/")
+        segs = [s for s in path.split("/") if s]
+        if len(segs) >= 2:
+            return f"{segs[-2]}-{segs[-1]}"
+        return None
+    return None
+
+
+def repo_id(cfg: Cfg) -> str:
+    """The canonical repo id (see ladder above). Deterministic: same checkout,
+    same id, on every machine — which is what makes it safe as a cache filename."""
+    v = cfg.get("federation", "repo_id")
+    if isinstance(v, str) and v.strip():
+        s = slugify(v.strip())
+        if s:
+            return s
+    oid = _origin_owner_repo(cfg.root)
+    if oid:
+        return slugify(oid)
+    base = slugify(cfg.root.name) or "repo"
+    # non-git knowledge bases and kb-profiled roots get the `kb-` namespace so a
+    # vault never collides with a code repo of the same basename
+    prof = str((cfg.typology or {}).get("profile") or "")
+    g = cfg.root / ".git"
+    if not (g.is_dir() or g.is_file()) or prof == "kb-vault":
+        return f"kb-{base}"
+    return base
 
 

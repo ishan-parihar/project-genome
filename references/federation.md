@@ -5,6 +5,27 @@ privacy · upgrading a vendored CLI.
 
 Each repo keeps its own genome. The meta root points and never copies, and nothing here writes into a peer repo.
 
+## The canonical repo id (`genome repo-id`)
+
+Every repo has ONE deterministic id, the same ladder memory-wire's
+`BANK_IDENTITY.md` uses so a genome repo-id and a memory bank-id name the same
+repository the same way:
+
+1. `[federation] repo_id` — the operator's explicit override, always wins.
+2. `owner/repo` parsed **as text** from `.git/config`'s `origin` url (https, ssh
+   and scp-like forms; a local-path remote yields no owner). No subprocess.
+3. the sanitized directory basename — `kb-<slug>` for non-git knowledge bases
+   and `kb-vault`-profiled roots, so a vault never collides with a code repo.
+
+The id is what `~/.cache/genome/health/<repo-id>.json` (the app-health cache,
+P1-1) and `genome card`'s `<cache>/<repo>.json` are named after: two checkouts of
+one origin share a verdict, two different repos can never collide. `genome repo-id`
+prints it; `--json` returns `{"repo_id": ..., "root": ...}`.
+
+A workspace/federation `genome.toml` that must NOT capture child repos declares
+`[workspace] boundary_only = true`: the upward `find_cfg` walk binds it only in
+the directory that declares it and skips it for everything underneath (OD-6).
+
 ## The card
 
 `genome card` writes `<cache>/<repo>.json`: name, purpose, genome version and HEAD, the doc classes

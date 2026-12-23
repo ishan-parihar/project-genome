@@ -609,12 +609,22 @@ def lint_ops(cfg: Cfg) -> list[str]:
         tok = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
         def refs(p: str) -> set[str]:
-            return {c for t in set(tok.findall(read(cfg.root / p))) for c in by_stem.get(t, ())}
+            # Two passes (pioneer-qf kernel fix, ported 2026-12-23): exact identifier
+            # tokens first, then the file's full basename stem as a substring — a
+            # hyphenated module (`my-tool.py`) is never a token, so its stem can only
+            # be found by text, and an E304 false positive is a file archived while
+            # still live.
+            text = read(cfg.root / p)
+            out = {c for t in set(tok.findall(text)) for c in by_stem.get(t, ())}
+            for stem, paths in by_stem.items():
+                if stem and stem in text:
+                    out |= set(paths)
+            return out
 
         live = live_surfaces(cfg, files)
         seen: set[str] = set()
         todo: set[str] = set(live) & set(code)
-        todo |= set().union(*(refs(r) for r in live)) if live else set()
+        todo |= set().union(*(refs(r) for r in live if (cfg.root / r).is_file())) if live else set()
         while todo:
             f = todo.pop()
             if f not in seen:
@@ -639,7 +649,151 @@ def lint_ops(cfg: Cfg) -> list[str]:
                 continue
             if sz > big:
                 out.append(f"E305 {f} is {sz / 1e6:.1f} MB > {big / 1e6:.0f} MB and not in ops.bulk_allow")
+    out += lint_agent_residue(cfg)
+    out += lint_binary_bloat(cfg)
+    out += lint_runtime_state(cfg)
+    out += lint_vendored_cli(cfg)
     return out
+
+
+# E316: agent-tool residue — the scratch/state dirs coding agents leave behind.
+# A tracked `.claude/` or `.serena/` is machine-local state committed as if it
+# were project truth; the fix is always `git rm --cached` + .gitignore, with
+# `ops.agent_residue_exempt` for a dir a repo deliberately tracks.
+_AGENT_RESIDUE_DIRS = frozenset((".claude", ".omo", ".cortexkit", ".scratch", ".wrangler",
+                                 ".continue", ".cursor", ".serena", ".memsearch",
+                                 ".jcode-scratch", ".freebuff", ".contexty"))
+_AGENT_RESIDUE_FILES = frozenset((".token-savior-cache.json",))
+_AGENT_RESIDUE_PREFIXES = (".aider",)
+
+
+def _agent_residue(rel: str) -> bool:
+    parts = rel.split("/")
+    base = parts[-1]
+    if base in _AGENT_RESIDUE_FILES or base.startswith(_AGENT_RESIDUE_PREFIXES):
+        return True
+    return any(seg in _AGENT_RESIDUE_DIRS or seg.startswith(_AGENT_RESIDUE_PREFIXES)
+               for seg in parts[:-1])
+
+
+def lint_agent_residue(cfg: Cfg) -> list[str]:
+    """E316: tracked agent-tool residue. Git-tracked only — in a non-git tree
+    nothing is 'tracked', and a scratch dir on disk is not yet a defect."""
+    if not is_git(cfg):
+        return []
+    exempt = cfg.get("ops", "agent_residue_exempt", [])
+    if isinstance(exempt, str):
+        exempt = [exempt]
+    out = []
+    for f in tracked(cfg):
+        if not _agent_residue(f):
+            continue
+        if any(gmatch(f, g, cfg) for g in exempt):
+            continue
+        out.append(f"E316 {f} is agent-tool residue tracked in git — `git rm --cached` it "
+                   f"and ignore it, or declare the path in ops.agent_residue_exempt")
+    return out
+
+
+# E317: binary/audit bloat the configured bulk_globs do not name. Two nets beyond
+# E305: the extended binary extensions (parquet/pkl/npz were already coverable via
+# ops.bulk_globs — onnx/ex5/ex4/h5 are the ones no repo remembers to declare) and
+# dump directories whose CONTENTS are individually small but collectively a dump.
+_E317_BINARY_EXTS = frozenset((".parquet", ".pkl", ".npz", ".onnx", ".ex5", ".ex4", ".h5"))
+_E317_DUMP_DIRS = frozenset(("audit", "ops_audit", "visual-audit"))
+
+
+def lint_binary_bloat(cfg: Cfg) -> list[str]:
+    """E317: regenerable bulk tracked in git that ops.bulk_globs/max_bytes miss.
+    `ops.bulk_allow` exempts a sanctioned path exactly as it does for E305."""
+    big = int(cfg.get("ops", "max_bytes", 0) or 0)
+    allow = set(cfg.get("ops", "bulk_allow", []))
+    out = []
+    for f in tracked(cfg):
+        if f in allow or any(gmatch(f, g, cfg) for g in allow):
+            continue
+        if Path(f).suffix.lower() in _E317_BINARY_EXTS:
+            out.append(f"E317 {f} is a tracked binary bulk file ({Path(f).suffix}) — "
+                       f"`git rm --cached` + .gitignore, or ops.bulk_allow with a reason")
+            continue
+        if big and any(seg in _E317_DUMP_DIRS for seg in f.split("/")[:-1]):
+            try:
+                sz = (cfg.root / f).stat().st_size
+            except OSError:
+                continue
+            if sz > big:
+                out.append(f"E317 {f} is {sz / 1e6:.1f} MB inside a dump directory "
+                           f"(> ops.max_bytes) — `git rm --cached` + .gitignore")
+    return out
+
+
+# E318: runtime state committed as source. `.genome/` is the tool's own state
+# dir, `*.genome-lock`/`*.genome-tmp` are its atomic-write litter, `*.pyc` is
+# interpreter cache — none of it is ever project truth.
+def lint_runtime_state(cfg: Cfg) -> list[str]:
+    """E318: tracked runtime-state files. Git-tracked only, like E316."""
+    if not is_git(cfg):
+        return []
+    out = []
+    for f in tracked(cfg):
+        base = f.rsplit("/", 1)[-1]
+        if f.startswith(".genome/") or base.endswith((".genome-lock", ".genome-tmp", ".pyc")):
+            out.append(f"E318 {f} is runtime state tracked in git — `git rm --cached` it "
+                       f"and ignore it (`genome state migrate` does both)")
+    return out
+
+
+# E319: a vendored CLI whose bytes are not the release it claims. `scripts/genome`
+# or `bin/genome` declares `VERSION = "..."`; if that version is in the release
+# ledger but the file's sha256 is not that release's checksum — and no
+# `[core] vendored_cli_patch` declaration explains the delta — the copy is stale
+# or hand-edited and every lint it runs is against unknown code.
+def lint_vendored_cli(cfg: Cfg) -> list[str]:
+    """E319: vendored `scripts/genome`/`bin/genome` checksum vs `scripts/releases.txt`.
+    A version NOT in the ledger is skipped — an unreleased/local stamp has nothing
+    to compare against (that is `installs verify`'s question, not lint's)."""
+    ledger = _release_ledger()
+    if not ledger:
+        return []
+    out = []
+    for rel in ("scripts/genome", "bin/genome"):
+        p = cfg.root / rel
+        if not p.is_file():
+            continue
+        try:
+            head = p.read_text(errors="replace")[:8192]
+        except OSError:
+            continue
+        m = re.search(r'^VERSION = "([^"]+)"', head, re.M)
+        if not m:
+            continue  # a launcher stub (bin/genome wrapper) declares no version
+        ver = m.group(1)
+        known = ledger.get(ver, "")
+        if not known:
+            continue
+        try:
+            sha = hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        if sha.startswith(known):
+            continue
+        if _declares_local_patch(cfg.root):
+            continue
+        out.append(f"E319 {rel} claims VERSION {ver} but its bytes differ from the release "
+                   f"ledger and no [core] vendored_cli_patch is declared — `genome upgrade "
+                   f"--apply`, restore the released bytes, or declare the patch")
+    return out
+
+
+def _allowed_root_scripts(cfg: Cfg) -> list[str]:
+    """Root-entrypoint globs the typology profile declares (infra-docker's
+    `deploy-*.sh`): a declared root script is never 'a script no role points at'.
+    Empty when typology is undeclared — the exemption exists only where declared."""
+    try:
+        v = resolve_typology(cfg).get("allowed_root_scripts") or []
+    except Exception:
+        return []
+    return [str(g) for g in v] if isinstance(v, list) else [str(v)]
 
 
 def lint_external(cfg: Cfg) -> list[str]:
@@ -850,6 +1004,7 @@ def misplaced_paths(cfg) -> list[str]:
     place that decides, so `lint_root_placement` and `close` share it.
     """
     legal = legal_root_files(cfg)
+    root_scripts = _allowed_root_scripts(cfg)
     derived = cfg.get("ops", "root_files") is None
     out = []
     for f in sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard", "-z").split("\0"):
@@ -860,6 +1015,8 @@ def misplaced_paths(cfg) -> list[str]:
         name = f.rsplit("/", 1)[-1]
         if name.startswith(".") or name in legal:
             continue
+        if root_scripts and any(gmatch(f, g, cfg) for g in root_scripts):
+            continue    # a declared root entrypoint (typology allowed_root_scripts)
         if derived and not name.lower().endswith((".md", ".markdown")):
             continue
         if is_tombstone(read(cfg.root / f)):
@@ -924,6 +1081,7 @@ def lint_dir_state(cfg: Cfg) -> list[str]:
     roles = cfg.get("ops", "dir_roles", {}) or {}
     role_homes = {Path(str(cfg.path(r))).resolve() for r in cfg.paths}
     legal = legal_root_files(cfg)
+    root_scripts = _allowed_root_scripts(cfg)
     for dirpath, dirnames, filenames in os.walk(cfg.root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "__")))
         d = Path(dirpath)
@@ -942,6 +1100,8 @@ def lint_dir_state(cfg: Cfg) -> list[str]:
         name = f.rsplit("/", 1)[-1]
         if name.startswith(".") or name in legal or not name.lower().endswith((".py", ".sh", ".ps1")):
             continue
+        if root_scripts and any(gmatch(f, g, cfg) for g in root_scripts):
+            continue    # a declared root entrypoint (typology allowed_root_scripts)
         if is_tombstone(read(cfg.root / f)):
             continue    # a pointer into docs/archive is where it belongs
         if roles:
@@ -1243,6 +1403,12 @@ def lint_ci_triggers(cfg: Cfg) -> list[str]:
     if not wfdir.is_dir():
         return []
     exempt = cfg.get("ops", "ci_trigger_exempt", [])
+    if exempt is True:
+        # `ci_trigger_exempt = true` exempts the whole repo — the kernel's own ruling
+        # for a repo whose CI genuinely gates every commit (OD-2, 2026-12-23).
+        return []
+    if isinstance(exempt, str):
+        exempt = [exempt]
     out = []
     for f in sorted(wfdir.glob("*.y*ml")):
         rel = cfg.rel(f)
@@ -1372,8 +1538,10 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         out += lint_currency(cfg)     # W202: banned vocabulary outside its exemptions
         out += lint_rules(cfg)        # E213: a declared rule that can never fire
         out += lint_alternation(cfg)  # W203: the open alternation cycles
-        if isinstance(getattr(cfg, "typology", None), dict) and cfg.typology.get("enabled"):
-            out += lint_typology(cfg)
+        if isinstance(getattr(cfg, "typology", None), dict) and cfg.typology:
+            out += lint_typology_profile(cfg)   # E607/W607: declared-name checks, enabled or not
+            if cfg.typology.get("enabled"):
+                out += lint_typology(cfg)
         if cfg.get("code_budgets", "enabled", False):
             out += lint_code_budgets(cfg)
     return out

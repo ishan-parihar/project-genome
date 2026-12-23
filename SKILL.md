@@ -221,7 +221,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 
 | Module | Commands |
 |---|---|
-| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake [--write\|--full\|--compact]` `ask` `context [--path F\|[:A-B]] [--budget B] [--for N] [--index]` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` |
+| core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake [--write\|--full\|--compact]` `ask` `context [--path F\|[:A-B]] [--budget B] [--for N] [--index]` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` `state migrate` `repo-id` |
 | records | `rec recon <kw…>` `rec new ad\|rg "<title>" --recon T --orthogonal "<why>"` `rec amend ID --title --reason --body` `rec supersede ID --by ID` `rec merge IDs --into ID` `rec retire ID` `rec list [--all]` `rec show ID` `rec emit` |
 | research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` |
 | ops | `secrets` (plus the ops lint gates) |

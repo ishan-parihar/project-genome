@@ -58,3 +58,29 @@ bulk_globs = ["*.parquet", "*.pkl", "*.npz"]
 max_bytes = 5000000
 secrets = [".env:API_KEY"]               # e.g. [".env:API_KEY", "~/.config/x/token"] — scanned in diffs, never printed
 # jobs = "bin/jobs status"   # shown by `genome wake`
+# OD-2 (2026-12-23): this repo's CI genuinely gates every commit, so the whole
+# repo is exempt from W018 — the fleet keeps the check; only this file opts out.
+ci_trigger_exempt = true
+
+# P0-6 self-dogfood (2026-12-23): the kernel lints itself under the `library`
+# profile — the same 7-class doc typology every adopting repo may declare.
+# The overrides below fit the REAL layout, not an imagined one: STATE.md is an
+# append-mostly handoff that legitimately exceeds the stock 12k state budget;
+# docs/audit and docs/plans are dated files that carry no frontmatter by house
+# rule; docs/kb is the knowledge-base surface, classed evidence so the 108k
+# append-only WORKLOG is not squeezed into a structure char budget.
+[typology]
+enabled = true
+profile = "library"
+
+[typology.state]
+max_chars = 65536
+
+[typology.ephemeral]
+required_frontmatter = []
+# The kernel's own plans/audits are long-form dated records (largest measured
+# 36,576 chars, 2026-12-23); the stock 16k budget is for disposable notes.
+max_chars = 40960
+
+[typology.evidence]
+allowed_dirs = ["evidence", "benchmarks", "docs/kb"]

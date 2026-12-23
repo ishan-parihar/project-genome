@@ -105,6 +105,11 @@ include = [
     "docs/OUTLINE.md",
     "docs/PUBLISHING.md",
     "docs/kb/",  # the surfaces check_suite_counts.py audits; the sdist ships that gate
+    # TODO.md and CONTRIBUTING.md: README.md links both, and the sdist ships
+    # README.md AND the gate that checks it — measured 2026-12-23, the shipped
+    # docs_lint.py reported 2 hard D001 findings on the sdist it shipped in.
+    "TODO.md",
+    "CONTRIBUTING.md",
     "src/",
     "blueprints/",
     "references/",

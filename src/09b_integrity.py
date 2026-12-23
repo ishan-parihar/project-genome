@@ -89,7 +89,26 @@ def _run_ok(cmd, cwd: Path) -> tuple[bool, str]:
     return (r.returncode == 0, "\n       ".join(t for t in tail if t.strip()))
 
 
-APP_CACHE = ".genome/app-health.json"
+APP_CACHE = ".genome/app-health.json"   # legacy in-repo location; read as fallback only
+
+
+def app_cache_path(cfg: Cfg) -> Path:
+    """The machine-local health cache: runtime state lives OUTSIDE the repo
+    (P1-1, runtime-vs-source separation). `$XDG_CACHE_HOME/genome/health/<repo-id>.json`,
+    defaulting to `~/.cache/genome/health/`; `<repo-id>` is the canonical id from
+    `repo_id()` so two checkouts of the same origin share one verdict and two
+    different repos can never collide. Non-git/unconfigured repos still get a
+    deterministic id, so the path is always safe to write."""
+    base = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
+    return base / "genome" / "health" / f"{repo_id(cfg)}.json"
+
+
+def _read_cache_file(p: Path) -> dict:
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
 
 
 def read_app_cache(cfg: Cfg) -> dict:
@@ -105,13 +124,15 @@ def read_app_cache(cfg: Cfg) -> dict:
     A filtered lint (`--only`) named this verdict without earning it, which is why the
     writers are those two commands and not every caller of run_lint. Measured 2026-12-02:
     the writer existed and nothing called it, so wake printed "not run" forever.
+
+    Reads are DUAL-PATH (P1-1): the machine cache first, then the legacy
+    `.genome/app-health.json` inside the repo — a repo that has not run
+    `genome state migrate` yet still gets its last verdict instead of "not run".
     """
-    p = cfg.root / APP_CACHE
-    try:
-        d = json.loads(p.read_text())
-    except (OSError, ValueError):
-        return {}
-    return d if isinstance(d, dict) else {}
+    d = _read_cache_file(app_cache_path(cfg))
+    if d:
+        return d
+    return _read_cache_file(cfg.root / APP_CACHE)
 
 
 def write_app_cache(cfg: Cfg, findings: list[str], head: str) -> None:
@@ -119,7 +140,7 @@ def write_app_cache(cfg: Cfg, findings: list[str], head: str) -> None:
     warns = sum(1 for f in findings if f.startswith("W"))
     payload = {"sha": head, "ok": errs == 0, "errors": errs, "warnings": warns,
                "at": dt.datetime.now().isoformat(timespec="seconds")}
-    p = cfg.root / APP_CACHE
+    p = app_cache_path(cfg)
     p.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(p, json.dumps(payload, indent=2) + "\n")
 

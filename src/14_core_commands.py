@@ -259,7 +259,9 @@ def cmd_q(args) -> None:
                 if not (cfg.root / a).exists():
                     die(f"applied-to path does not exist: {a}")
                 r[5] = (r[5].strip("— ") + f" `{a}`").strip()
-            replace_row(p, args.id, r)
+            # Lossless splice (L10, pioneer-qf port): only status/ruling/applied
+            # cells are rewritten — the question cell keeps every byte it had.
+            replace_row_cells(p, args.id, {2: r[2], 4: r[4], 5: r[5]})
         print(f"{args.id}: {r[2]}" + ("" if r[5] not in ("", "—") else " — not yet applied to an owner (genome q apply)"))
     else:
         for r in rows(p):
@@ -267,3 +269,58 @@ def cmd_q(args) -> None:
                 print(" | ".join(r))
 
 
+
+
+def cmd_state(args) -> None:
+    """Runtime-vs-source separation (P1-1): `state migrate` is the reversible move
+    that takes runtime state out of the tracked tree.
+
+    It does three things, all recoverable: `git rm --cached` on tracked
+    `.genome/**`, `*.genome-lock`, `*.genome-tmp` and `*.pyc` files (the files stay
+    on disk — only the index forgets them), ensures `.gitignore` carries the
+    runtime block via `ignore_runtime`, and copies a legacy
+    `.genome/app-health.json` into the machine cache (`app_cache_path`) when the
+    cache does not already hold a verdict. Nothing is deleted."""
+    cfg = find_cfg()
+    if args.state_cmd == "migrate":
+        report = {"untracked": [], "ignored": [], "cache_migrated": None}
+        if is_git(cfg):
+            files = [f for f in sh(cfg.root, "git", "ls-files", "-z").split("\0") if f]
+            targets = [f for f in files if f.startswith(".genome/")
+                       or f.rsplit("/", 1)[-1].endswith((".genome-lock", ".genome-tmp", ".pyc"))]
+            for i in range(0, len(targets), 100):
+                sh(cfg.root, "git", "rm", "--cached", "--quiet", "--", *targets[i:i + 100])
+            report["untracked"] = targets
+        report["ignored"] = ignore_runtime(cfg.root)
+        legacy = cfg.root / APP_CACHE
+        newp = app_cache_path(cfg)
+        if legacy.is_file() and not newp.exists():
+            d = _read_cache_file(legacy)
+            if d:
+                newp.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(newp, json.dumps(d, indent=2) + "\n")
+                report["cache_migrated"] = str(newp)
+        if args.json:
+            jprint(report)
+            return
+        for f in report["untracked"]:
+            print(f"untracked {f}")
+        for c in report["ignored"]:
+            print(f"ignored   {c}")
+        if report["cache_migrated"]:
+            print(f"cache     {report['cache_migrated']}")
+        if not (report["untracked"] or report["ignored"] or report["cache_migrated"]):
+            print("state migrate: nothing to do — no tracked runtime files, ignores present, no legacy cache")
+
+
+def cmd_repo_id(args) -> None:
+    """The canonical repo id (P1-2, OD-3): `[federation] repo_id` override →
+    `owner/repo` parsed as text from `.git/config` → sanitized basename
+    (`kb-<slug>` for non-git KBs and kb-profiled roots). Deterministic, so it is
+    also the app-health cache filename under ~/.cache/genome/health/."""
+    cfg = find_cfg()
+    rid = repo_id(cfg)
+    if args.json:
+        jprint({"repo_id": rid, "root": str(cfg.root)})
+    else:
+        print(rid)

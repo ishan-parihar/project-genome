@@ -5384,5 +5384,132 @@ def counts_gate_reads_plan_surfaces_with_a_dated_exemption(root: Path) -> None:
     assert "dated.md" not in r.stdout, r.stdout
 
 
+@case
+def workspace_boundary_only(root: Path) -> None:
+    """[workspace] boundary_only (OD-6): a federation/workspace genome.toml binds
+    only the directory that declares it — the upward walk must NOT capture a
+    child repo (or a bare child dir) that merely lives underneath."""
+    ws = root / "ws"
+    ws.mkdir()
+    (ws / "genome.toml").write_text(
+        '[genome]\nmodules = ["core"]\nschema_version = 2\n\n[workspace]\nboundary_only = true\n')
+    # invoked AT the workspace root, it binds itself
+    out = json.loads(run(ws, "repo-id", "--json").stdout)
+    assert Path(out["root"]) == ws, out
+    # a bare child dir does NOT bind the workspace — the walk stops at the boundary
+    bare = ws / "bare"
+    bare.mkdir()
+    r = run(bare, "repo-id", ok=False)
+    assert "no genome.toml" in (r.stdout + r.stderr), r.stdout + r.stderr
+    # and the boundary is a WALL: a genome.toml ABOVE the workspace does not
+    # capture the child either — nothing below a boundary_only root binds upward
+    (root / "genome.toml").write_text('[genome]\nmodules = ["core"]\nschema_version = 2\n')
+    r = run(bare, "repo-id", ok=False)
+    assert "no genome.toml" in (r.stdout + r.stderr), r.stdout + r.stderr
+    out = json.loads(run(ws, "repo-id", "--json").stdout)
+    assert Path(out["root"]) == ws, out  # the root itself still binds itself
+    # a child repo with its OWN genome.toml binds itself, never the workspace
+    child = ws / "child"
+    child.mkdir()
+    (child / "genome.toml").write_text('[genome]\nmodules = ["core"]\nschema_version = 2\n')
+    sub = child / "sub"
+    sub.mkdir()
+    out = json.loads(run(sub, "repo-id", "--json").stdout)
+    assert Path(out["root"]) == child, out
+
+
+@case
+def repo_id_ladder(root: Path) -> None:
+    """genome repo-id (OD-3): [federation] repo_id → origin owner/repo parsed as
+    text → sanitized basename, `kb-<slug>` for non-git KBs."""
+    full_repo(root)
+    base = run(root, "repo-id").stdout.strip()
+    assert base == slug_of(root.name), (base, root.name)  # git, no origin → basename
+    git(root, "remote", "add", "origin", "git@github.com:acme/widget.git")
+    assert run(root, "repo-id").stdout.strip() == "acme-widget"
+    toml = (root / "genome.toml").read_text()
+    (root / "genome.toml").write_text(toml + '\n[federation]\nrepo_id = "My Custom Repo!"\n')
+    assert run(root, "repo-id").stdout.strip() == "my-custom-repo"
+    # a non-git knowledge base gets the kb- namespace
+    kb = root / "my-kb"
+    kb.mkdir()
+    (kb / "genome.toml").write_text('[genome]\nmodules = ["core"]\nschema_version = 2\n')
+    assert run(kb, "repo-id").stdout.strip() == "kb-my-kb"
+
+
+def slug_of(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", s.lower()).strip("-")[:60]
+
+
+@case
+def state_migrate(root: Path) -> None:
+    """genome state migrate (P1-1): untracks .genome/** + *.genome-lock/*.pyc,
+    ensures the ignore rules, and moves a legacy app-health.json into the
+    machine cache — files stay on disk, so it is reversible."""
+    full_repo(root)
+    cache = root / ".genome" / "app-health.json"
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text('{"sha": "abc123", "ok": true}\n')
+    (root / "mod.genome-lock").write_text("x")
+    (root / "pkg").mkdir()
+    (root / "pkg" / "m.pyc").write_text("x")
+    git(root, "add", "-f", ".genome", "mod.genome-lock", "pkg/m.pyc")
+    git(root, "commit", "-qm", "runtime state")
+    xdg = root / "xdg-cache"
+    run(root, "state", "migrate", env={"XDG_CACHE_HOME": str(xdg)})
+    files = subprocess.run(["git", "ls-files"], cwd=root, capture_output=True,
+                           text=True, check=True).stdout.split()
+    assert not any(".genome/" in f or f.endswith((".pyc", ".genome-lock")) for f in files), files
+    assert cache.is_file()                       # untracked, not deleted
+    assert ".genome/" in (root / ".gitignore").read_text()
+    rid = run(root, "repo-id").stdout.strip()
+    newcache = xdg / "genome" / "health" / f"{rid}.json"
+    assert newcache.is_file() and "abc123" in newcache.read_text()
+    # idempotent: a second run reports nothing to do and does not fail
+    r = run(root, "state", "migrate", env={"XDG_CACHE_HOME": str(xdg)})
+    assert "nothing to do" in r.stdout, r.stdout
+
+
+@case
+def lint_ops_wave2_codes(root: Path) -> None:
+    """E316 agent-tool residue, E317 binary bulk, E318 runtime state, E319 vendored
+    CLI drift — the wave-2 ops codes, each firing on its own defect only."""
+    full_repo(root)
+    (root / ".claude").mkdir()
+    (root / ".claude" / "settings.json").write_text("{}")
+    (root / "data").mkdir()
+    (root / "data" / "model.onnx").write_bytes(b"\x00" * 8)
+    (root / ".genome").mkdir(exist_ok=True)
+    (root / ".genome" / "state.json").write_text("{}")
+    git(root, "add", "-f", ".claude/settings.json", "data/model.onnx", ".genome/state.json")
+    git(root, "commit", "-qm", "residue and bloat")
+    out = run(root, "lint", "--code", "E316", "E317", "E318", ok=False).stdout
+    assert "E316 .claude/settings.json" in out, out
+    assert "E317 data/model.onnx" in out, out
+    assert "E318 .genome/state.json" in out, out
+    # the declared exempts silence E316/E317 (E318 has no exempt — runtime state is never legit)
+    toml = (root / "genome.toml").read_text()
+    (root / "genome.toml").write_text(toml.replace(
+        'max_bytes = 5000000',
+        'max_bytes = 5000000\nbulk_allow = ["data/model.onnx"]\nagent_residue_exempt = [".claude/*"]'))
+    out = run(root, "lint", "--code", "E316", "E317", "E318", ok=False).stdout
+    assert "E316" not in out and "E317" not in out and "E318 .genome/state.json" in out, out
+    # E319: a vendored scripts/genome whose VERSION is ledgered but whose bytes are not
+    (root / "scripts").mkdir(exist_ok=True)
+    (root / "scripts" / "genome").write_text('#!/usr/bin/env python3\nVERSION = "2099.01.01-1"\n')
+    ledger = root / "ledger.txt"
+    ledger.write_text("2099.01.01-1 deadbeef\n")
+    git(root, "add", "-f", "scripts/genome")
+    git(root, "commit", "-qm", "vendored cli")
+    out = run(root, "lint", "--code", "E319", ok=False,
+              env={"GENOME_LEDGER": str(ledger)}).stdout
+    assert "E319 scripts/genome" in out, out
+    # a declared local patch silences E319
+    t = (root / "genome.toml").read_text()
+    (root / "genome.toml").write_text(t.replace("[core]", '[core]\nvendored_cli_patch = "local fix"', 1))
+    out = run(root, "lint", "--code", "E319", env={"GENOME_LEDGER": str(ledger)}).stdout
+    assert "E319" not in out, out
+
+
 if __name__ == "__main__":
     main()

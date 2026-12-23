@@ -145,6 +145,9 @@ def main() -> None:
     s = add("upgrade", cmd_upgrade, "compare this repo's CLI with the skill's copy; --apply swaps it in")
     s.add_argument("--apply", action="store_true"); s.add_argument("--accept-patch-loss", action="store_true")
     add("migrate", cmd_migrate, "bring genome.toml to this CLI's schema_version")
+    s = add("state", cmd_state, "runtime state: `migrate` untracks .genome/ files, ignores them, moves the health cache out of the repo")
+    s.add_argument("state_cmd", choices=["migrate"])
+    add("repo-id", cmd_repo_id, "this repo's canonical id: [federation] repo_id → origin owner/repo → basename/kb-<slug>")
     s = add("close", cmd_close, "iteration close: emit, lint, secrets, gate, named paths")
     s.add_argument("--no-gate", action="store_true")
     s.add_argument("--allow-unapplied", action="store_true", dest="allow_unapplied",

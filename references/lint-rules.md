@@ -53,7 +53,7 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | W015 | a directory holds more than `ops.max_flat_files` files and has no `README.md` / `INDEX.md` | write the index that says what belongs here, or split it into sub-directories |
 | W016 | two living docs answer the same question: matching H1 words, or `>= ops.doc_dup_threshold` shared section headings | keep one owner and link the other; `ops.dir_roles` may name the survivor |
 | W017 | a script or a top-level directory that no role points at (`ops.dir_roles` is declared) | `genome place --file <path>` names the canonical home, or add it to `ops.root_files` / `ops.dir_roles` |
-| W018 | a `.github/workflows/*` file auto-fires on `push` to branches, `pull_request*`, `schedule` or `merge_group` | keep `v*` tags + `workflow_dispatch` (operator-caused triggers only), or exempt the file via `ops.ci_trigger_exempt` |
+| W018 | a `.github/workflows/*` file auto-fires on `push` to branches, `pull_request*`, `schedule` or `merge_group` | keep `v*` tags + `workflow_dispatch` (operator-caused triggers only), exempt the file via `ops.ci_trigger_exempt`, or set `ops.ci_trigger_exempt = true` when the repo's CI genuinely gates every commit |
 | W00A | `core.pointer_ignore` names a path that exists in this repo — a suppression that suppresses nothing | remove the entry, or give it an inline `#` reason if the suppression is deliberate |
 | W00B | `core.pointer_ignore` names a glob or file whose directory exists but which matches nothing | fix the glob, or give it an inline `#` reason if "not in this repo" is the point |
 | E211 | a declared `[hooks.<cmd>]` corpus resolves to no file (or declares none) | fix the corpus path/glob/`role:` reference — a hook that cannot inject is a control an agent believes it has |
@@ -106,6 +106,10 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E308 | a directory whose NAME is illegal: it matches `ops.dir_name_patterns`, or two under one parent normalize to one name (`PHANTOM` / `phantom`, `Docs` / `docs`) | rename or merge them, or list the name in `ops.dir_name_exempt` |
 | E309 | a file git tracks AND `.gitignore` ignores at the same time — tracking wins, so the ignore rule applies to nothing | `git rm --cached <file>` (keeps the file, ends the contradiction) |
 | E310 | a `.env` or sensitive-dictionary file is tracked, staged, or sitting unignored on disk (`.env.example`/`.sample`/`.template` and `sensitive.example_exemptions` are exempt; non-git dirs are skipped) | `git rm --cached <file>` + add it to `.gitignore`; rotate the secret if it was ever committed or pushed |
+| E316 | agent-tool residue tracked in git: `.claude/`, `.omo/`, `.cortexkit/`, `.scratch/`, `.wrangler/`, `.continue/`, `.cursor/`, `.serena/`, `.memsearch/`, `.jcode-scratch/`, `.freebuff/`, `.contexty/`, `.aider*`, `.token-savior-cache.json` | `git rm --cached` + `.gitignore`, or list the path in `ops.agent_residue_exempt` |
+| E317 | binary/audit bloat tracked in git that `ops.bulk_globs`/`max_bytes` miss: `*.parquet *.pkl *.npz *.onnx *.ex5 *.ex4 *.h5`, or a file over `ops.max_bytes` inside `audit/`/`ops_audit/`/`visual-audit/` | `git rm --cached` + `.gitignore`, or `ops.bulk_allow` with a reason |
+| E318 | runtime state tracked in git: `.genome/**`, `*.genome-lock`, `*.genome-tmp`, `*.pyc` | `genome state migrate` (untracks + ignores, files stay on disk) |
+| E319 | vendored `scripts/genome`/`bin/genome` declares a `VERSION` that is in the release ledger but whose bytes do not match that release's checksum, with no `[core] vendored_cli_patch` declared | `genome upgrade --apply`, restore the released bytes, or declare the patch in `genome.toml` |
 
 ## agents
 
@@ -234,3 +238,5 @@ caps polyglot source size. Severity follows each class's `budget_mode` /
 | W604 | a directory holds more flat docs than its class's `max_flat_files` | `genome categorize --dir <dir>` groups them into buckets + INDEX.md |
 | W605 | an ephemeral doc is past its grace/TTL with 0 live inbound links | `genome archive --apply` |
 | W606 | more than one competing state doc exists | keep one canonical state doc; archive or consolidate the rest |
+| E607 | `[typology] profile` names a profile that does not exist — it silently fell back to `minimal` | fix the spelling; known profiles are in `references/typology.md` |
+| W607 | `[typology] enabled = true` with no `profile` — the implicit `minimal` profile applies | declare `profile = "..."` so the choice is explicit |

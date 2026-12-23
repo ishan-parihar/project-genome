@@ -2,7 +2,8 @@
 
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
-            "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets"}  # commands with a --json form
+            "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
+            "repo-id", "state"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
            "objective", "dept")   # objective/dept are schema_version=3 opt-ins; no profile enables them
 PROFILES = {
@@ -115,7 +116,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.23-3"
+VERSION = "2026.12.23-6"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -257,7 +258,12 @@ SEED_SECTIONS = {
 CONFIG_KEYS = {
     "genome": {"modules", "schema_version"},
     "card": {"intent", "architecture", "operate", "decisions", "status", "offer", "purpose", "privacy", "components", "status_into"},
-    "federation": {"repos", "cache", "status_into", "exclude", "parent", "allow_external_refs"},
+    "federation": {"repos", "cache", "status_into", "exclude", "parent", "allow_external_refs", "repo_id"},
+    # `workspace` marks a genome.toml that is a federation/workspace ROOT, not a
+    # repo: `boundary_only = true` keeps the upward `find_cfg` walk from binding a
+    # child directory to it (OD-6 — a workspace config must never hijack a repo
+    # that simply lives underneath it).
+    "workspace": {"boundary_only"},
     "relations": {"external_ns", "external"},
     "index": {"embed"},
     "drift": {"mode", "paths", "warn_until"},
@@ -277,7 +283,7 @@ CONFIG_KEYS = {
             "library_pages", "gates_present", "coverage_exempt", "coverage_label",
             "alternation_rd_quota", "alternation_max_rd_streak", "alternation_cycles",
             "alternation_settlement", "currency_terms", "currency_scope", "currency_exempt",
-            "frozen_globs", "ci_trigger_exempt"},
+            "frozen_globs", "ci_trigger_exempt", "agent_residue_exempt"},
     # `app` is the language-agnostic application/system-integrity declaration. A repo
     # writes what its toolchain IS (python, cargo, npm...) and genome runs the check
     # that toolchain defines, instead of the operator hand-writing one shell string

@@ -17,6 +17,9 @@ Modules (declared in genome.toml `[genome] modules = [...]`; core is always on):
   ops       housekeeping gates: ownership map, links, unreachable code, tracked
             bulk, secret scan, running-job guard
   agents    per-workflow boards with claims, the agent feed (mentions inbox)
+  outline   the derived structural zone in AGENTS.md, sha-gated against drift
+  integrity application/system integrity: declared build/test/lint phases,
+            install-script checks, typology lint (E601+), auto-archive, code budgets
 
 Profiles (`genome init --profile`): software = core,records,integrity ·
 research = core,records,research,ops,integrity · team = core,records,agents ·
@@ -57,7 +60,8 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
-            "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets"}  # commands with a --json form
+            "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
+            "repo-id", "state"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
            "objective", "dept")   # objective/dept are schema_version=3 opt-ins; no profile enables them
 PROFILES = {
@@ -170,7 +174,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.23-3"
+VERSION = "2026.12.23-6"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -312,7 +316,12 @@ SEED_SECTIONS = {
 CONFIG_KEYS = {
     "genome": {"modules", "schema_version"},
     "card": {"intent", "architecture", "operate", "decisions", "status", "offer", "purpose", "privacy", "components", "status_into"},
-    "federation": {"repos", "cache", "status_into", "exclude", "parent", "allow_external_refs"},
+    "federation": {"repos", "cache", "status_into", "exclude", "parent", "allow_external_refs", "repo_id"},
+    # `workspace` marks a genome.toml that is a federation/workspace ROOT, not a
+    # repo: `boundary_only = true` keeps the upward `find_cfg` walk from binding a
+    # child directory to it (OD-6 — a workspace config must never hijack a repo
+    # that simply lives underneath it).
+    "workspace": {"boundary_only"},
     "relations": {"external_ns", "external"},
     "index": {"embed"},
     "drift": {"mode", "paths", "warn_until"},
@@ -332,7 +341,7 @@ CONFIG_KEYS = {
             "library_pages", "gates_present", "coverage_exempt", "coverage_label",
             "alternation_rd_quota", "alternation_max_rd_streak", "alternation_cycles",
             "alternation_settlement", "currency_terms", "currency_scope", "currency_exempt",
-            "frozen_globs", "ci_trigger_exempt"},
+            "frozen_globs", "ci_trigger_exempt", "agent_residue_exempt"},
     # `app` is the language-agnostic application/system-integrity declaration. A repo
     # writes what its toolchain IS (python, cargo, npm...) and genome runs the check
     # that toolchain defines, instead of the operator hand-writing one shell string
@@ -641,14 +650,29 @@ def deep_merge(base: dict, more: dict) -> dict:
     return base
 
 
+def _boundary_only(data: dict) -> bool:
+    ws = data.get("workspace")
+    return isinstance(ws, dict) and ws.get("boundary_only") is True
+
+
 def find_cfg(start: Path | None = None) -> Cfg:
     p = (start or Path.cwd()).resolve()
+    home = p if p.is_dir() else p.parent  # the dir whose config may bind; a file start binds its parent
+    boundary = False
     for cand in [p, *p.parents]:
         for name, legacy in (("genome.toml", False), ("kb.toml", True)):
             f = cand / name
             if f.is_file():
                 try:
                     data = tomllib.loads(f.read_text())
+                    # [workspace] boundary_only: this genome.toml is a federation/workspace
+                    # ROOT, not a repo. It still binds the directory that declares it; below
+                    # that dir the upward walk must NOT capture a child repo that merely lives
+                    # underneath — and the boundary is a wall, so the walk stops here rather
+                    # than binding the child to a config above the workspace (OD-6).
+                    if cand != home and _boundary_only(data):
+                        boundary = True
+                        break
                     # genome/kinds/*.toml (a blueprint's copy, or hand-written) deep-merge in name order, so an
                     # extension adds a relation to a base kind without restating it; genome.toml merges last and wins
                     layered: dict = {"kinds": {}, "views": {}}
@@ -664,6 +688,8 @@ def find_cfg(start: Path | None = None) -> Cfg:
                     return Cfg(cand, data, legacy)
                 except tomllib.TOMLDecodeError as e:
                     die(f"{f}: {e}")
+        if boundary:
+            break
     die("no genome.toml upward of cwd — run `genome init` at the project root")
 
 
@@ -693,6 +719,110 @@ def parent_cfg(cfg: Cfg):
                 except (tomllib.TOMLDecodeError, OSError):
                     return None
     return None
+
+
+# ---------------------------------------------------------------- canonical repo id (P1-2, OD-3)
+#
+# One deterministic ladder, matching memory-wire's BANK_IDENTITY.md so a genome
+# repo-id and a memory bank-id name the same repository the same way:
+#   1. [federation] repo_id  — the operator's explicit override, always wins
+#   2. origin owner/repo     — parsed as TEXT from .git/config, never a subprocess
+#   3. sanitized basename    — `kb-<slug>` for non-git KBs and kb-profiled roots
+# The result is reused as the app-health cache filename under ~/.cache/genome/.
+
+def _git_config_paths(root: Path) -> list[Path]:
+    """Candidate `config` files for this checkout: `.git/config` for a normal repo,
+    the resolved gitdir's config for a worktree/submodule (`.git` is a `gitdir:` file),
+    and its `commondir` config when the gitdir is a linked worktree's own dir."""
+    g = root / ".git"
+    if g.is_dir():
+        return [g / "config"]
+    if not g.is_file():
+        return []
+    try:
+        text = g.read_text(errors="replace")
+    except OSError:
+        return []
+    m = re.search(r"^gitdir:\s*(\S+)\s*$", text, re.M)
+    if not m:
+        return []
+    gd = Path(m.group(1))
+    if not gd.is_absolute():
+        gd = root / gd
+    try:
+        gd = gd.resolve()
+    except OSError:
+        return []
+    out = [gd / "config"]
+    try:
+        common = (gd / "commondir").read_text(errors="replace").strip()
+    except OSError:
+        common = ""
+    if common:
+        cd = Path(common)
+        if not cd.is_absolute():
+            cd = gd / cd
+        out.append(cd / "config")
+    return out
+
+
+def _origin_owner_repo(root: Path) -> str | None:
+    """`owner/repo` from the `origin` remote's url, parsed as text — no subprocess.
+    Handles https/ssh/scp-like urls (`git@host:owner/repo.git`); a local-path or
+    missing remote yields None so the ladder falls through to the basename."""
+    for cfgp in _git_config_paths(root):
+        try:
+            text = cfgp.read_text(errors="replace")
+        except OSError:
+            continue
+        m = re.search(r'(?ms)^\[remote\s+"origin"\](.*?)(?=^\[|\Z)', text)
+        if not m:
+            continue
+        u = re.search(r'(?m)^\s*url\s*=\s*"?([^"\n]+?)"?\s*$', m.group(1))
+        if not u:
+            continue
+        url = u.group(1).strip()
+        # scp-like `git@host:owner/repo` -> `git@host/owner/repo` so one split works
+        if re.match(r"^[\w.-]+@[\w.-]+:", url):
+            url = re.sub(r"^([\w.-]+@[\w.-]+):", r"\1/", url)
+        # strip scheme+authority for http(s)/ssh/file urls; a bare local path has
+        # no authority and must NOT be mistaken for owner/repo
+        if "://" in url:
+            url = url.split("://", 1)[1]
+            url = url.split("/", 1)[1] if "/" in url else ""
+        else:
+            # no scheme: only scp-like (handled above) carries a host; anything else
+            # (`/home/x/repo`, `../sibling`) is a local path -> no owner/repo
+            if not re.match(r"^[\w.-]+@", url):
+                return None
+            url = url.split("/", 1)[1] if "/" in url else ""
+        path = re.sub(r"\.git/?$", "", url.split("?", 1)[0].split("#", 1)[0]).strip("/")
+        segs = [s for s in path.split("/") if s]
+        if len(segs) >= 2:
+            return f"{segs[-2]}-{segs[-1]}"
+        return None
+    return None
+
+
+def repo_id(cfg: Cfg) -> str:
+    """The canonical repo id (see ladder above). Deterministic: same checkout,
+    same id, on every machine — which is what makes it safe as a cache filename."""
+    v = cfg.get("federation", "repo_id")
+    if isinstance(v, str) and v.strip():
+        s = slugify(v.strip())
+        if s:
+            return s
+    oid = _origin_owner_repo(cfg.root)
+    if oid:
+        return slugify(oid)
+    base = slugify(cfg.root.name) or "repo"
+    # non-git knowledge bases and kb-profiled roots get the `kb-` namespace so a
+    # vault never collides with a code repo of the same basename
+    prof = str((cfg.typology or {}).get("profile") or "")
+    g = cfg.root / ".git"
+    if not (g.is_dir() or g.is_file()) or prof == "kb-vault":
+        return f"kb-{base}"
+    return base
 
 
 # ---------------------------------------------------------------- tables
@@ -771,12 +901,47 @@ def fmt_row(row: list[str]) -> str:
 
 
 def replace_row(path: Path, rid: str, new: list[str]) -> bool:
+    """LOSSY: reformats the WHOLE row through fmt_row — cells the caller did not
+    touch are rewritten (whitespace normalised, escaping re-applied). For register
+    writes prefer replace_row_cells, which splices only the named cells (L10)."""
     lines = read(path).splitlines()
     for i, ln in enumerate(lines):
         if ln.lstrip().startswith("|") and not is_sep(ln) and cells(ln)[0] == rid:
             lines[i] = fmt_row(new)
             atomic_write(path, "\n".join(lines) + "\n")
             return True
+    return False
+
+
+def replace_row_cells(path: Path, rid: str, changes: dict[int, str]) -> bool:
+    """Change ONLY the named cells, splicing the raw line so every other byte survives.
+
+    This is the lossless path (pioneer-qf fork port, kernel wave-2 2026-12-23; L10).
+    A register row is law; a write that silently deletes text from a cell the caller
+    did not touch is the worst defect in the set, and reformatting the whole row to
+    change one cell is how it happens.
+    """
+    lines = read(path).splitlines()
+    for i, ln in enumerate(lines):
+        if not (ln.lstrip().startswith("|") and not is_sep(ln)):
+            continue
+        # Split on UNESCAPED pipes only — a `\|` inside a cell (e.g. a question
+        # written as "a | b") is content, and a naive split("|") shifts every
+        # later index so the ruling lands in the wrong segment (redteam2 R3).
+        parts = re.split(r"(?<!\\)\|", ln)
+        if len(parts) < 3 or parts[1].strip() != rid:
+            continue
+        for idx, val in changes.items():
+            k = idx + 1                      # parts[0] is the text before the first pipe
+            if k >= len(parts) - 1:
+                die(f"cell {idx} is outside row {rid} ({len(parts) - 2} cells)")
+            # The WRITTEN cell gets fmt_row's per-cell normalisation — pipes escaped,
+            # newlines folded — or a ruling like "yes\nno | maybe" splits the row it
+            # is written into (redteam2 R3). Untouched cells keep every byte.
+            parts[k] = " " + re.sub(r"(?<!\\)\|", r"\|", " ".join(str(val).split("\n"))) + " "
+        lines[i] = "|".join(parts)
+        atomic_write(path, "\n".join(lines) + "\n")
+        return True
     return False
 
 
@@ -3089,12 +3254,22 @@ def lint_ops(cfg: Cfg) -> list[str]:
         tok = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 
         def refs(p: str) -> set[str]:
-            return {c for t in set(tok.findall(read(cfg.root / p))) for c in by_stem.get(t, ())}
+            # Two passes (pioneer-qf kernel fix, ported 2026-12-23): exact identifier
+            # tokens first, then the file's full basename stem as a substring — a
+            # hyphenated module (`my-tool.py`) is never a token, so its stem can only
+            # be found by text, and an E304 false positive is a file archived while
+            # still live.
+            text = read(cfg.root / p)
+            out = {c for t in set(tok.findall(text)) for c in by_stem.get(t, ())}
+            for stem, paths in by_stem.items():
+                if stem and stem in text:
+                    out |= set(paths)
+            return out
 
         live = live_surfaces(cfg, files)
         seen: set[str] = set()
         todo: set[str] = set(live) & set(code)
-        todo |= set().union(*(refs(r) for r in live)) if live else set()
+        todo |= set().union(*(refs(r) for r in live if (cfg.root / r).is_file())) if live else set()
         while todo:
             f = todo.pop()
             if f not in seen:
@@ -3119,7 +3294,151 @@ def lint_ops(cfg: Cfg) -> list[str]:
                 continue
             if sz > big:
                 out.append(f"E305 {f} is {sz / 1e6:.1f} MB > {big / 1e6:.0f} MB and not in ops.bulk_allow")
+    out += lint_agent_residue(cfg)
+    out += lint_binary_bloat(cfg)
+    out += lint_runtime_state(cfg)
+    out += lint_vendored_cli(cfg)
     return out
+
+
+# E316: agent-tool residue — the scratch/state dirs coding agents leave behind.
+# A tracked `.claude/` or `.serena/` is machine-local state committed as if it
+# were project truth; the fix is always `git rm --cached` + .gitignore, with
+# `ops.agent_residue_exempt` for a dir a repo deliberately tracks.
+_AGENT_RESIDUE_DIRS = frozenset((".claude", ".omo", ".cortexkit", ".scratch", ".wrangler",
+                                 ".continue", ".cursor", ".serena", ".memsearch",
+                                 ".jcode-scratch", ".freebuff", ".contexty"))
+_AGENT_RESIDUE_FILES = frozenset((".token-savior-cache.json",))
+_AGENT_RESIDUE_PREFIXES = (".aider",)
+
+
+def _agent_residue(rel: str) -> bool:
+    parts = rel.split("/")
+    base = parts[-1]
+    if base in _AGENT_RESIDUE_FILES or base.startswith(_AGENT_RESIDUE_PREFIXES):
+        return True
+    return any(seg in _AGENT_RESIDUE_DIRS or seg.startswith(_AGENT_RESIDUE_PREFIXES)
+               for seg in parts[:-1])
+
+
+def lint_agent_residue(cfg: Cfg) -> list[str]:
+    """E316: tracked agent-tool residue. Git-tracked only — in a non-git tree
+    nothing is 'tracked', and a scratch dir on disk is not yet a defect."""
+    if not is_git(cfg):
+        return []
+    exempt = cfg.get("ops", "agent_residue_exempt", [])
+    if isinstance(exempt, str):
+        exempt = [exempt]
+    out = []
+    for f in tracked(cfg):
+        if not _agent_residue(f):
+            continue
+        if any(gmatch(f, g, cfg) for g in exempt):
+            continue
+        out.append(f"E316 {f} is agent-tool residue tracked in git — `git rm --cached` it "
+                   f"and ignore it, or declare the path in ops.agent_residue_exempt")
+    return out
+
+
+# E317: binary/audit bloat the configured bulk_globs do not name. Two nets beyond
+# E305: the extended binary extensions (parquet/pkl/npz were already coverable via
+# ops.bulk_globs — onnx/ex5/ex4/h5 are the ones no repo remembers to declare) and
+# dump directories whose CONTENTS are individually small but collectively a dump.
+_E317_BINARY_EXTS = frozenset((".parquet", ".pkl", ".npz", ".onnx", ".ex5", ".ex4", ".h5"))
+_E317_DUMP_DIRS = frozenset(("audit", "ops_audit", "visual-audit"))
+
+
+def lint_binary_bloat(cfg: Cfg) -> list[str]:
+    """E317: regenerable bulk tracked in git that ops.bulk_globs/max_bytes miss.
+    `ops.bulk_allow` exempts a sanctioned path exactly as it does for E305."""
+    big = int(cfg.get("ops", "max_bytes", 0) or 0)
+    allow = set(cfg.get("ops", "bulk_allow", []))
+    out = []
+    for f in tracked(cfg):
+        if f in allow or any(gmatch(f, g, cfg) for g in allow):
+            continue
+        if Path(f).suffix.lower() in _E317_BINARY_EXTS:
+            out.append(f"E317 {f} is a tracked binary bulk file ({Path(f).suffix}) — "
+                       f"`git rm --cached` + .gitignore, or ops.bulk_allow with a reason")
+            continue
+        if big and any(seg in _E317_DUMP_DIRS for seg in f.split("/")[:-1]):
+            try:
+                sz = (cfg.root / f).stat().st_size
+            except OSError:
+                continue
+            if sz > big:
+                out.append(f"E317 {f} is {sz / 1e6:.1f} MB inside a dump directory "
+                           f"(> ops.max_bytes) — `git rm --cached` + .gitignore")
+    return out
+
+
+# E318: runtime state committed as source. `.genome/` is the tool's own state
+# dir, `*.genome-lock`/`*.genome-tmp` are its atomic-write litter, `*.pyc` is
+# interpreter cache — none of it is ever project truth.
+def lint_runtime_state(cfg: Cfg) -> list[str]:
+    """E318: tracked runtime-state files. Git-tracked only, like E316."""
+    if not is_git(cfg):
+        return []
+    out = []
+    for f in tracked(cfg):
+        base = f.rsplit("/", 1)[-1]
+        if f.startswith(".genome/") or base.endswith((".genome-lock", ".genome-tmp", ".pyc")):
+            out.append(f"E318 {f} is runtime state tracked in git — `git rm --cached` it "
+                       f"and ignore it (`genome state migrate` does both)")
+    return out
+
+
+# E319: a vendored CLI whose bytes are not the release it claims. `scripts/genome`
+# or `bin/genome` declares `VERSION = "..."`; if that version is in the release
+# ledger but the file's sha256 is not that release's checksum — and no
+# `[core] vendored_cli_patch` declaration explains the delta — the copy is stale
+# or hand-edited and every lint it runs is against unknown code.
+def lint_vendored_cli(cfg: Cfg) -> list[str]:
+    """E319: vendored `scripts/genome`/`bin/genome` checksum vs `scripts/releases.txt`.
+    A version NOT in the ledger is skipped — an unreleased/local stamp has nothing
+    to compare against (that is `installs verify`'s question, not lint's)."""
+    ledger = _release_ledger()
+    if not ledger:
+        return []
+    out = []
+    for rel in ("scripts/genome", "bin/genome"):
+        p = cfg.root / rel
+        if not p.is_file():
+            continue
+        try:
+            head = p.read_text(errors="replace")[:8192]
+        except OSError:
+            continue
+        m = re.search(r'^VERSION = "([^"]+)"', head, re.M)
+        if not m:
+            continue  # a launcher stub (bin/genome wrapper) declares no version
+        ver = m.group(1)
+        known = ledger.get(ver, "")
+        if not known:
+            continue
+        try:
+            sha = hashlib.sha256(p.read_bytes()).hexdigest()
+        except OSError:
+            continue
+        if sha.startswith(known):
+            continue
+        if _declares_local_patch(cfg.root):
+            continue
+        out.append(f"E319 {rel} claims VERSION {ver} but its bytes differ from the release "
+                   f"ledger and no [core] vendored_cli_patch is declared — `genome upgrade "
+                   f"--apply`, restore the released bytes, or declare the patch")
+    return out
+
+
+def _allowed_root_scripts(cfg: Cfg) -> list[str]:
+    """Root-entrypoint globs the typology profile declares (infra-docker's
+    `deploy-*.sh`): a declared root script is never 'a script no role points at'.
+    Empty when typology is undeclared — the exemption exists only where declared."""
+    try:
+        v = resolve_typology(cfg).get("allowed_root_scripts") or []
+    except Exception:
+        return []
+    return [str(g) for g in v] if isinstance(v, list) else [str(v)]
 
 
 def lint_external(cfg: Cfg) -> list[str]:
@@ -3330,6 +3649,7 @@ def misplaced_paths(cfg) -> list[str]:
     place that decides, so `lint_root_placement` and `close` share it.
     """
     legal = legal_root_files(cfg)
+    root_scripts = _allowed_root_scripts(cfg)
     derived = cfg.get("ops", "root_files") is None
     out = []
     for f in sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard", "-z").split("\0"):
@@ -3340,6 +3660,8 @@ def misplaced_paths(cfg) -> list[str]:
         name = f.rsplit("/", 1)[-1]
         if name.startswith(".") or name in legal:
             continue
+        if root_scripts and any(gmatch(f, g, cfg) for g in root_scripts):
+            continue    # a declared root entrypoint (typology allowed_root_scripts)
         if derived and not name.lower().endswith((".md", ".markdown")):
             continue
         if is_tombstone(read(cfg.root / f)):
@@ -3404,6 +3726,7 @@ def lint_dir_state(cfg: Cfg) -> list[str]:
     roles = cfg.get("ops", "dir_roles", {}) or {}
     role_homes = {Path(str(cfg.path(r))).resolve() for r in cfg.paths}
     legal = legal_root_files(cfg)
+    root_scripts = _allowed_root_scripts(cfg)
     for dirpath, dirnames, filenames in os.walk(cfg.root):
         dirnames[:] = sorted(d for d in dirnames if not d.startswith((".", "__")))
         d = Path(dirpath)
@@ -3422,6 +3745,8 @@ def lint_dir_state(cfg: Cfg) -> list[str]:
         name = f.rsplit("/", 1)[-1]
         if name.startswith(".") or name in legal or not name.lower().endswith((".py", ".sh", ".ps1")):
             continue
+        if root_scripts and any(gmatch(f, g, cfg) for g in root_scripts):
+            continue    # a declared root entrypoint (typology allowed_root_scripts)
         if is_tombstone(read(cfg.root / f)):
             continue    # a pointer into docs/archive is where it belongs
         if roles:
@@ -3723,6 +4048,12 @@ def lint_ci_triggers(cfg: Cfg) -> list[str]:
     if not wfdir.is_dir():
         return []
     exempt = cfg.get("ops", "ci_trigger_exempt", [])
+    if exempt is True:
+        # `ci_trigger_exempt = true` exempts the whole repo — the kernel's own ruling
+        # for a repo whose CI genuinely gates every commit (OD-2, 2026-12-23).
+        return []
+    if isinstance(exempt, str):
+        exempt = [exempt]
     out = []
     for f in sorted(wfdir.glob("*.y*ml")):
         rel = cfg.rel(f)
@@ -3852,8 +4183,10 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         out += lint_currency(cfg)     # W202: banned vocabulary outside its exemptions
         out += lint_rules(cfg)        # E213: a declared rule that can never fire
         out += lint_alternation(cfg)  # W203: the open alternation cycles
-        if isinstance(getattr(cfg, "typology", None), dict) and cfg.typology.get("enabled"):
-            out += lint_typology(cfg)
+        if isinstance(getattr(cfg, "typology", None), dict) and cfg.typology:
+            out += lint_typology_profile(cfg)   # E607/W607: declared-name checks, enabled or not
+            if cfg.typology.get("enabled"):
+                out += lint_typology(cfg)
         if cfg.get("code_budgets", "enabled", False):
             out += lint_code_budgets(cfg)
     return out
@@ -4076,7 +4409,26 @@ def _run_ok(cmd, cwd: Path) -> tuple[bool, str]:
     return (r.returncode == 0, "\n       ".join(t for t in tail if t.strip()))
 
 
-APP_CACHE = ".genome/app-health.json"
+APP_CACHE = ".genome/app-health.json"   # legacy in-repo location; read as fallback only
+
+
+def app_cache_path(cfg: Cfg) -> Path:
+    """The machine-local health cache: runtime state lives OUTSIDE the repo
+    (P1-1, runtime-vs-source separation). `$XDG_CACHE_HOME/genome/health/<repo-id>.json`,
+    defaulting to `~/.cache/genome/health/`; `<repo-id>` is the canonical id from
+    `repo_id()` so two checkouts of the same origin share one verdict and two
+    different repos can never collide. Non-git/unconfigured repos still get a
+    deterministic id, so the path is always safe to write."""
+    base = Path(os.environ.get("XDG_CACHE_HOME") or "~/.cache").expanduser()
+    return base / "genome" / "health" / f"{repo_id(cfg)}.json"
+
+
+def _read_cache_file(p: Path) -> dict:
+    try:
+        d = json.loads(p.read_text())
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
 
 
 def read_app_cache(cfg: Cfg) -> dict:
@@ -4092,13 +4444,15 @@ def read_app_cache(cfg: Cfg) -> dict:
     A filtered lint (`--only`) named this verdict without earning it, which is why the
     writers are those two commands and not every caller of run_lint. Measured 2026-12-02:
     the writer existed and nothing called it, so wake printed "not run" forever.
+
+    Reads are DUAL-PATH (P1-1): the machine cache first, then the legacy
+    `.genome/app-health.json` inside the repo — a repo that has not run
+    `genome state migrate` yet still gets its last verdict instead of "not run".
     """
-    p = cfg.root / APP_CACHE
-    try:
-        d = json.loads(p.read_text())
-    except (OSError, ValueError):
-        return {}
-    return d if isinstance(d, dict) else {}
+    d = _read_cache_file(app_cache_path(cfg))
+    if d:
+        return d
+    return _read_cache_file(cfg.root / APP_CACHE)
 
 
 def write_app_cache(cfg: Cfg, findings: list[str], head: str) -> None:
@@ -4106,7 +4460,7 @@ def write_app_cache(cfg: Cfg, findings: list[str], head: str) -> None:
     warns = sum(1 for f in findings if f.startswith("W"))
     payload = {"sha": head, "ok": errs == 0, "errors": errs, "warnings": warns,
                "at": dt.datetime.now().isoformat(timespec="seconds")}
-    p = cfg.root / APP_CACHE
+    p = app_cache_path(cfg)
     p.parent.mkdir(parents=True, exist_ok=True)
     atomic_write(p, json.dumps(payload, indent=2) + "\n")
 
@@ -4455,6 +4809,10 @@ REMEDIATION: dict[str, str] = {
 
     # -- G: the defect is in the repo's plumbing or in the code itself.
     "E305": "G",   # regenerable bulk / an oversized file is tracked in git
+    "E316": "G",   # agent-tool residue tracked in git — untrack + ignore (or exempt)
+    "E317": "X",   # binary/audit bloat tracked in git — a size judgement about what history to drop
+    "E318": "G",   # runtime state (.genome/, *.pyc, *.genome-lock) tracked in git — `genome state migrate`
+    "E319": "G",   # vendored CLI bytes differ from its claimed release — upgrade or declare the patch
     "E309": "G",   # a file is tracked AND ignored at the same time
     "E310": "X",   # sensitive file tracked, staged, or unignored on disk
     "E315": "X",   # compiled doc refused to inline sensitive or git-ignored file
@@ -4467,6 +4825,8 @@ REMEDIATION: dict[str, str] = {
     "W604": "A",   # directory exceeds typology max_flat_files
     "W605": "A",   # ephemeral doc past grace/TTL ready for `genome archive`
     "W606": "A",   # multiple competing state docs
+    "E607": "H",   # [typology] profile name unknown — fell back to minimal; fix the spelling
+    "W607": "T",   # typology enabled with no declared profile — name it explicitly
     "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
     "E307": "G",   # a tracked symlink points out of the repo
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation
@@ -6186,7 +6546,9 @@ def cmd_q(args) -> None:
                 if not (cfg.root / a).exists():
                     die(f"applied-to path does not exist: {a}")
                 r[5] = (r[5].strip("— ") + f" `{a}`").strip()
-            replace_row(p, args.id, r)
+            # Lossless splice (L10, pioneer-qf port): only status/ruling/applied
+            # cells are rewritten — the question cell keeps every byte it had.
+            replace_row_cells(p, args.id, {2: r[2], 4: r[4], 5: r[5]})
         print(f"{args.id}: {r[2]}" + ("" if r[5] not in ("", "—") else " — not yet applied to an owner (genome q apply)"))
     else:
         for r in rows(p):
@@ -6194,6 +6556,61 @@ def cmd_q(args) -> None:
                 print(" | ".join(r))
 
 
+
+
+def cmd_state(args) -> None:
+    """Runtime-vs-source separation (P1-1): `state migrate` is the reversible move
+    that takes runtime state out of the tracked tree.
+
+    It does three things, all recoverable: `git rm --cached` on tracked
+    `.genome/**`, `*.genome-lock`, `*.genome-tmp` and `*.pyc` files (the files stay
+    on disk — only the index forgets them), ensures `.gitignore` carries the
+    runtime block via `ignore_runtime`, and copies a legacy
+    `.genome/app-health.json` into the machine cache (`app_cache_path`) when the
+    cache does not already hold a verdict. Nothing is deleted."""
+    cfg = find_cfg()
+    if args.state_cmd == "migrate":
+        report = {"untracked": [], "ignored": [], "cache_migrated": None}
+        if is_git(cfg):
+            files = [f for f in sh(cfg.root, "git", "ls-files", "-z").split("\0") if f]
+            targets = [f for f in files if f.startswith(".genome/")
+                       or f.rsplit("/", 1)[-1].endswith((".genome-lock", ".genome-tmp", ".pyc"))]
+            for i in range(0, len(targets), 100):
+                sh(cfg.root, "git", "rm", "--cached", "--quiet", "--", *targets[i:i + 100])
+            report["untracked"] = targets
+        report["ignored"] = ignore_runtime(cfg.root)
+        legacy = cfg.root / APP_CACHE
+        newp = app_cache_path(cfg)
+        if legacy.is_file() and not newp.exists():
+            d = _read_cache_file(legacy)
+            if d:
+                newp.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(newp, json.dumps(d, indent=2) + "\n")
+                report["cache_migrated"] = str(newp)
+        if args.json:
+            jprint(report)
+            return
+        for f in report["untracked"]:
+            print(f"untracked {f}")
+        for c in report["ignored"]:
+            print(f"ignored   {c}")
+        if report["cache_migrated"]:
+            print(f"cache     {report['cache_migrated']}")
+        if not (report["untracked"] or report["ignored"] or report["cache_migrated"]):
+            print("state migrate: nothing to do — no tracked runtime files, ignores present, no legacy cache")
+
+
+def cmd_repo_id(args) -> None:
+    """The canonical repo id (P1-2, OD-3): `[federation] repo_id` override →
+    `owner/repo` parsed as text from `.git/config` → sanitized basename
+    (`kb-<slug>` for non-git KBs and kb-profiled roots). Deterministic, so it is
+    also the app-health cache filename under ~/.cache/genome/health/."""
+    cfg = find_cfg()
+    rid = repo_id(cfg)
+    if args.json:
+        jprint({"repo_id": rid, "root": str(cfg.root)})
+    else:
+        print(rid)
 # ---------------------------------------------------------------- records commands
 
 def recon_file(cfg: Cfg) -> Path:
@@ -8530,7 +8947,7 @@ TYPOLOGY_META_KEYS = frozenset(("profile", "enabled", "auto_archive_grace_days",
 TYPOLOGY_CLASS_KEYS = frozenset((
     "allowed_dirs", "required_frontmatter", "max_chars", "max_flat_files",
     "compile_target", "compile_block", "immutable", "exclude_from_hot_context",
-    "budget_mode", "canonical_files",
+    "budget_mode", "canonical_files", "allowed_root_scripts",
 ))
 
 DEFAULT_CODE_EXTENSIONS = (
@@ -8633,6 +9050,75 @@ TYPOLOGY_PROFILES: dict[str, dict[str, dict]] = {
         "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
                     "compile_block": "archive_index", "budget_mode": "warn"},
     },
+    # ---------------------------------------------------------------- typology v2 (2026-12-23)
+    # quant-research: the data-spine profile (pioneer-qf shape). Data dirs are
+    # evidence/structure, `archive/` is a SANCTIONED cold store (excluded from hot
+    # context), `logs/`+`runs/` are ephemeral, and `doctrine/`+`core/` carry the
+    # prereg vault pattern. Pair with `ops.bulk_globs` extended by the binary
+    # extensions E317 already nets (*.parquet *.pkl *.npz *.onnx *.ex5 *.ex4 *.h5).
+    "quant-research": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs", "strategies/mql5", "engine", "doctrine"],
+                      "canonical_files": ["docs/ARCHITECTURE.md"], "max_chars": 28000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff", "core"],
+                  "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md", "core/asks.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        # No required_frontmatter on record/ephemeral: a quant desk's doctrine/,
+        # core/ and logs/ docs are protocol prose and run logs, not AD/RG records —
+        # demanding `id/state` would false-positive the whole corpus. Repos that
+        # DO keep record frontmatter tighten it via [typology.record].
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions", "doctrine", "core"],
+                   "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "logs", "runs"],
+                      "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research", "Shared/data", "data", "strategies"],
+                     "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    # infra-docker: declared root entrypoints. `allowed_root_scripts` is the new
+    # class key that keeps `deploy-*.sh`-style launchers from reading as W017/E306
+    # strays; compose/docker/systemd/monitoring are the structure dirs.
+    "infra-docker": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["AGENTS.md", "README.md"], "max_chars": 16000,
+                         "allowed_root_scripts": ["deploy-*.sh", "deploy.sh", "provision-*.sh", "sync-*.sh"],
+                         "compile_target": "AGENTS.md", "compile_block": "typology_map", "budget_mode": "error"},
+        "structure": {"allowed_dirs": ["docs", "docker", "compose", "systemd", "monitoring"],
+                      "canonical_files": ["docs/ARCHITECTURE.md", "docs/RUNBOOK.md"], "max_chars": 28000,
+                      "compile_target": "docs/ARCHITECTURE.md", "compile_block": "structure_map", "budget_mode": "warn"},
+        "state": {"allowed_dirs": [".", "docs/handoff", "var"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 12000, "compile_target": "PROGRESS.md", "compile_block": "state_rollup", "budget_mode": "error"},
+        "record": {"allowed_dirs": ["docs/decisions", "docs/regressions", "docs/adrs"],
+                   "required_frontmatter": ["id", "state"], "immutable": True, "max_flat_files": 40, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/incidents", "var/log", "backups"],
+                      "required_frontmatter": ["status", "ttl_days"], "max_chars": 16000, "max_flat_files": 15, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["evidence", "research"], "max_flat_files": 30, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive", "backups/archive"], "exclude_from_hot_context": True,
+                    "compile_block": "archive_index", "budget_mode": "warn"},
+    },
+    # kb-vault: a pure-Markdown knowledge vault (medical-research/toe shape).
+    # No required_frontmatter on `record`: the vault accepts BOTH knowledge
+    # dialects — `id/kind/state` records AND `title/updated/sources` notes — so
+    # demanding one shape would false-positive half the corpus. Non-git safe:
+    # nothing here needs git, and `genome/kinds/` is where a vault declares its
+    # own record kinds.
+    "kb-vault": {
+        "core_context": {"allowed_dirs": ["."], "canonical_files": ["README.md", "AGENTS.md"], "max_chars": 12000,
+                         "budget_mode": "warn"},
+        "structure": {"allowed_dirs": ["docs", "ontology", "genome"], "max_chars": 28000, "budget_mode": "warn"},
+        "state": {"allowed_dirs": ["docs/handoff", "docs/registers"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+                  "max_chars": 12000, "budget_mode": "warn"},
+        "record": {"allowed_dirs": ["docs/records", "docs/registers", "prereg", "research"],
+                   "immutable": True, "max_flat_files": 60, "budget_mode": "warn"},
+        "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/handoff", "inbox"],
+                      "max_chars": 16000, "max_flat_files": 25, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["research", "papers", "assets", "data", "docs/answer", "docs/kb"],
+                     "max_flat_files": 40, "budget_mode": "warn"},
+        "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
+                    "budget_mode": "warn"},
+    },
 }
 
 _COMPETING_STATE_NAMES = frozenset(("PROGRESS.md", "STATUS.md", "STATE.md", "CURRENT_STATE.md"))
@@ -8659,6 +9145,15 @@ def resolve_typology(cfg: Cfg) -> dict:
                 if k in TYPOLOGY_CLASS_KEYS:
                     merged[k] = v
         classes[cls] = merged
+    # allowed_root_scripts is a class-level key that feeds the OPS checks
+    # (W017/E306), not a doc rule — collect the union across classes so a profile
+    # can declare its root entrypoints once, under whichever class owns context.
+    ars: list[str] = []
+    for cls in TYPOLOGY_CLASSES:
+        v = classes[cls].get("allowed_root_scripts")
+        for g in (v if isinstance(v, list) else [v] if isinstance(v, str) else []):
+            if str(g) not in ars:
+                ars.append(str(g))
     return {
         "enabled": bool(raw.get("enabled", False)),
         "profile": prof_name if prof_name in TYPOLOGY_PROFILES else "minimal",
@@ -8666,6 +9161,7 @@ def resolve_typology(cfg: Cfg) -> dict:
         "default_ttl_days": int(raw.get("default_ttl_days", 14)),
         "archive_dir": str(raw.get("archive_dir") or "archive").strip().strip("/") or "archive",
         "classes": classes,
+        "allowed_root_scripts": ars,
     }
 
 
@@ -8820,6 +9316,32 @@ def _categorize_bucket(rel: str, fm: dict[str, str]) -> str:
 
 
 # ---------------------------------------------------------------- lint_typology
+
+def lint_typology_profile(cfg: Cfg) -> list[str]:
+    """E607/W607: the declared profile name is law.
+
+    `resolve_typology` has always fallen back to `minimal` on an unknown name —
+    correct for forward compat, silent as a defect: a typo'd `profile = "libary"`
+    downgrades every class budget without saying so. E607 names the bad spelling
+    whenever a `[typology]` section declares one (enabled or not — the declaration
+    is the intent). W607 covers the other silent downgrade: `enabled = true` with
+    no `profile` at all runs the implicit `minimal`, which the reader may not know
+    is weaker than what they pictured.
+    """
+    raw = _typology_raw(cfg)
+    if not raw:
+        return []
+    out: list[str] = []
+    prof = raw.get("profile")
+    if prof is not None and str(prof) not in TYPOLOGY_PROFILES:
+        out.append(f"E607 [typology] profile `{prof}` is not a known profile "
+                   f"({', '.join(sorted(TYPOLOGY_PROFILES))}) — it fell back to `minimal`; "
+                   f"fix the spelling (a typo silently weakens every class budget)")
+    if raw.get("enabled") and prof in (None, ""):
+        out.append("W607 [typology] enabled with no `profile` — the implicit `minimal` "
+                   "profile applies; declare `profile = \"...\"` so the choice is explicit")
+    return out
+
 
 def lint_typology(cfg: Cfg, *, as_of: dt.date | None = None) -> list[str]:
     """Validate declarative 7-class document typology when `[typology] enabled = true`."""
@@ -14568,6 +15090,9 @@ def main() -> None:
     s = add("upgrade", cmd_upgrade, "compare this repo's CLI with the skill's copy; --apply swaps it in")
     s.add_argument("--apply", action="store_true"); s.add_argument("--accept-patch-loss", action="store_true")
     add("migrate", cmd_migrate, "bring genome.toml to this CLI's schema_version")
+    s = add("state", cmd_state, "runtime state: `migrate` untracks .genome/ files, ignores them, moves the health cache out of the repo")
+    s.add_argument("state_cmd", choices=["migrate"])
+    add("repo-id", cmd_repo_id, "this repo's canonical id: [federation] repo_id → origin owner/repo → basename/kb-<slug>")
     s = add("close", cmd_close, "iteration close: emit, lint, secrets, gate, named paths")
     s.add_argument("--no-gate", action="store_true")
     s.add_argument("--allow-unapplied", action="store_true", dest="allow_unapplied",

@@ -52,4 +52,5 @@ here, it is unowned: `E301` fires for an owner-location doc that no row names, a
 | `references/installer.md` | LIVE | the cross-platform installer suite | installer parity rules — that is `docs/installer-guard-parity.md` |
 | `references/adoption.md` | LIVE | adopting the genome in an existing repo | a fresh repo |
 | `references/workspace-lint.md` | LIVE | the workspace/fleet lint axis | single-repo checks |
+| `references/typology.md` | LIVE | the 7 doc classes, the 8 archetype profiles, budgets, auto-archive, categorize, compile | the lint code list — that is `references/lint-rules.md` |
 | `scripts/releases.txt` | EVIDENCE | the release ledger: version, sha, date | how a release is cut — that is `docs/PUBLISHING.md` |

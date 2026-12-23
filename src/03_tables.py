@@ -74,12 +74,47 @@ def fmt_row(row: list[str]) -> str:
 
 
 def replace_row(path: Path, rid: str, new: list[str]) -> bool:
+    """LOSSY: reformats the WHOLE row through fmt_row — cells the caller did not
+    touch are rewritten (whitespace normalised, escaping re-applied). For register
+    writes prefer replace_row_cells, which splices only the named cells (L10)."""
     lines = read(path).splitlines()
     for i, ln in enumerate(lines):
         if ln.lstrip().startswith("|") and not is_sep(ln) and cells(ln)[0] == rid:
             lines[i] = fmt_row(new)
             atomic_write(path, "\n".join(lines) + "\n")
             return True
+    return False
+
+
+def replace_row_cells(path: Path, rid: str, changes: dict[int, str]) -> bool:
+    """Change ONLY the named cells, splicing the raw line so every other byte survives.
+
+    This is the lossless path (pioneer-qf fork port, kernel wave-2 2026-12-23; L10).
+    A register row is law; a write that silently deletes text from a cell the caller
+    did not touch is the worst defect in the set, and reformatting the whole row to
+    change one cell is how it happens.
+    """
+    lines = read(path).splitlines()
+    for i, ln in enumerate(lines):
+        if not (ln.lstrip().startswith("|") and not is_sep(ln)):
+            continue
+        # Split on UNESCAPED pipes only — a `\|` inside a cell (e.g. a question
+        # written as "a | b") is content, and a naive split("|") shifts every
+        # later index so the ruling lands in the wrong segment (redteam2 R3).
+        parts = re.split(r"(?<!\\)\|", ln)
+        if len(parts) < 3 or parts[1].strip() != rid:
+            continue
+        for idx, val in changes.items():
+            k = idx + 1                      # parts[0] is the text before the first pipe
+            if k >= len(parts) - 1:
+                die(f"cell {idx} is outside row {rid} ({len(parts) - 2} cells)")
+            # The WRITTEN cell gets fmt_row's per-cell normalisation — pipes escaped,
+            # newlines folded — or a ruling like "yes\nno | maybe" splits the row it
+            # is written into (redteam2 R3). Untouched cells keep every byte.
+            parts[k] = " " + re.sub(r"(?<!\\)\|", r"\|", " ".join(str(val).split("\n"))) + " "
+        lines[i] = "|".join(parts)
+        atomic_write(path, "\n".join(lines) + "\n")
+        return True
     return False
 
 

@@ -74,7 +74,7 @@ experiment registers — without hand-writing the `genome.toml`.
 - **It is a linter with opinions, not a generator.** It checks that docs have owners and
   mutability classes; it does not write your architecture for you.
 - **The eval suite is the proof.** `evals/` holds 16 graded scenarios run end-to-end by
-  `evals/grade.py`; the release gate is `python3 scripts/test_genome.py` (93 cases) plus
+  `evals/grade.py`; the release gate is `python3 scripts/test_genome.py` (97 cases) plus
   `scripts/test_package.py` (wheel install, byte parity with the vendored CLI).
 
 ## Documentation
@@ -84,7 +84,12 @@ entry point that says which file answers which question.
 
 - [docs/RUNBOOK.md](docs/RUNBOOK.md) — exact commands and environment traps
 - [docs/OUTLINE.md](docs/OUTLINE.md) — architecture and reading order
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — how the pieces fit together
+- [docs/INDEX.md](docs/INDEX.md) — which doc owns which question
+- [docs/PUBLISHING.md](docs/PUBLISHING.md) — the PyPI release path
+- [docs/installer-guard-parity.md](docs/installer-guard-parity.md) — installer parity rules
 - [references/core.md](references/core.md) — the rules every adopting project lives under
+- [references/typology.md](references/typology.md) — doc classes, archetype profiles, budgets
 - [TODO.md](TODO.md) — what is open, with evidence per verdict
 
 ## Contributing

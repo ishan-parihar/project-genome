@@ -79,6 +79,10 @@ REMEDIATION: dict[str, str] = {
 
     # -- G: the defect is in the repo's plumbing or in the code itself.
     "E305": "G",   # regenerable bulk / an oversized file is tracked in git
+    "E316": "G",   # agent-tool residue tracked in git — untrack + ignore (or exempt)
+    "E317": "X",   # binary/audit bloat tracked in git — a size judgement about what history to drop
+    "E318": "G",   # runtime state (.genome/, *.pyc, *.genome-lock) tracked in git — `genome state migrate`
+    "E319": "G",   # vendored CLI bytes differ from its claimed release — upgrade or declare the patch
     "E309": "G",   # a file is tracked AND ignored at the same time
     "E310": "X",   # sensitive file tracked, staged, or unignored on disk
     "E315": "X",   # compiled doc refused to inline sensitive or git-ignored file
@@ -91,6 +95,8 @@ REMEDIATION: dict[str, str] = {
     "W604": "A",   # directory exceeds typology max_flat_files
     "W605": "A",   # ephemeral doc past grace/TTL ready for `genome archive`
     "W606": "A",   # multiple competing state docs
+    "E607": "H",   # [typology] profile name unknown — fell back to minimal; fix the spelling
+    "W607": "T",   # typology enabled with no declared profile — name it explicitly
     "E306": "G",   # a layout rule: root placement, suffix, required dir file, stale term
     "E307": "G",   # a tracked symlink points out of the repo
     "E308": "G",   # a directory whose NAME is illegal, or collides after normalisation

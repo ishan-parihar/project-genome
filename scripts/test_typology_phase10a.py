@@ -418,6 +418,138 @@ archive_dir = "archive"
             for c in ("E601", "E602", "E603", "W603", "W604", "W605", "W606", "E030", "W030"):
                 self.assertNotIn(c, all_codes)
 
+    def test_10_typology_v2_profiles_and_profile_codes(self) -> None:
+        """Wave-2 (2026-12-23): E607/W607 profile-name checks + the three v2 profiles.
+
+        E607 fires on an unknown profile name whether or not typology is enabled —
+        the declaration is the intent. W607 fires on enabled-without-profile.
+        quant-research classes the data spine; infra-docker's allowed_root_scripts
+        keeps declared root entrypoints out of W017; kb-vault runs non-git."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git(root)
+            _write(root / "genome.toml", """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[typology]
+enabled = true
+profile = "libary"
+""")
+            _write(root / "AGENTS.md", "# AGENTS\n")
+            r = json.loads(_run(root, "lint", "--all", "--json", ok=False).stdout)
+            codes = {f["code"] for f in r.get("findings", [])}
+            self.assertIn("E607", codes, r)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git(root)
+            _write(root / "genome.toml", """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[typology]
+enabled = true
+""")
+            _write(root / "AGENTS.md", "# AGENTS\n")
+            r = json.loads(_run(root, "lint", "--all", "--json").stdout)
+            codes = {f["code"] for f in r.get("findings", [])}
+            self.assertIn("W607", codes, r)
+            self.assertNotIn("E607", codes, r)
+
+        # E607 also fires when the section declares a bad profile WITHOUT enabled —
+        # a typo'd name is a defect even while the module is off.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git(root)
+            _write(root / "genome.toml", """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[typology]
+profile = "no-such-profile"
+""")
+            _write(root / "AGENTS.md", "# AGENTS\n")
+            r = json.loads(_run(root, "lint", "--all", "--json", ok=False).stdout)
+            codes = {f["code"] for f in r.get("findings", [])}
+            self.assertIn("E607", codes, r)
+
+        # quant-research: the data spine is evidence/structure, archive is sanctioned
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git(root)
+            _write(root / "genome.toml", """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[typology]
+enabled = true
+profile = "quant-research"
+""")
+            _write(root / "AGENTS.md", "# AGENTS\n")
+            _write(root / "Shared" / "data" / "note.md", "# data note\n")
+            _write(root / "strategies" / "mql5" / "ea.md", "# ea doc\n")
+            _write(root / "doctrine" / "CHARTER.md", "# charter\n")
+            _write(root / "archive" / "old.md", "# old\n")
+            _write(root / "logs" / "run.md", "# run log\n")
+            r = json.loads(_run(root, "lint", "--all", "--json").stdout)
+            bad = [f for f in r.get("findings", []) if f["code"] in ("E601", "E602")]
+            self.assertEqual(bad, [], r)
+
+        # infra-docker: a declared root entrypoint is not a W017 stray
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _init_git(root)
+            _write(root / "genome.toml", """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[ops]
+dir_roles = {}
+
+[typology]
+enabled = true
+profile = "infra-docker"
+""")
+            _write(root / "AGENTS.md", "# AGENTS\n")
+            _write(root / "deploy-host.sh", "#!/bin/sh\n")
+            _write(root / "sync-mql.sh", "#!/bin/sh\n")
+            _write(root / "stray-tool.sh", "#!/bin/sh\n")
+            _git(root, "add", "-A")
+            _git(root, "commit", "-qm", "init")
+            r = json.loads(_run(root, "lint", "--all", "--json").stdout)
+            w017 = [f["text"] for f in r.get("findings", []) if f["code"] == "W017"]
+            self.assertTrue(any("stray-tool.sh" in t for t in w017), r)
+            self.assertFalse(any("deploy-host.sh" in t or "sync-mql.sh" in t for t in w017), r)
+
+        # kb-vault: non-git pure-Markdown vault, both frontmatter dialects accepted
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root / "genome.toml", """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[typology]
+enabled = true
+profile = "kb-vault"
+""")
+            _write(root / "README.md", "# vault\n")
+            _write(root / "docs" / "records" / "rec1.md",
+                   "---\nid: R-1\nkind: note\nstate: active\n---\n# record\n")
+            _write(root / "docs" / "kb" / "answer.md",
+                   "---\ntitle: an answer\nupdated: 2026-12-23\nsources: [x]\n---\n# answer\n")
+            _write(root / "prereg" / "p1.md", "---\ntitle: prereg\n---\n# prereg\n")
+            r = json.loads(_run(root, "lint", "--all", "--json").stdout)
+            bad = [f for f in r.get("findings", [])
+                   if f["code"] in ("E601", "E602", "E603")]
+            self.assertEqual(bad, [], r)
+
 
 if __name__ == "__main__":
     unittest.main()

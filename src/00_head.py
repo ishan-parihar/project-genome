@@ -17,6 +17,9 @@ Modules (declared in genome.toml `[genome] modules = [...]`; core is always on):
   ops       housekeeping gates: ownership map, links, unreachable code, tracked
             bulk, secret scan, running-job guard
   agents    per-workflow boards with claims, the agent feed (mentions inbox)
+  outline   the derived structural zone in AGENTS.md, sha-gated against drift
+  integrity application/system integrity: declared build/test/lint phases,
+            install-script checks, typology lint (E601+), auto-archive, code budgets
 
 Profiles (`genome init --profile`): software = core,records,integrity ·
 research = core,records,research,ops,integrity · team = core,records,agents ·
