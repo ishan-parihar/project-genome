@@ -229,7 +229,8 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | agents | `wf new\|add\|list` `claim` `done` `unclaim` `claim-register` `label` `post` `feed` |
 | kinds | `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
 | blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
-| index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `place "<text>"` `atlas [--path P] [--depth N]` |
+| index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `graph install\|update\|check-update\|status\|rollup` `place "<text>"` `atlas [--path P] [--depth N]` |
+| runtime (opt-in) | `guard --json` `guard install --host H [--apply]` `mcp` `serve` `hooks install [--apply]` |
 | federation | `card` `federate` `ask --all` `resolve repo:<n>#<class>` `verify <doc> --reviewed` `upgrade [--apply]` `migrate` |
 | outline | `outline` `outline-check` |
 | estate | `installs list\|verify\|register\|unregister\|scan\|relocate [--dry-run]\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
@@ -422,3 +423,4 @@ that adopts the genome does not need one.)
 | `references/docs.md` | README / docs work: the four modes, the trust rules, validation, and the router into `references/docs/` |
 | `references/installer.md` | install scripts: the six steps, the non-negotiable rules, and the router into `references/installer/` and `assets/installer/` |
 | `references/surface.md` | About / topics / sponsorship / licence: the four fields, the writers that measure them, and the traps |
+| `references/runtime.md` | the opt-in runtime surface: `guard` PreToolUse decisions and host adapters, `mcp`/`serve`/`hooks`, the cache-strict Graphify wrapper and gap-fill extractors |

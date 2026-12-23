@@ -53,4 +53,5 @@ here, it is unowned: `E301` fires for an owner-location doc that no row names, a
 | `references/adoption.md` | LIVE | adopting the genome in an existing repo | a fresh repo |
 | `references/workspace-lint.md` | LIVE | the workspace/fleet lint axis | single-repo checks |
 | `references/typology.md` | LIVE | the 7 doc classes, the 8 archetype profiles, budgets, auto-archive, categorize, compile | the lint code list — that is `references/lint-rules.md` |
+| `references/runtime.md` | LIVE | the wave-3 runtime surface: `guard` decisions + host adapters, `mcp`/`serve`/`hooks`, the Graphify wrapper and gap-fill extractors | single-shot lint usage — that is `RUNBOOK.md` |
 | `scripts/releases.txt` | EVIDENCE | the release ledger: version, sha, date | how a release is cut — that is `docs/PUBLISHING.md` |

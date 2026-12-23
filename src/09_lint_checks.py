@@ -1501,7 +1501,11 @@ def lint_outline(cfg: Cfg) -> list[str]:
 
 
 CHECKS = {"core": lint_core, "records": lint_records, "research": lint_research, "ops": lint_ops,
-          "agents": lint_agents, "outline": lint_outline}
+          "agents": lint_agents, "outline": lint_outline,
+          # guard/daemon own no lint surface — they are runtime opt-ins (the guard
+          # IS the check; the daemon serves queries). The entries exist so a repo
+          # that enables them does not KeyError the module loop.
+          "guard": lambda cfg: [], "daemon": lambda cfg: []}
 
 
 def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> list[str]:

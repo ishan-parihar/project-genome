@@ -66,6 +66,23 @@ A small app needs `core`; a multi-year R&D program turns on all six. Blueprints
 (`genome blueprint list`) scaffold ready-made KB shapes — literature reviews, decision logs,
 experiment registers — without hand-writing the `genome.toml`.
 
+Two opt-in runtime surfaces sit beside the lint modules, for repos that want the
+CLI reachable *while an agent works* (`references/runtime.md`):
+
+- **`guard`** — a stateless PreToolUse pipeline: one tool-call JSON on stdin, one
+  `ALLOW|WARN|REDIRECT|DENY|SEAL` decision on stdout, exit 0 always. Secrets seal,
+  runtime state denies, agent-tool residue redirects, typology zones and code
+  budgets advise. `genome guard install --host …` emits the host hook adapter —
+  dry-run unless `--apply`.
+- **`daemon`** — `genome mcp` (JSON-RPC stdio, seven read-only tools), `genome serve`
+  (loopback HTTP: `/health`, `/mcp`, `/events`), and `genome hooks install`
+  (post-commit/post-checkout index refresh, dry-run by default).
+
+And `genome graph` wraps Graphify 0.9.x cache-strict — every byte lands under
+`$XDG_CACHE_HOME/genome/graphs/<repo-id>/`, never in the repo — with deterministic
+gap-fill extractors (`graph-patch.json`) for `.mq4/.mq5`, `.ipynb`, `.tex`,
+`Dockerfile`, `.csv` and Markdown wikilinks/frontmatter that the AST pass misses.
+
 ## Honest notes
 
 - **Adoption has a real overhead.** `genome init` scaffolds a `genome.toml` and a docs
@@ -90,6 +107,7 @@ entry point that says which file answers which question.
 - [docs/installer-guard-parity.md](docs/installer-guard-parity.md) — installer parity rules
 - [references/core.md](references/core.md) — the rules every adopting project lives under
 - [references/typology.md](references/typology.md) — doc classes, archetype profiles, budgets
+- [references/runtime.md](references/runtime.md) — guard / mcp / serve / hooks / graph
 - [TODO.md](TODO.md) — what is open, with evidence per verdict
 
 ## Contributing

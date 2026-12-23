@@ -550,6 +550,104 @@ profile = "kb-vault"
                    if f["code"] in ("E601", "E602", "E603")]
             self.assertEqual(bad, [], r)
 
+    def test_11_kb_vault_real_repo_shapes_zero_false_positives(self) -> None:
+        """Wave-3 (2026-12-23): kb-vault profile aligned to the measured
+        medical-research/toe frontmatter reality — 0 files carry `updated:`/
+        `sources:`/`status:`/`ttl_days:`, so NO class may require frontmatter.
+
+        Two non-git fixtures mirror the live dir shapes: the medical research
+        corpus (`research/*`, `evidence/`, `prereg/`, `docs/{answer,generated,
+        registers,records,plans,archive,handoff}`) and the toe thesis vault
+        (`thesis-kb/*`, `ontology/*`, `docs/{kb,thesis}`, root `thesis*.md`
+        monographs with no frontmatter). Acceptance: zero E601/E602/E603, and
+        the root monographs draw no finding at all (they stay unclassified)."""
+        toml = """
+[genome]
+modules = ["core"]
+schema_version = 2
+
+[typology]
+enabled = true
+profile = "kb-vault"
+"""
+        title_fm = "---\ntitle: a note\n---\n\n# note\n"
+        record_fm = "---\nid: R-1\nkind: note\nstate: active\ntitle: a record\n---\n\n# record\n"
+
+        # -- shape 1: medical-research -------------------------------------
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root / "genome.toml", toml)
+            _write(root / "README.md", "# vault\n")
+            _write(root / "AGENTS.md", "# agents\n")
+            _write(root / "TODO.md", "# todo\n")
+            for d in ("sources", "fulltext", "findings", "concepts", "domains",
+                      "hypotheses", "questions"):
+                _write(root / "research" / d / "note.md", title_fm)
+            _write(root / "research" / "audits" / "ctx" / "audit.md", title_fm)
+            _write(root / "evidence" / "measure.md", title_fm)
+            _write(root / "prereg" / "p1.md", record_fm)
+            _write(root / "docs" / "answer" / "brief.md", title_fm)
+            _write(root / "docs" / "generated" / "STATE.md", "# generated state\n")
+            _write(root / "docs" / "registers" / "WORKLOG.md", "# worklog\n")
+            _write(root / "docs" / "records" / "RECORDS.md", "# records\n")
+            _write(root / "docs" / "records" / "decisions" / "d1.md", record_fm)
+            _write(root / "docs" / "plans" / "2026-01-01-plan-alpha.md", "# dated plan, no fm\n")
+            _run(root, "tadopt", "docs/plans/2026-01-01-plan-alpha.md")
+            _write(root / "docs" / "archive" / "old.md", "# old\n")
+            _write(root / "docs" / "handoff" / "README.md", "# handoff\n")
+            _write(root / "docs" / "playbooks" / "loop.md", "# playbook\n")
+            _write(root / "docs" / "INTENT.md", "# intent\n")
+            r = json.loads(_run(root, "lint", "--all", "--json").stdout)
+            bad = [f for f in r.get("findings", [])
+                   if f["code"] in ("E601", "E602", "E603")]
+            self.assertEqual(bad, [], r)
+
+        # -- shape 2: toe ---------------------------------------------------
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write(root / "genome.toml", toml)
+            _write(root / "README.md", "# vault\n")
+            _write(root / "AGENTS.md", "# agents\n")
+            _write(root / "TODO.md", "# todo\n")
+            # root monographs: no frontmatter, deliberately oversized — they
+            # must stay unclassified so no class budget can ever flag them.
+            monograph = "# thesis\n\n" + "prose " * 4000 + "\n"
+            for name in ("thesis.md", "thesis.canonical.md",
+                         "thesis-first-draft.md", "thesis-2.md"):
+                _write(root / name, monograph)
+            for sub in ("claims", "references", "reviews", "sections",
+                        "traditions", "conflicts", "bridges", "artifacts",
+                        "simulations"):
+                _write(root / "thesis-kb" / sub / "note.md", title_fm)
+            _write(root / "thesis-kb" / "decisions" / "d1.md", record_fm)
+            _write(root / "thesis-kb" / "invariants" / "i1.md", record_fm)
+            for sub in ("axioms", "concepts", "derivations"):
+                _write(root / "ontology" / sub / "o1.md", title_fm)
+            _write(root / "docs" / "kb" / "ASKS.md", "# asks\n")
+            _write(root / "docs" / "kb" / "Q11-DECISION-BRIEF.md", record_fm)
+            _write(root / "docs" / "thesis" / "SECTIONS.md", title_fm)
+            _write(root / "docs" / "decisions" / "d1.md", record_fm)
+            _write(root / "docs" / "regressions" / "r1.md", record_fm)
+            _write(root / "docs" / "plans" / "2026-02-01-plan-beta.md", "# plan\n")
+            _run(root, "tadopt", "docs/plans/2026-02-01-plan-beta.md")
+            _write(root / "docs" / "audit" / "2026-02-01-audit-beta.md", "# audit\n")
+            _run(root, "tadopt", "docs/audit/2026-02-01-audit-beta.md")
+            _write(root / "docs" / "handoff" / "STATE.md", "---\ntitle: state\n---\n# state\n")
+            _write(root / "docs" / "archive" / "old.md", "# old\n")
+            _write(root / "research" / "audits" / "ctx" / "a1.md", title_fm)
+            _write(root / "research" / "sources" / "s1.md", title_fm)
+            r = json.loads(_run(root, "lint", "--all", "--json").stdout)
+            findings = r.get("findings", [])
+            bad = [f for f in findings
+                   if f["code"] in ("E601", "E602", "E603")]
+            self.assertEqual(bad, [], r)
+            # the root monographs stay unclassified: no finding may name them
+            mono = [f for f in findings
+                    if any(n in f.get("text", "") for n in
+                           ("thesis.canonical.md", "thesis-first-draft.md",
+                            "thesis-2.md", " thesis.md", "thesis.md "))]
+            self.assertEqual(mono, [], findings)
+
 
 if __name__ == "__main__":
     unittest.main()

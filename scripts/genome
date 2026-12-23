@@ -61,9 +61,10 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state"}  # commands with a --json form
+            "repo-id", "state", "guard", "hooks"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
-           "objective", "dept")   # objective/dept are schema_version=3 opt-ins; no profile enables them
+           "objective", "dept",   # objective/dept are schema_version=3 opt-ins; no profile enables them
+           "guard", "daemon")      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -73,7 +74,7 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": [m for m in MODULES if m not in ("objective", "dept")],
+    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -141,6 +142,14 @@ MODULE_ROLES = {
     # module's space. Scaffolding a dir for it would create an empty one, which E606
     # then reports. An empty list is the honest entry, and `genome init` needs it.
     "integrity": [],
+    # schema_version-3 modules own record dirs (`[objective] dir`, `[dept] dir`),
+    # not role paths — same honest-empty shape as integrity.
+    "objective": [],
+    "dept": [],
+    # the wave-3 runtime surfaces own no role path either: the guard queue and the
+    # graph cache live under XDG dirs, never in the repo tree.
+    "guard": [],
+    "daemon": [],
 }
 APPEND_ONLY = ("ledger", "worklog", "feed", "prereg", "quarantine")
 TOMBSTONE = re.compile(r"<!--\s*kb: tombstone target=\"([^\"]+)\"")
@@ -174,7 +183,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.23-6"
+VERSION = "2026.12.23-7"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -362,6 +371,12 @@ CONFIG_KEYS = {
     # (comma-separated for several), `scan` extra dirs joined to the id universe.
     "objective": {"dir", "scan"},
     "dept": {"dir", "scan"},
+    # Wave-3 runtime surfaces (src/16g_guard.py, src/16h_daemon.py, src/16i_graphify.py).
+    # `guard.mode` warn|enforce; `daemon.*` serve/watch tuning; `graph.enabled`
+    # lets the git hooks also refresh the Graphify cache.
+    "guard": {"mode", "residue_dir"},
+    "daemon": {"port", "bind", "token_file", "watch_interval", "inotify"},
+    "graph": {"enabled"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
@@ -4146,7 +4161,11 @@ def lint_outline(cfg: Cfg) -> list[str]:
 
 
 CHECKS = {"core": lint_core, "records": lint_records, "research": lint_research, "ops": lint_ops,
-          "agents": lint_agents, "outline": lint_outline}
+          "agents": lint_agents, "outline": lint_outline,
+          # guard/daemon own no lint surface — they are runtime opt-ins (the guard
+          # IS the check; the daemon serves queries). The entries exist so a repo
+          # that enables them does not KeyError the module loop.
+          "guard": lambda cfg: [], "daemon": lambda cfg: []}
 
 
 def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> list[str]:
@@ -6282,6 +6301,8 @@ MODULE_HELP = {
     "integrity": "app build/test/lint by toolchain, [docs] required docs and sections, ops.dir_globs",
     "objective": "schema_version=3: OB-* objective records, SMART/first-principles/inversion lint (OB001-OB009)",
     "dept": "schema_version=3: PR-* department-process records and bindings lint (PR001-PR007)",
+    "guard": "guard --json PreToolUse decisions + guard install host adapters (opt-in runtime)",
+    "daemon": "mcp | serve | hooks install — JSON-RPC stdio, loopback HTTP, git-hook index refresh",
 }
 
 
@@ -9098,24 +9119,46 @@ TYPOLOGY_PROFILES: dict[str, dict[str, dict]] = {
         "archive": {"allowed_dirs": ["archive", "docs/archive", "backups/archive"], "exclude_from_hot_context": True,
                     "compile_block": "archive_index", "budget_mode": "warn"},
     },
-    # kb-vault: a pure-Markdown knowledge vault (medical-research/toe shape).
-    # No required_frontmatter on `record`: the vault accepts BOTH knowledge
-    # dialects — `id/kind/state` records AND `title/updated/sources` notes — so
-    # demanding one shape would false-positive half the corpus. Non-git safe:
+    # kb-vault: a pure-Markdown knowledge vault (medical-research/toe shape,
+    # measured 2026-12-23 — 307 + 425 .md files, ZERO carrying `updated:`/`sources:`
+    # or `status:`/`ttl_days:` frontmatter). No required_frontmatter on ANY class:
+    # the vault accepts both the `id/kind/state` record dialect and bare `title:`
+    # notes, and its dated-plan convention is filename-date, not frontmatter —
+    # demanding either shape would mass-E602 the corpus on day one. Non-git safe:
     # nothing here needs git, and `genome/kinds/` is where a vault declares its
     # own record kinds.
+    #
+    # Dir coverage is the UNION of both live repos; a vault narrows it per-repo
+    # with `[typology.<class>] allowed_dirs` overrides (e.g. medical keeps
+    # `research/`+`prereg/`, toe keeps `thesis-kb/`+`ontology/`+`docs/thesis/`).
+    # Root `thesis*.md` monographs stay UNCLASSIFIED by construction — no class
+    # claims bare root `*.md`, and they carry no frontmatter — so they draw no
+    # E601/E602/E603 at all. `docs/generated/` sits in evidence (not structure)
+    # because emitters own their size; a char budget there would flag the tool's
+    # own output. Evidence carries no max_flat_files: vault corpora
+    # (`research/sources` ~65, `thesis-kb/claims` ~45) are flat by design and
+    # W604's categorize remedy does not apply to them.
     "kb-vault": {
         "core_context": {"allowed_dirs": ["."], "canonical_files": ["README.md", "AGENTS.md"], "max_chars": 12000,
                          "budget_mode": "warn"},
         "structure": {"allowed_dirs": ["docs", "ontology", "genome"], "max_chars": 28000, "budget_mode": "warn"},
-        "state": {"allowed_dirs": ["docs/handoff", "docs/registers"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+        "state": {"allowed_dirs": [".", "docs/handoff", "docs/registers"],
+                  "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
                   "max_chars": 12000, "budget_mode": "warn"},
-        "record": {"allowed_dirs": ["docs/records", "docs/registers", "prereg", "research"],
+        # `record` = the durable decision/register surface: minted records,
+        # append-only registers, preregistrations, and the vault's own decision
+        # briefs (toe `docs/kb`, `thesis-kb/{decisions,invariants}`). Classification
+        # is first-match, so `thesis-kb`'s remaining subtrees fall through to
+        # `evidence`.
+        "record": {"allowed_dirs": ["docs/records", "docs/registers", "docs/decisions", "docs/regressions",
+                                    "docs/kb", "prereg",
+                                    "thesis-kb/decisions", "thesis-kb/invariants"],
                    "immutable": True, "max_flat_files": 60, "budget_mode": "warn"},
         "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/handoff", "inbox"],
                       "max_chars": 16000, "max_flat_files": 25, "budget_mode": "warn"},
-        "evidence": {"allowed_dirs": ["research", "papers", "assets", "data", "docs/answer", "docs/kb"],
-                     "max_flat_files": 40, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["research", "evidence", "papers", "assets", "data",
+                                      "docs/answer", "docs/thesis", "docs/generated", "thesis-kb"],
+                     "budget_mode": "warn"},
         "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
                     "budget_mode": "warn"},
     },
@@ -10041,6 +10084,1559 @@ def cmd_categorize(args) -> None:
             print(f"  {m['src']} → {m['dst']}")
     for b in res["blocked"]:
         print(f"  BLOCKED {b['src']} (referenced by: {', '.join(b['refs'][:3])})")
+# ---------------------------------------------------------------- guard: PreToolUse decisions + host adapters
+#
+# `genome guard` is the stateless PreToolUse pipeline (Wave-3 P2-1/P2-2). A host
+# hook pipes one tool-call JSON document on stdin and reads ONE decision document
+# on stdout. The contract is never-fail: every path — bad JSON, no repo, broken
+# config, internal error — exits 0 with a decision, because a guard that crashes
+# a tool call is worse than a guard that waves it through. SEAL/DENY are the only
+# decisions that say "no"; WARN/REDIRECT advise; ALLOW is the default.
+#
+# The pipeline is ordered and first-match-wins per write target:
+#   1. find_cfg() upward walk (honors [workspace] boundary_only) — non-genome -> ALLOW
+#   2. secret seal (SENSITIVE_* parity with E310/E315) -> SEAL {{vault:<ref>}}
+#   3. runtime-state target (.genome/**, index.db, *.genome-lock/-tmp, *.pyc) -> DENY
+#   4. agent-tool residue (_agent_residue, the E316 list — one source of truth)
+#      -> REDIRECT to [guard] residue_dir, else DENY(enforce)/WARN(warn)
+#   5. typology zone vs [typology] allowed_dirs -> REDIRECT when the destination
+#      is unambiguous, else DENY(enforce)/WARN(warn)
+#   6. code-budget pre-check -> WARN
+#   7. default -> ALLOW
+#
+# `[guard] mode = "warn"` (DEFAULT) downgrades the blocking decisions that are
+# repo-policy (residue, zone) to warnings; SEAL and runtime-state DENY are
+# unconditional — a raw secret write and a write into the tool's own state dir
+# are never legitimate agent actions in any mode.
+
+GUARD_MODES = ("warn", "enforce")
+GUARD_QUEUE_TTL = 24 * 3600          # seconds; queue entries older than this are stale
+GUARD_QUEUE_MAX = 512                # lines kept per repo queue file
+GUARD_SEVERITY = {"ALLOW": 0, "WARN": 1, "REDIRECT": 2, "DENY": 3, "SEAL": 4}
+
+# Keys a tool-call payload may carry a write target under, across the harnesses
+# genome knows (Claude Code `file_path`, Cursor/Codex `path`, notebook edits).
+_GUARD_PATH_KEYS = ("file_path", "path", "filename", "notebook_path", "target_file",
+                    "file", "notebook")
+# Keys that may carry the bytes being written (for the secret scan and the
+# budget pre-check). `command` is included so a shell heredoc that embeds a key
+# still trips the seal; it is never used for path checks.
+_GUARD_CONTENT_KEYS = ("content", "contents", "new_string", "new_source", "text",
+                       "command", "edits")
+
+# High-confidence secret material, independent of the target path: a write that
+# embeds one of these is sealed wherever it lands. Parity with the SENSITIVE_*
+# dictionary is handled by sensitive_match() on the PATH; this is the content
+# half — the case E310 cannot see because the file itself is not sensitive.
+_GUARD_SECRET_RES = (
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),                      # AWS access key id
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b"),   # GitHub tokens
+    re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
+    re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"),                 # OpenAI-style keys
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),          # Slack tokens
+    re.compile(r"\b[0-9]{8,10}:[A-Za-z0-9_-]{35}\b"),         # Telegram bot token
+)
+
+
+def _guard_cfg_get(cfg: Cfg, key: str, default=None):
+    return cfg.get("guard", key, default)
+
+
+def _guard_mode(cfg: Cfg) -> str:
+    m = str(_guard_cfg_get(cfg, "mode", "warn") or "warn").lower()
+    return m if m in GUARD_MODES else "warn"
+
+
+def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
+    """(candidate repo-relative-or-absolute paths, content blobs, cwd hint) from a
+    tool-call payload. Harnesses disagree on the envelope; the union of known key
+    names covers them without a per-host schema."""
+    ti = payload.get("tool_input") or payload.get("input") or payload.get("parameters") or {}
+    if not isinstance(ti, dict):
+        ti = {}
+    paths: list[str] = []
+    contents: list[str] = []
+
+    def _walk(obj, depth=0):
+        if depth > 4:
+            return
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if isinstance(v, str):
+                    if kl in _GUARD_PATH_KEYS and ("/" in v or "." in v.rsplit("/", 1)[-1]):
+                        paths.append(v)
+                    elif kl in _GUARD_CONTENT_KEYS:
+                        contents.append(v)
+                    elif kl == "command" or kl.endswith("_command"):
+                        contents.append(v)
+                else:
+                    _walk(v, depth + 1)
+        elif isinstance(obj, list):
+            for v in obj:
+                _walk(v, depth + 1)
+
+    _walk(ti)
+    # top-level fallbacks some harnesses use
+    for k in _GUARD_PATH_KEYS:
+        v = payload.get(k)
+        if isinstance(v, str):
+            paths.append(v)
+    cwd = payload.get("cwd") or payload.get("workdir") or ""
+    return paths, contents, str(cwd)
+
+
+def _guard_rel(cfg: Cfg, raw: str) -> str | None:
+    """Repo-relative posix path for a guard target, or None when the target is
+    outside the repo (guard only governs writes inside its own tree)."""
+    p = Path(raw).expanduser()
+    try:
+        rp = p.resolve() if p.is_absolute() else (cfg.root / p).resolve()
+    except OSError:
+        return None
+    try:
+        rel = rp.relative_to(cfg.root.resolve()).as_posix()
+    except ValueError:
+        return None
+    return _norm_rel(rel)
+
+
+def _guard_is_write(payload: dict) -> bool:
+    """Read-only tools never reach the write pipeline. The name check is the
+    primary signal; a payload carrying content keys is treated as a write even
+    when the harness names the tool generically."""
+    name = str(payload.get("tool_name") or payload.get("name") or "").lower()
+    if any(t in name for t in ("read", "list", "search", "find", "grep", "glob",
+                               "view", "cat", "status", "diff", "log", "show")):
+        # `notebook_read`-style names contain 'read'; a `MultiEdit` does not.
+        if "edit" not in name and "write" not in name and "notebook" not in name:
+            return False
+    ti = payload.get("tool_input") or payload.get("input") or {}
+    if isinstance(ti, dict):
+        for k in _GUARD_CONTENT_KEYS:
+            if k in ti and ti[k] not in (None, ""):
+                return True
+    return any(t in name for t in ("write", "edit", "create", "patch", "notebook",
+                                   "bash", "shell", "exec", "run", "command"))
+
+
+def _guard_seal(rel: str | None, contents: list[str], cfg: Cfg) -> dict | None:
+    """Step 2: the fail-closed secret seal. A sensitive PATH is sealed
+    unconditionally (E310 parity — the vault ref replaces the raw write), and so
+    is any content carrying high-confidence secret material."""
+    reason = None
+    if rel is not None:
+        reason = sensitive_match(rel, cfg)
+    if reason is None:
+        for blob in contents:
+            for rx in _GUARD_SECRET_RES:
+                if rx.search(blob or ""):
+                    reason = "content matches a secret pattern"
+                    break
+            if reason:
+                break
+    if reason is None:
+        return None
+    ref = slugify(Path(rel).stem if rel else "secret", 40) or "secret"
+    return {"decision": "SEAL", "reason": f"secret seal: {reason} — write `{{{{vault:{ref}}}}}` instead",
+            "redirect_to": f"{{{{vault:{ref}}}}}", "code": "E310"}
+
+
+def _guard_runtime_state(rel: str) -> str | None:
+    """Step 3: the tool's own state is never a write target (E318 parity plus
+    index.db, which E318 reaches only via its .genome/ parent)."""
+    base = rel.rsplit("/", 1)[-1]
+    if rel.startswith(".genome/") or base == "index.db" or \
+            base.endswith((".genome-lock", ".genome-tmp", ".pyc")):
+        return ("runtime state is tool-owned — genome writes it, agents never do "
+                "(E318)")
+    return None
+
+
+def _guard_residue(cfg: Cfg, rel: str) -> dict | None:
+    """Step 4: agent-tool residue. `_agent_residue` is the E316 list itself —
+    one source of truth, so the guard and the lint can never disagree about
+    what counts as residue."""
+    if not _agent_residue(rel):
+        return None
+    residue_dir = str(_guard_cfg_get(cfg, "residue_dir", "") or "").strip().strip("/")
+    if residue_dir:
+        return {"decision": "REDIRECT",
+                "reason": f"agent-tool residue target — keep scratch under `{residue_dir}/` (E316)",
+                "redirect_to": f"{residue_dir}/{rel}", "code": "E316"}
+    if _guard_mode(cfg) == "enforce":
+        return {"decision": "DENY",
+                "reason": f"agent-tool residue target — no [guard] residue_dir declared (E316)",
+                "redirect_to": "", "code": "E316"}
+    return {"decision": "WARN",
+            "reason": f"agent-tool residue target — declare [guard] residue_dir or move it (E316)",
+            "redirect_to": residue_dir, "code": "E316"}
+
+
+def _guard_zone(cfg: Cfg, rel: str, contents: list[str]) -> dict | None:
+    """Step 5: a classified doc outside its typology class's allowed_dirs.
+    Only .md docs classify, and only when [typology] enabled — the same gate
+    lint_typology uses, so guard and lint agree on what a 'zone' is. The
+    class is read from the INCOMING content first (a PreToolUse verdict is
+    about what is about to land, and the file may not exist yet), falling
+    back to the on-disk text for partial edits."""
+    if not rel.lower().endswith(".md"):
+        return None
+    tcfg = resolve_typology(cfg)
+    if not tcfg.get("enabled"):
+        return None
+    body = "\n".join(c for c in contents if c)
+    if not body:
+        p = cfg.root / rel
+        body = read(p) if p.is_file() else ""
+    fm = frontmatter(body) if body else {}
+    cls = _doc_class(cfg, rel, fm, tcfg)
+    if cls is None or cls == "archive":
+        return None
+    spec = tcfg["classes"].get(cls, {})
+    adirs = [str(x) for x in spec.get("allowed_dirs", [])]
+    if not adirs or _in_allowed_dirs(rel, adirs):
+        return None
+    name = rel.rsplit("/", 1)[-1]
+    dest_dir = adirs[0].rstrip("/")
+    dest = f"{dest_dir}/{name}" if dest_dir != "." else name
+    if len(adirs) == 1:
+        # one allowed dir: the destination is unambiguous — redirect is
+        # constructive in either mode (same remedy E601 prints)
+        return {"decision": "REDIRECT",
+                "reason": f"`{cls}` doc outside allowed_dirs {adirs} — canonical home is `{dest}` (E601)",
+                "redirect_to": dest, "code": "E601"}
+    if _guard_mode(cfg) == "enforce":
+        return {"decision": "DENY",
+                "reason": f"`{cls}` doc outside allowed_dirs {adirs} — several candidates, pick one (E601)",
+                "redirect_to": "", "code": "E601"}
+    return {"decision": "WARN",
+            "reason": f"`{cls}` doc outside allowed_dirs {adirs} — e.g. `{dest}` (E601)",
+            "redirect_to": dest, "code": "E601"}
+
+
+def _guard_budget(cfg: Cfg, rel: str, contents: list[str]) -> dict | None:
+    """Step 6: a write that would push a code file over its budget is a WARN —
+    advisory only, the lint still owns the verdict. Runs only when the repo
+    declared [code_budgets] enabled."""
+    if not cfg.get("code_budgets", "enabled", False):
+        return None
+    bcfg = _code_budget_cfg(cfg)
+    ext = Path(rel).suffix.lower()
+    if ext not in set(bcfg["extensions"]):
+        return None
+    if any(gmatch(rel, g, cfg) for g in bcfg["exclude"]):
+        return None
+    body = "\n".join(c for c in contents if c)
+    if not body:
+        return None
+    ov = bcfg["by_ext"].get(ext) if isinstance(bcfg.get("by_ext"), dict) else {}
+    max_lines = int((ov or {}).get("max_lines", bcfg["max_lines"]))
+    max_chars = int((ov or {}).get("max_chars", bcfg["max_chars"]))
+    lines = len(body.splitlines())
+    chars = len(body)
+    if lines <= max_lines and chars <= max_chars:
+        return None
+    bits = []
+    if lines > max_lines:
+        bits.append(f"{lines} lines > {max_lines}")
+    if chars > max_chars:
+        bits.append(f"{chars} chars > {max_chars}")
+    return {"decision": "WARN",
+            "reason": f"write would exceed code budget ({', '.join(bits)}) — split before it lands (W030)",
+            "redirect_to": "", "code": "W030"}
+
+
+def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str]) -> dict:
+    """Steps 2-6 for one repo-relative target; first match wins."""
+    hit = _guard_seal(rel, contents, cfg)
+    if hit:
+        return hit
+    why = _guard_runtime_state(rel)
+    if why:
+        return {"decision": "DENY", "reason": why, "redirect_to": "", "code": "E318"}
+    hit = _guard_residue(cfg, rel)
+    if hit:
+        return hit
+    hit = _guard_zone(cfg, rel, contents)
+    if hit:
+        return hit
+    hit = _guard_budget(cfg, rel, contents)
+    if hit:
+        return hit
+    return {"decision": "ALLOW", "reason": "", "redirect_to": "", "code": None}
+
+
+def _guard_queue(cfg: Cfg, rec: dict) -> None:
+    """Append the decision to the offline JSONL queue under
+    $XDG_CACHE_HOME/genome/guard-queue/<repo-id>/ — 24h TTL, dedup on
+    (decision, reason, path). The queue is a review surface, NEVER an apply
+    channel: nothing reads it back into the repo, and X-class findings (the
+    ones an agent may not act on) are recorded, not acted on."""
+    try:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        qdir = base / "genome" / "guard-queue" / repo_id(cfg)
+        qdir.mkdir(parents=True, exist_ok=True)
+        qf = qdir / "decisions.jsonl"
+        now_ts = time.time()
+        row = {"ts": now_ts, "decision": rec["decision"], "code": rec.get("code"),
+               "reason": rec.get("reason", ""), "path": rec.get("path", ""),
+               "redirect_to": rec.get("redirect_to", ""), "tool": rec.get("tool", "")}
+        keep: list[str] = []
+        if qf.is_file():
+            try:
+                for ln in qf.read_text(errors="replace").splitlines()[-GUARD_QUEUE_MAX:]:
+                    try:
+                        old = json.loads(ln)
+                    except json.JSONDecodeError:
+                        continue
+                    if now_ts - float(old.get("ts", 0)) <= GUARD_QUEUE_TTL:
+                        keep.append(ln)
+            except OSError:
+                keep = []
+        for ln in keep:
+            try:
+                old = json.loads(ln)
+            except json.JSONDecodeError:
+                continue
+            if (old.get("decision"), old.get("reason"), old.get("path")) == \
+                    (row["decision"], row["reason"], row["path"]):
+                return  # dedup: same finding inside the TTL window
+        with open(qf, "a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass  # the queue is best-effort; a guard that cannot log still decides
+
+
+def _guard_find_cfg(start: Path) -> Cfg | None:
+    """find_cfg() for the guard, minus its voice. `die()` prints an error
+    document BEFORE raising SystemExit — under `--json` that document lands on
+    stdout, which for a guard means phantom errors ahead of the real decision.
+    JSON mode is muted and stderr sent to devnull for the duration of the
+    probe; the SystemExit is the signal, the print was never the answer."""
+    prev = JSON_ON
+    json_mode(False)
+    try:
+        from contextlib import redirect_stderr
+        with open(os.devnull, "w") as dn, redirect_stderr(dn):
+            return find_cfg(start)
+    except SystemExit:
+        return None
+    except Exception:
+        return None
+    finally:
+        json_mode(prev)
+
+
+def guard_decide(payload: dict) -> dict:
+    """The whole pipeline for one tool-call payload -> the decision document.
+    Shared by `genome guard` (stdin/stdout) and the `genome_guard_decide` MCP
+    tool; never raises — the never-fail contract lives here so every caller
+    inherits it."""
+    out = {"decision": "ALLOW", "reason": "", "redirect_to": "", "code": None}
+    try:
+        if not isinstance(payload, dict):
+            payload = {}
+        paths, contents, cwd_hint = _guard_extract(payload)
+        if not _guard_is_write(payload):
+            out["reason"] = "read-only tool call"
+        else:
+            # The repo is bound by the write target when it names one, else by
+            # the harness's cwd hint, else the process cwd — the same upward
+            # walk `find_cfg` runs everywhere else.
+            starts = [Path(p).expanduser().parent if "/" in str(p) else Path.cwd()
+                      for p in paths[:1]] or []
+            if cwd_hint:
+                starts.append(Path(cwd_hint).expanduser())
+            starts.append(Path.cwd())
+            cfg = None
+            for st in starts:
+                cfg = _guard_find_cfg(st)
+                if cfg is not None:
+                    break
+            if cfg is None:
+                out["reason"] = "no genome.toml upward — not a genome repo"
+            elif "guard" not in getattr(cfg, "modules", set()):
+                out["reason"] = "guard module not enabled in genome.toml"
+            else:
+                best = dict(out)
+                best["path"] = ""
+                for raw_p in paths:
+                    rel = _guard_rel(cfg, raw_p)
+                    if rel is None:
+                        continue
+                    d = _guard_decide_path(cfg, rel, contents)
+                    if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
+                        best = dict(d)
+                        best["path"] = rel
+                if not paths or (best["decision"] == "ALLOW" and not best.get("reason")):
+                    best["reason"] = best.get("reason") or \
+                        ("no write target inside the repo" if not paths else "allowed")
+                out = best
+                out["tool"] = str(payload.get("tool_name") or payload.get("name") or "")
+                if out["decision"] != "ALLOW":
+                    _guard_queue(cfg, out)
+    except Exception as e:  # never-fail contract: any internal error is an ALLOW
+        out = {"decision": "ALLOW", "reason": f"guard internal error (allowed): {e}",
+               "redirect_to": "", "code": None}
+    return out
+
+
+def cmd_guard(args) -> None:
+    """`genome guard` — decide one tool call. Never exits non-zero."""
+    if getattr(args, "guard_cmd", None) == "install":
+        return cmd_guard_install(args)
+    try:
+        raw = sys.stdin.read()
+    except Exception:
+        raw = ""
+    try:
+        payload = json.loads(raw) if raw.strip() else {}
+    except json.JSONDecodeError:
+        payload = {}
+    print(json.dumps(guard_decide(payload), ensure_ascii=False, separators=(",", ":")))
+    return 0
+
+
+# ---------------------------------------------------------------- guard install (P2-2)
+
+# The hook snippet each host runs on every tool call. It is deliberately
+# minimal: pipe the harness's tool-call JSON to `genome guard --json` and, for
+# the blocking decisions, surface `reason` to the agent. Hosts without a
+# PreToolUse-equivalent get the same snippet plus manual wiring notes — genome
+# never edits a host config schema it cannot verify.
+
+_GUARD_SNIPPET = (
+    "#!/bin/sh\n"
+    "# genome guard adapter — pipes the tool-call JSON on stdin to `genome guard --json`.\n"
+    "# Install: genome guard install --host <host> --apply\n"
+    "genome guard --json\n"
+)
+
+
+def _guard_install_plan(host: str) -> dict:
+    """What `guard install` would do for `host`, without touching anything."""
+    home = Path.home()
+    if host == "claude-code":
+        target = home / ".claude" / "settings.json"
+        return {"host": host, "mode": "merge-json",
+                "target": str(target),
+                "action": "merge a PreToolUse hook running `genome guard --json` into settings.json",
+                "snippet": _GUARD_SNIPPET}
+    if host == "cursor":
+        return {"host": host, "mode": "snippet",
+                "target": str(home / ".cursor" / "hooks.json"),
+                "action": "add a preToolUse hook entry running the snippet; genome prints it, you place it",
+                "snippet": _GUARD_SNIPPET}
+    if host == "codex":
+        return {"host": host, "mode": "snippet",
+                "target": str(home / ".codex" / "config.toml"),
+                "action": "codex has no PreToolUse hook surface; run the snippet from a wrapper or alias `genome guard --json`",
+                "snippet": _GUARD_SNIPPET}
+    if host == "opencode":
+        return {"host": host, "mode": "snippet",
+                "target": str(home / ".config" / "opencode"),
+                "action": "opencode plugin/tool wrapper: pipe tool calls through the snippet",
+                "snippet": _GUARD_SNIPPET}
+    if host == "pi":
+        return {"host": host, "mode": "snippet",
+                "target": str(home / ".pi"),
+                "action": "pi hook/wrapper: pipe tool calls through the snippet",
+                "snippet": _GUARD_SNIPPET}
+    die(f"unknown host `{host}` (known: claude-code, codex, cursor, opencode, pi)", ERR)
+
+
+def _guard_claude_merge(target: Path) -> str:
+    """Merge a PreToolUse hook into ~/.claude/settings.json. Returns a one-line
+    description of what changed; preserves every existing key."""
+    data: dict = {}
+    if target.is_file():
+        try:
+            data = json.loads(target.read_text() or "{}")
+        except json.JSONDecodeError:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    hooks = data.setdefault("hooks", {})
+    if not isinstance(hooks, dict):
+        hooks = data["hooks"] = {}
+    pre = hooks.setdefault("PreToolUse", [])
+    if not isinstance(pre, list):
+        pre = hooks["PreToolUse"] = []
+    entry = {"matcher": "", "hooks": [{"type": "command",
+                                      "command": "genome guard --json"}]}
+    if entry not in pre:
+        pre.append(entry)
+    tmp = target.with_name(f".{target.name}.genome-tmp.{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, target)
+    return f"merged PreToolUse hook into {target}"
+
+
+def cmd_guard_install(args) -> None:
+    """`genome guard install --host <h> [--apply]` — DRY-RUN BY DEFAULT.
+
+    Without --apply this prints the plan and the snippet and writes NOTHING —
+    not to the host's config dir, not anywhere. With --apply it writes only
+    where genome knows the schema (claude-code settings.json); every other host
+    gets its snippet staged under ~/.config/genome/guard/ plus the manual
+    wiring step, so --apply never corrupts a config format it cannot verify.
+    """
+    host = str(getattr(args, "host", "") or "").strip().lower()
+    if not host:
+        die("guard install needs --host <claude-code|codex|cursor|opencode|pi>", ERR)
+    plan = _guard_install_plan(host)
+    apply_it = bool(getattr(args, "apply", False))
+    if getattr(args, "json", False):
+        jprint({"host": host, "apply": apply_it, "plan": plan})
+        return
+    print(f"genome guard install — host: {host} ({'APPLY' if apply_it else 'dry-run'})")
+    print(f"  target : {plan['target']}")
+    print(f"  action : {plan['action']}")
+    if not apply_it:
+        print("  (dry-run: nothing written — pass --apply to install)")
+        print("  snippet:")
+        print(plan["snippet"], end="")
+        return
+    if host == "claude-code":
+        print("  " + _guard_claude_merge(Path(plan["target"])))
+        return
+    stage = Path.home() / ".config" / "genome" / "guard"
+    stage.mkdir(parents=True, exist_ok=True)
+    snippet_path = stage / f"{host}-guard.sh"
+    atomic_write(snippet_path, plan["snippet"])
+    os.chmod(snippet_path, 0o755)
+    print(f"  staged snippet at {snippet_path} — wire it per the action above")
+# ---------------------------------------------------------------- daemon: mcp / serve / hooks
+#
+# Wave-3 P2-3. Three surfaces over the same read-only core:
+#
+#   genome mcp            newline-delimited JSON-RPC on stdio — the 7 read-only/
+#                         plan-only tools an MCP host calls. Every failure is
+#                         {"error": {"code", "message"}}; a traceback never
+#                         reaches the wire.
+#   genome serve          loopback-only ThreadingHTTPServer (127.0.0.1, [daemon]
+#                         port default 47613): GET /health, POST /mcp (the same
+#                         JSON-RPC dispatcher), GET /events (the watch feed).
+#                         Optional bearer token from ~/.config/genome/daemon.token.
+#                         The daemon NEVER writes repo files — it opens the
+#                         index read-only and its watch loop only stats.
+#   genome hooks install  post-commit / post-checkout hooks running
+#                         `genome index --incremental` (+ `genome graph update`
+#                         when [graph] enabled). Dry-run by default; --apply
+#                         writes, preserving any existing hook body.
+
+DAEMON_DEFAULT_PORT = 47613
+MCP_PROTOCOL_VERSION = "2024-11-05"
+_MCP_TOOLS = (
+    "genome_status", "genome_lint", "genome_typology_check",
+    "genome_remediate_plan", "genome_card", "genome_index_status",
+    "genome_guard_decide",
+)
+
+
+# ---------------------------------------------------------------- shared read-only core
+
+def _daemon_cfg() -> Cfg:
+    cfg = find_cfg()
+    cfg.need("daemon")
+    return cfg
+
+
+def _tool_error(code: str, message: str) -> dict:
+    return {"error": {"code": code, "message": message}}
+
+
+def _mcp_status(cfg: Cfg, _args: dict) -> dict:
+    tcfg = resolve_typology(cfg)
+    return {"repo": repo_id(cfg), "root": str(cfg.root), "version": VERSION,
+            "modules": sorted(cfg.modules), "git": is_git(cfg),
+            "typology": {"enabled": tcfg["enabled"], "profile": tcfg["profile"]},
+            "guard": {"module": "guard" in cfg.modules,
+                      "mode": str(cfg.get("guard", "mode", "warn"))}}
+
+
+def _mcp_lint(cfg: Cfg, args: dict) -> dict:
+    only = args.get("only") if isinstance(args.get("only"), str) else None
+    found = run_lint(cfg, only=only, include_app=not bool(args.get("fast", True)))
+    cap = int(args.get("limit", 200) or 200)
+    return {"total": len(found), "findings": found[:cap],
+            "truncated": len(found) > cap}
+
+
+def _mcp_typology(cfg: Cfg, _args: dict) -> dict:
+    out = lint_typology_profile(cfg)
+    tcfg = resolve_typology(cfg)
+    if tcfg["enabled"]:
+        out += lint_typology(cfg)
+    return {"enabled": tcfg["enabled"], "profile": tcfg["profile"],
+            "findings": out, "total": len(out)}
+
+
+def _mcp_remediate(cfg: Cfg, args: dict) -> dict:
+    found = run_lint(cfg, only=args.get("only") if isinstance(args.get("only"), str) else None,
+                     include_app=not bool(args.get("fast", True)))
+    cap = int(args.get("limit", 200) or 200)
+    groups: dict[str, list] = {}
+    for f in found[:cap]:
+        code = f[:4]
+        cls = classify(code)
+        groups.setdefault(cls, []).append(
+            {"code": code, "class": cls, "agent_may_act": cls in AGENT_MAY_ACT,
+             "meaning": CLASS_MEANING.get(cls, ""), "text": f})
+    return {"total": len(found), "truncated": len(found) > cap,
+            "classes": {k: v for k, v in sorted(groups.items())},
+            "class_meanings": CLASS_MEANING}
+
+
+def _mcp_card(cfg: Cfg, _args: dict) -> dict:
+    return build_card(cfg)
+
+
+def _mcp_index_status(cfg: Cfg, _args: dict) -> dict:
+    p = index_path(cfg)
+    if not p.is_file():
+        return {"exists": False, "path": cfg.rel(p)}
+    try:
+        import sqlite3
+        st = p.stat()
+        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+        try:
+            counts = {t: con.execute(f"select count(*) from {t}").fetchone()[0]
+                      for t in ("docs", "sec", "ent", "edges")}
+        finally:
+            con.close()
+    except Exception as e:
+        return {"exists": True, "path": cfg.rel(p), "error": str(e)}
+    return {"exists": True, "path": cfg.rel(p), "bytes": st.st_size,
+            "mtime": st.st_mtime, **counts}
+
+
+def _mcp_guard_decide(cfg: Cfg, args: dict) -> dict:
+    payload = args.get("tool_call")
+    if not isinstance(payload, dict) and (
+            args.get("tool_name") or args.get("tool_input")):
+        payload = args  # a bare tool-call payload is accepted too
+    if not isinstance(payload, dict):
+        return _tool_error("bad_params", "genome_guard_decide needs {tool_call: {...}}")
+    return guard_decide(payload)
+
+
+_MCP_IMPL = {
+    "genome_status": _mcp_status,
+    "genome_lint": _mcp_lint,
+    "genome_typology_check": _mcp_typology,
+    "genome_remediate_plan": _mcp_remediate,
+    "genome_card": _mcp_card,
+    "genome_index_status": _mcp_index_status,
+    "genome_guard_decide": _mcp_guard_decide,
+}
+
+_MCP_SCHEMAS = {
+    "genome_status": {"type": "object", "properties": {}, "additionalProperties": False},
+    "genome_lint": {"type": "object", "properties": {
+        "only": {"type": "string"}, "fast": {"type": "boolean", "default": True},
+        "limit": {"type": "integer", "default": 200}},
+        "additionalProperties": False},
+    "genome_typology_check": {"type": "object", "properties": {}, "additionalProperties": False},
+    "genome_remediate_plan": {"type": "object", "properties": {
+        "only": {"type": "string"}, "fast": {"type": "boolean", "default": True},
+        "limit": {"type": "integer", "default": 200}},
+        "additionalProperties": False},
+    "genome_card": {"type": "object", "properties": {}, "additionalProperties": False},
+    "genome_index_status": {"type": "object", "properties": {}, "additionalProperties": False},
+    "genome_guard_decide": {"type": "object", "properties": {
+        "tool_call": {"type": "object"}}, "required": ["tool_call"],
+        "additionalProperties": False},
+}
+
+
+def _mcp_tools_list() -> list[dict]:
+    desc = {
+        "genome_status": "repo id, modules, typology profile, guard mode — one-call orientation",
+        "genome_lint": "run the enabled-module lint and return findings (read-only)",
+        "genome_typology_check": "typology profile checks + E601-E603/W603-W606 findings",
+        "genome_remediate_plan": "lint findings joined to remediation classes (plan only, never acts)",
+        "genome_card": "the repo's federation card (build_card, read-only)",
+        "genome_index_status": ".genome/index.db presence, size, row counts (read-only sqlite)",
+        "genome_guard_decide": "the guard pipeline verdict for one tool-call payload",
+    }
+    return [{"name": n, "description": desc[n],
+             "inputSchema": _MCP_SCHEMAS[n]} for n in _MCP_TOOLS]
+
+
+def _mcp_call(cfg: Cfg, name: str, args: dict) -> dict:
+    """One tools/call -> the tool result object. Errors are data, never tracebacks."""
+    fn = _MCP_IMPL.get(name)
+    if fn is None:
+        return {"content": [{"type": "text",
+                             "text": json.dumps(_tool_error("unknown_tool", name))}],
+                "isError": True}
+    try:
+        result = fn(cfg, args if isinstance(args, dict) else {})
+        if isinstance(result, dict) and "error" in result:
+            return {"content": [{"type": "text", "text": json.dumps(result)}], "isError": True}
+        return {"content": [{"type": "text",
+                             "text": json.dumps(result, ensure_ascii=False, default=str)}],
+                "isError": False}
+    except SystemExit as e:
+        return {"content": [{"type": "text",
+                             "text": json.dumps(_tool_error("tool_failed",
+                                                          f"command exited {e.code}"))}],
+                "isError": True}
+    except Exception as e:
+        return {"content": [{"type": "text",
+                             "text": json.dumps(_tool_error("tool_failed", str(e)))}],
+                "isError": True}
+
+
+def _jsonrpc_error(rid, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": rid, "error": {"code": code, "message": message}}
+
+
+def _jsonrpc_result(rid, result) -> dict:
+    return {"jsonrpc": "2.0", "id": rid, "result": result}
+
+
+def mcp_dispatch(cfg: Cfg, req: dict) -> dict | None:
+    """One JSON-RPC message -> response dict, or None for notifications.
+    Methods: initialize, ping, tools/list, tools/call. Everything else is a
+    JSON-RPC error, and no path raises."""
+    if not isinstance(req, dict) or req.get("jsonrpc") != "2.0":
+        return _jsonrpc_error(req.get("id") if isinstance(req, dict) else None,
+                              -32600, "invalid JSON-RPC request")
+    rid = req.get("id")
+    method = req.get("method")
+    params = req.get("params") or {}
+    if rid is None:  # notification — never answered
+        return None
+    try:
+        if method == "initialize":
+            pv = params.get("protocolVersion") if isinstance(params, dict) else None
+            return _jsonrpc_result(rid, {
+                "protocolVersion": pv or MCP_PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "genome-mcp", "version": VERSION}})
+        if method == "ping":
+            return _jsonrpc_result(rid, {})
+        if method == "tools/list":
+            return _jsonrpc_result(rid, {"tools": _mcp_tools_list()})
+        if method == "tools/call":
+            name = params.get("name") if isinstance(params, dict) else None
+            args = params.get("arguments") if isinstance(params, dict) else {}
+            if not isinstance(name, str):
+                return _jsonrpc_error(rid, -32602, "tools/call needs params.name")
+            return _jsonrpc_result(rid, _mcp_call(cfg, name, args))
+        return _jsonrpc_error(rid, -32601, f"method not found: {method}")
+    except Exception as e:
+        return _jsonrpc_error(rid, -32603, f"internal error: {e}")
+
+
+# ---------------------------------------------------------------- genome mcp (stdio)
+
+def cmd_mcp(args) -> None:
+    """Newline-delimited JSON-RPC stdio server. One request per line; responses
+    are one JSON document per line. Read-only: every tool is a query or a plan."""
+    cfg = _daemon_cfg()
+    out = sys.stdout
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except json.JSONDecodeError:
+            resp = _jsonrpc_error(None, -32700, "parse error")
+        else:
+            if isinstance(req, list):
+                resps = [r for r in (mcp_dispatch(cfg, m) for m in req) if r is not None]
+                if not resps:
+                    continue
+                out.write(json.dumps(resps, ensure_ascii=False) + "\n")
+                out.flush()
+                continue
+            resp = mcp_dispatch(cfg, req)
+        if resp is not None:
+            out.write(json.dumps(resp, ensure_ascii=False) + "\n")
+            out.flush()
+
+
+# ---------------------------------------------------------------- genome serve (loopback HTTP)
+
+_SERVE_STATE = {"started": time.time(), "events": [], "seq": 0}
+
+
+def _watch_ignore(cfg: Cfg) -> list[str]:
+    p = cfg.root / ".genome" / "watch-ignore"
+    pats = []
+    for ln in read(p).splitlines():
+        ln = ln.strip()
+        if ln and not ln.startswith("#"):
+            pats.append(ln)
+    return pats
+
+
+def _watch_scan(cfg: Cfg) -> dict[str, float]:
+    """{relpath: mtime} over the repo, pruning heavy/hidden dirs. Read-only."""
+    out: dict[str, float] = {}
+    skip = set(HEAVY_DIRS) | {".genome"}
+    for dirpath, dirs, files in os.walk(cfg.root):
+        dirs[:] = sorted(d for d in dirs if d not in skip and not d.startswith("."))
+        for fn in files:
+            p = Path(dirpath) / fn
+            try:
+                out[cfg.rel(p)] = p.stat().st_mtime
+            except OSError:
+                continue
+    return out
+
+
+def _watch_loop(cfg: Cfg, interval: float) -> None:
+    """Polling watch: diff mtimes, append change events to the ring buffer.
+    The daemon writes NOTHING to the repo — .genome/index.db is refreshed by
+    the git hooks (`genome hooks install`), not by serve."""
+    snap = _watch_scan(cfg)
+    ignores = _watch_ignore(cfg)
+    while True:
+        time.sleep(interval)
+        try:
+            cur = _watch_scan(cfg)
+        except Exception:
+            continue
+        evs = []
+        for rel, mt in cur.items():
+            if rel not in snap or snap[rel] != mt:
+                if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(Path(rel).name, pat)
+                       for pat in ignores):
+                    continue
+                evs.append({"seq": 0, "op": "change" if rel in snap else "create",
+                            "path": rel, "mtime": mt})
+        for rel in set(snap) - set(cur):
+            evs.append({"seq": 0, "op": "delete", "path": rel, "mtime": 0})
+        if evs:
+            for e in evs:
+                _SERVE_STATE["seq"] += 1
+                e["seq"] = _SERVE_STATE["seq"]
+                e["ts"] = time.time()
+            _SERVE_STATE["events"] = (_SERVE_STATE["events"] + evs)[-200:]
+        snap = cur
+
+
+def _watch_inotify(cfg: Cfg, interval: float) -> None:
+    """ctypes inotify on the repo root + subdirs (non-recursive by kernel
+    design — we add a watch per directory, capped). ANY failure falls back to
+    the polling loop; inotify is an optimisation, never a requirement."""
+    try:
+        import ctypes
+        import struct
+        libc = ctypes.CDLL("libc.so.6", use_errno=True)
+        IN_CLOSE_WRITE = 0x00000008
+        IN_MOVED_TO = 0x00000080
+        IN_CREATE = 0x00000100
+        IN_DELETE = 0x00000200
+        IN_MODIFY = 0x00000002
+        MASK = IN_MODIFY | IN_CLOSE_WRITE | IN_CREATE | IN_DELETE | IN_MOVED_TO
+        fd = libc.inotify_init1(0)
+        if fd < 0:
+            raise OSError(ctypes.get_errno(), "inotify_init1")
+        wd_to_dir: dict[int, str] = {}
+        dirs = [cfg.root]
+        for dirpath, dns, _fns in os.walk(cfg.root):
+            dns[:] = [d for d in dns if d not in HEAVY_DIRS and not d.startswith(".")]
+            dirs += [Path(dirpath) / d for d in dns]
+            if len(dirs) > 512:
+                break
+        for d in dirs[:512]:
+            wd = libc.inotify_add_watch(fd, os.fsencode(d), MASK)
+            if wd >= 0:
+                wd_to_dir[wd] = str(d)
+        ignores = _watch_ignore(cfg)
+        evmap = {IN_MODIFY: "change", IN_CLOSE_WRITE: "change", IN_CREATE: "create",
+                 IN_MOVED_TO: "create", IN_DELETE: "delete"}
+        while True:
+            try:
+                buf = os.read(fd, 65536)
+            except OSError:
+                break
+            if not buf:
+                break
+            i = 0
+            while i < len(buf):
+                wd, mask, _cookie, ln = struct.unpack_from("iIII", buf, i)
+                name = buf[i + 16:i + 16 + ln].rstrip(b"\0").decode(errors="replace")
+                i += 16 + ln
+                d = wd_to_dir.get(wd)
+                if not d or not name:
+                    continue
+                rel = cfg.rel(Path(d) / name)
+                if any(fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat) for pat in ignores):
+                    continue
+                _SERVE_STATE["seq"] += 1
+                _SERVE_STATE["events"] = (_SERVE_STATE["events"] + [{
+                    "seq": _SERVE_STATE["seq"], "op": evmap.get(mask & MASK, "change"),
+                    "path": rel, "ts": time.time()}])[-200:]
+    except Exception:
+        _watch_loop(cfg, interval)
+
+
+def _serve_handler(cfg: Cfg):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    token_file = Path.home() / ".config" / "genome" / "daemon.token"
+    token = token_file.read_text().strip() if token_file.is_file() else ""
+
+    class H(BaseHTTPRequestHandler):
+        server_version = f"genome-serve/{VERSION}"
+
+        def _auth_ok(self) -> bool:
+            if not token:
+                return True
+            auth = self.headers.get("Authorization", "")
+            return auth == f"Bearer {token}"
+
+        def _json(self, code: int, obj: dict) -> None:
+            body = json.dumps(obj, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):  # quiet: a daemon does not chat on stderr per request
+            pass
+
+        def do_GET(self):
+            if self.path == "/health":
+                return self._json(200, {"ok": True, "service": "genome-serve",
+                                        "version": VERSION, "repo": repo_id(cfg),
+                                        "uptime_s": round(time.time() - _SERVE_STATE["started"], 1)})
+            if not self._auth_ok():
+                return self._json(401, {"error": {"code": "unauthorized", "message": "bearer token required"}})
+            if self.path == "/events":
+                since = 0
+                qs = self.path.partition("?")[2]
+                for kv in qs.split("&"):
+                    if kv.startswith("since="):
+                        try:
+                            since = int(kv.split("=", 1)[1])
+                        except ValueError:
+                            pass
+                evs = [e for e in _SERVE_STATE["events"] if e["seq"] > since]
+                return self._json(200, {"events": evs, "latest": _SERVE_STATE["seq"]})
+            self._json(404, {"error": {"code": "not_found", "message": self.path}})
+
+        def do_POST(self):
+            if self.path != "/mcp":
+                return self._json(404, {"error": {"code": "not_found", "message": self.path}})
+            if not self._auth_ok():
+                return self._json(401, {"error": {"code": "unauthorized", "message": "bearer token required"}})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                req = json.loads(self.rfile.read(n) or b"{}")
+            except Exception:
+                return self._json(400, _jsonrpc_error(None, -32700, "parse error"))
+            if isinstance(req, list):
+                resps = [r for r in (mcp_dispatch(cfg, m) for m in req) if r is not None]
+                return self._json(200, resps if resps else {})
+            resp = mcp_dispatch(cfg, req)
+            self._json(200, resp if resp is not None else {})
+
+    return H
+
+
+def cmd_serve(args) -> None:
+    """`genome serve` — loopback-only read daemon. Binds 127.0.0.1 only; the
+    repo is opened read-only (the index via mode=ro sqlite, the watch via stat).
+    Ctrl-C stops it."""
+    cfg = _daemon_cfg()
+    port = int(cfg.get("daemon", "port", DAEMON_DEFAULT_PORT) or DAEMON_DEFAULT_PORT)
+    interval = float(cfg.get("daemon", "watch_interval", 30) or 30)
+    use_inotify = bool(cfg.get("daemon", "inotify", False))
+    handler = _serve_handler(cfg)
+    import threading
+    from http.server import ThreadingHTTPServer
+    httpd = ThreadingHTTPServer(("127.0.0.1", port), handler)
+    threading.Thread(target=(lambda: (_watch_inotify(cfg, interval) if use_inotify
+                                      else _watch_loop(cfg, interval))),
+                     daemon=True).start()
+    print(f"genome serve: http://127.0.0.1:{port}  repo={repo_id(cfg)} "
+          f"(read-only; watch={'inotify' if use_inotify else f'poll {interval:g}s'})")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        httpd.server_close()
+
+
+# ---------------------------------------------------------------- genome hooks install
+
+_HOOK_BEGIN = "# >>> genome hooks (genome hooks install) >>>"
+_HOOK_END = "# <<< genome hooks <<<"
+
+
+def _hook_script(cfg: Cfg) -> str:
+    lines = ["#!/bin/sh", _HOOK_BEGIN,
+             "# Keep the search index fresh after ref moves; read-only apart from",
+             "# .genome/index.db, which is the tool's own cache.",
+             "genome index --incremental >/dev/null 2>&1 || true"]
+    if cfg.get("graph", "enabled", False):
+        lines.append("genome graph update >/dev/null 2>&1 || true")
+    lines.append(_HOOK_END)
+    return "\n".join(lines) + "\n"
+
+
+def _install_hook(hook_path: Path, script: str, apply_it: bool) -> str:
+    """Merge the marker block into an existing hook (replacing a prior genome
+    block, preserving everything else) or append it. Returns a plan line."""
+    existing = hook_path.read_text() if hook_path.is_file() else ""
+    if _HOOK_BEGIN in existing:
+        head = existing.split(_HOOK_BEGIN)[0]
+        tail = existing.split(_HOOK_END, 1)[1] if _HOOK_END in existing else ""
+        # keep any pre-genome content, drop the old block
+        merged = head + script + tail.lstrip("\n")
+        action = "replace genome block"
+    elif existing.strip():
+        merged = existing.rstrip("\n") + "\n\n" + script
+        action = "append genome block"
+    else:
+        merged = script
+        action = "create hook"
+    if apply_it:
+        hook_path.write_text(merged)
+        os.chmod(hook_path, 0o755)
+    return f"{action}: {hook_path}"
+
+
+def cmd_hooks(args) -> None:
+    """`genome hooks install [--apply]` — git post-commit/post-checkout hooks.
+    Dry-run prints the plan; --apply writes into .git/hooks only."""
+    if getattr(args, "hooks_cmd", None) != "install":
+        die("hooks takes `install`", ERR)
+    cfg = _daemon_cfg()
+    if not is_git(cfg):
+        die("hooks install needs a git repo (.git/hooks is the install target)", ERR)
+    script = _hook_script(cfg)
+    hook_dir = cfg.root / ".git" / "hooks"
+    names = ["post-commit", "post-checkout"]
+    if getattr(args, "json", False):
+        jprint({"apply": bool(getattr(args, "apply", False)),
+                "hooks": [str(hook_dir / n) for n in names],
+                "graph_update": bool(cfg.get("graph", "enabled", False)),
+                "script": script})
+        return
+    apply_it = bool(getattr(args, "apply", False))
+    print(f"genome hooks install — {'APPLY' if apply_it else 'dry-run'} "
+          f"(repo={repo_id(cfg)}, graph_update={cfg.get('graph', 'enabled', False)})")
+    for n in names:
+        print("  " + _install_hook(hook_dir / n, script, apply_it))
+    if not apply_it:
+        print("  (dry-run: nothing written — pass --apply to install)")
+    else:
+        print("  installed; `genome index --incremental" +
+              (" && genome graph update" if cfg.get("graph", "enabled", False) else "") + "` runs on each commit/checkout")
+# ---------------------------------------------------------------- graphify: cache-local graphs + deterministic gap-fill
+#
+# Wave-3 P2-4/P2-5/P2-6. `genome graph <sub>` wraps Graphify 0.9.x WITHOUT ever
+# letting it write into the repo or a host skill dir:
+#
+#   * every graphify invocation runs with GRAPHIFY_OUT=<cache>/<repo-id> and
+#     GRAPHIFY_NO_AUTO_REFRESH=1, so graph.json lands strictly under
+#     $XDG_CACHE_HOME/genome/graphs/<repo-id>/ (P1-2 repo-id, same ladder as
+#     every other cache);
+#   * `genome graph install` deliberately does NOT run `graphify install` —
+#     that subcommand copies skill files into host config dirs, which is the
+#     one thing this wrapper exists to avoid. Install = locate the binary,
+#     create the cache dir, run the gap-fill extractors, first `update`;
+#   * the gap-fill extractors are deterministic stdlib-only passes (zero LLM,
+#     zero network) emitting graph-patch.json in the SAME NetworkX node-link
+#     shape graphify's graph.json uses, for the file types graphify's AST
+#     pass does not reach: .mq4/.mq5, .ipynb, .tex, Dockerfile, .csv, and
+#     Markdown [[wikilinks]] + YAML frontmatter edges;
+#   * `rollup` merges every cached per-repo graph via `graphify merge-graphs`
+#     into <cache>/global-graph.json — cache-local, so `graphify global add`
+#     (which writes ~/.graphify/) is deliberately not used.
+
+GRAPHIFY_SUBCMDS = ("install", "update", "check-update", "status", "rollup")
+GRAPHIFY_CACHE_ROOT = "genome/graphs"
+GRAPHIFY_MIN_VERSION = (0, 9, 0)
+
+_MQ4_EXTS = (".mq4", ".mq5")
+_FN_DEF_RE = re.compile(
+    r"^\s*(?:int|void|double|bool|string|datetime|color|long|ulong|float|char|"
+    r"short|ushort|uint|ushort)\s+([A-Za-z_]\w*)\s*\(", re.M)
+_MQ_INPUT_RE = re.compile(r"^\s*input\s+(?:const\s+)?[\w\s]+?\s([A-Za-z_]\w*)\s*[=;]", re.M)
+_MQ_CLASS_RE = re.compile(r"^\s*class\s+([A-Za-z_]\w*)", re.M)
+_MQ_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.M)
+_IPYNB_IMPORT_RE = re.compile(r"^\s*(?:import\s+([\w.]+)|from\s+([\w.]+)\s+import)", re.M)
+_IPYNB_DEF_RE = re.compile(r"^\s*(?:def\s+([A-Za-z_]\w*)|class\s+([A-Za-z_]\w*))", re.M)
+_MD_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*$", re.M)
+_TEX_SECTION_RE = re.compile(r"\\(?:section|subsection|subsubsection|chapter|part)\*?\s*\{([^}]*)\}")
+_TEX_LABEL_RE = re.compile(r"\\label\{([^}]+)\}")
+_TEX_REF_RE = re.compile(r"\\(?:ref|eqref|pageref|autoref)\{([^}]+)\}")
+_TEX_CITE_RE = re.compile(r"\\cite[tp]?\{([^}]+)\}")
+_TEX_INPUT_RE = re.compile(r"\\(?:input|include)\{([^}]+)\}")
+_DOCKER_FROM_RE = re.compile(r"^\s*FROM\s+(?:--\S+\s+)*(\S+)", re.M | re.I)
+_DOCKER_COPY_RE = re.compile(r"^\s*(?:COPY|ADD)\s+(?:--\S+\s+)*(\S+)\s+(\S+)", re.M | re.I)
+_DOCKER_RUN_RE = re.compile(r"^\s*RUN\s+(.+)$", re.M | re.I)
+_DOCKER_EXPOSE_RE = re.compile(r"^\s*EXPOSE\s+(\S+)", re.M | re.I)
+_DOCKER_ENV_RE = re.compile(r"^\s*ENV\s+(\w+)=(\S+)", re.M | re.I)
+_WIKILINK_RE = re.compile(r"\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]")
+_FM_EDGE_KEYS = ("cites", "references", "links", "depends_on", "see_also", "related")
+
+
+# ---------------------------------------------------------------- cache + binary
+
+def _graphify_bin() -> str | None:
+    return shutil.which("graphify")
+
+
+def _graphs_cache_root() -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / GRAPHIFY_CACHE_ROOT
+
+
+def _graph_dir(cfg: Cfg) -> Path:
+    return _graphs_cache_root() / repo_id(cfg)
+
+
+def _graphify_env(cfg: Cfg) -> dict:
+    """The env every graphify call runs under: output strictly inside the
+    genome cache, auto-refresh off (a hook must never spawn a rebuild)."""
+    return {**os.environ, "GRAPHIFY_OUT": str(_graph_dir(cfg)),
+            "GRAPHIFY_NO_AUTO_REFRESH": "1"}
+
+
+def _sh_env(cfg: Cfg, *args: str, timeout: int = 900) -> tuple[int, str, str]:
+    try:
+        r = subprocess.run([_graphify_bin() or "graphify", *args], cwd=cfg.root,
+                           env=_graphify_env(cfg), capture_output=True, text=True,
+                           timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except FileNotFoundError:
+        return 127, "", "graphify: not found on PATH"
+    except subprocess.TimeoutExpired:
+        return 124, "", f"graphify timed out after {timeout}s"
+
+
+def _graph_files(cfg: Cfg) -> list[Path]:
+    """Repo files the extractors read: everything except heavy/hidden dirs —
+    the same prune `_typology_docs` and `tracked` use."""
+    out: list[Path] = []
+    for dirpath, dirs, files in os.walk(cfg.root):
+        dirs[:] = sorted(d for d in dirs if d not in HEAVY_DIRS and not d.startswith("."))
+        for fn in sorted(files):
+            out.append(Path(dirpath) / fn)
+    return out
+
+
+# ---------------------------------------------------------------- gap-fill extractors
+#
+# All extractors emit ONE graph-patch.json in NetworkX node-link shape — the
+# same document shape as graphify's graph.json ({directed, multigraph, graph,
+# nodes, links, hyperedges}) — so a consumer can merge or diff the two without
+# a translator. Node ids are deterministic `gap:<kind>:<slug>` strings; edges
+# carry relation/confidence/weight/source_file like graphify's own links.
+
+def _patch_new() -> dict:
+    return {"directed": True, "multigraph": False,
+            "graph": {"generator": "genome-gapfill", "version": VERSION},
+            "nodes": {}, "links": [], "hyperedges": [],
+            "_order": []}
+
+
+def _pnode(patch: dict, nid: str, label: str, file_type: str,
+           source_file: str, **kw) -> None:
+    if nid in patch["nodes"]:
+        return
+    node = {"id": nid, "label": label, "norm_label": label.casefold(),
+            "file_type": file_type, "source_file": source_file,
+            "source_location": kw.pop("source_location", None)}
+    node.update(kw)
+    patch["nodes"][nid] = node
+    patch["_order"].append(nid)
+
+
+def _pedge(patch: dict, src: str, tgt: str, relation: str,
+           source_file: str, location: str | None = None) -> None:
+    patch["links"].append({
+        "relation": relation, "confidence": "EXTRACTED", "confidence_score": 1.0,
+        "source_file": source_file, "source_location": location, "weight": 1.0,
+        "_src": src, "_tgt": tgt, "source": src, "target": tgt})
+
+
+def _file_node(patch: dict, rel: str, ftype: str = "code") -> str:
+    nid = "gap:file:" + rel
+    _pnode(patch, nid, rel.rsplit("/", 1)[-1], ftype, rel)
+    return nid
+
+
+def _slug(s: str, n: int = 60) -> str:
+    return slugify(s, n) or "x"
+
+
+def _extract_mq(patch: dict, path: Path, rel: str) -> None:
+    """.mq4/.mq5: function defs, input declarations, classes, #include edges."""
+    text = read(path)
+    fnode = _file_node(patch, rel)
+    for name in _MQ_CLASS_RE.findall(text):
+        nid = f"gap:mq:class:{_slug(name)}"
+        _pnode(patch, nid, name, "code", rel, kind="class")
+        _pedge(patch, fnode, nid, "contains", rel)
+    for name in _FN_DEF_RE.findall(text):
+        nid = f"gap:mq:function:{_slug(name)}"
+        _pnode(patch, nid, name, "code", rel, kind="function")
+        _pedge(patch, fnode, nid, "contains", rel)
+    for name in _MQ_INPUT_RE.findall(text):
+        nid = f"gap:mq:input:{_slug(name)}"
+        _pnode(patch, nid, name, "code", rel, kind="input")
+        _pedge(patch, fnode, nid, "defines", rel)
+    for inc in _MQ_INCLUDE_RE.findall(text):
+        nid = f"gap:mq:include:{_slug(inc)}"
+        _pnode(patch, nid, inc, "code", rel, kind="include")
+        _pedge(patch, fnode, nid, "includes", rel)
+
+
+def _extract_ipynb(patch: dict, path: Path, rel: str) -> None:
+    """.ipynb: code-cell imports and defs + markdown headings. Read-only JSON."""
+    try:
+        nb = json.loads(path.read_text(errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return
+    cells = nb.get("cells") if isinstance(nb, dict) else None
+    if not isinstance(cells, list):
+        return
+    fnode = _file_node(patch, rel, "document")
+    ci = 0
+    for cell in cells:
+        ci += 1
+        src = "".join(cell.get("source") or []) if isinstance(cell, dict) else ""
+        if not isinstance(cell, dict):
+            continue
+        loc = f"cell {ci}"
+        if cell.get("cell_type") == "markdown":
+            for m in _MD_HEADING_RE.finditer(src):
+                title = m.group(2).strip()
+                nid = f"gap:ipynb:heading:{_slug(rel + '#' + title, 80)}"
+                _pnode(patch, nid, title, "document", rel, kind="heading")
+                _pedge(patch, fnode, nid, "contains", rel, loc)
+        elif cell.get("cell_type") == "code":
+            for mod in [a or b for a, b in _IPYNB_IMPORT_RE.findall(src)]:
+                nid = f"gap:module:{_slug(mod)}"
+                _pnode(patch, nid, mod, "code", rel, kind="module")
+                _pedge(patch, fnode, nid, "imports", rel, loc)
+            for a, b in _IPYNB_DEF_RE.findall(src):
+                name = a or b
+                nid = f"gap:py:symbol:{_slug(name)}"
+                _pnode(patch, nid, name, "code", rel, kind="symbol")
+                _pedge(patch, fnode, nid, "contains", rel, loc)
+
+
+def _extract_tex(patch: dict, path: Path, rel: str) -> None:
+    """.tex: sections, labels, refs, cites, \\input/\\include edges."""
+    text = read(path)
+    fnode = _file_node(patch, rel, "document")
+    for title in _TEX_SECTION_RE.findall(text):
+        nid = f"gap:tex:section:{_slug(rel + '#' + title, 80)}"
+        _pnode(patch, nid, title.strip(), "document", rel, kind="section")
+        _pedge(patch, fnode, nid, "contains", rel)
+    for lab in _TEX_LABEL_RE.findall(text):
+        nid = f"gap:tex:label:{_slug(lab)}"
+        _pnode(patch, nid, lab, "document", rel, kind="label")
+        _pedge(patch, fnode, nid, "labels", rel)
+    for tgt in _TEX_REF_RE.findall(text):
+        nid = f"gap:tex:label:{_slug(tgt)}"
+        _pnode(patch, nid, tgt, "document", rel, kind="label")
+        _pedge(patch, fnode, nid, "references", rel)
+    for cites in _TEX_CITE_RE.findall(text):
+        for key in cites.split(","):
+            key = key.strip()
+            if not key:
+                continue
+            nid = f"gap:tex:cite:{_slug(key)}"
+            _pnode(patch, nid, key, "document", rel, kind="citation")
+            _pedge(patch, fnode, nid, "cites", rel)
+    for inc in _TEX_INPUT_RE.findall(text):
+        tgt = inc if inc.endswith(".tex") else inc + ".tex"
+        nid = "gap:file:" + _norm_rel(tgt)
+        _pnode(patch, nid, tgt.rsplit("/", 1)[-1], "document", tgt)
+        _pedge(patch, fnode, nid, "inputs", rel)
+
+
+def _extract_dockerfile(patch: dict, path: Path, rel: str) -> None:
+    """Dockerfile: FROM base images, COPY/ADD sources, RUN commands, EXPOSE
+    ports, ENV vars — each a typed node edged from the file node."""
+    text = read(path)
+    fnode = _file_node(patch, rel, "config")
+    base = rel.rsplit("/", 1)[0] if "/" in rel else "."
+    for img in _DOCKER_FROM_RE.findall(text):
+        nid = f"gap:docker:image:{_slug(img)}"
+        _pnode(patch, nid, img, "config", rel, kind="base_image")
+        _pedge(patch, fnode, nid, "from", rel)
+    for src, _dst in _DOCKER_COPY_RE.findall(text):
+        tgt = src.rstrip("/")
+        full = _norm_rel(f"{base}/{tgt}" if base != "." else tgt)
+        nid = "gap:file:" + full
+        _pnode(patch, nid, tgt.rsplit("/", 1)[-1], "code", full)
+        _pedge(patch, fnode, nid, "copies", rel)
+    for cmd in _DOCKER_RUN_RE.findall(text):
+        cmd = " ".join(cmd.split())[:120]
+        nid = f"gap:docker:run:{_slug(cmd, 80)}"
+        _pnode(patch, nid, cmd, "config", rel, kind="run")
+        _pedge(patch, fnode, nid, "runs", rel)
+    for port in _DOCKER_EXPOSE_RE.findall(text):
+        nid = f"gap:docker:port:{_slug(port)}"
+        _pnode(patch, nid, port, "config", rel, kind="port")
+        _pedge(patch, fnode, nid, "exposes", rel)
+    for k, v in _DOCKER_ENV_RE.findall(text):
+        nid = f"gap:docker:env:{_slug(k)}"
+        _pnode(patch, nid, f"{k}={v}", "config", rel, kind="env")
+        _pedge(patch, fnode, nid, "sets_env", rel)
+
+
+def _extract_csv(patch: dict, path: Path, rel: str) -> None:
+    """.csv: the header row becomes a schema node listing its columns."""
+    try:
+        header = path.read_text(errors="replace").splitlines()[0]
+    except (OSError, IndexError):
+        return
+    cols = [c.strip().strip('"') for c in header.split(",") if c.strip()]
+    if not cols:
+        return
+    fnode = _file_node(patch, rel, "data")
+    nid = f"gap:csv:schema:{_slug(rel, 80)}"
+    _pnode(patch, nid, f"{len(cols)} columns", "data", rel, kind="schema",
+           columns=cols)
+    _pedge(patch, fnode, nid, "has_schema", rel)
+
+
+def _extract_markdown(patch: dict, path: Path, rel: str) -> None:
+    """Markdown: [[wikilinks]] edges + YAML frontmatter relation edges.
+    The file node carries its frontmatter id/title when present."""
+    text = read(path)
+    fnode = _file_node(patch, rel, "document")
+    fm = frontmatter(text)
+    if fm:
+        for k in ("id", "title"):
+            if fm.get(k):
+                patch["nodes"][fnode][k] = fm[k]
+        for k in _FM_EDGE_KEYS:
+            raw = fm.get(k)
+            if not raw:
+                continue
+            vals = re.split(r"[,\s]+", str(raw))
+            for v in vals:
+                v = v.strip().strip("[]")
+                if not v:
+                    continue
+                # a value that looks like a repo path resolves to a file node;
+                # anything else becomes a bare reference node
+                cand = v if v.endswith(".md") else v + ".md"
+                if "/" in v:
+                    full = _norm_rel(cand)
+                elif "/" in rel:
+                    full = _norm_rel(f"{rel.rsplit('/', 1)[0]}/{cand}")
+                else:
+                    full = _norm_rel(cand)
+                root = patch.get("_root")
+                if root is not None and (root / full).is_file():
+                    nid = "gap:file:" + full
+                    _pnode(patch, nid, full.rsplit("/", 1)[-1], "document", full)
+                else:
+                    nid = f"gap:ref:{_slug(v, 80)}"
+                    _pnode(patch, nid, v, "document", rel, kind="reference")
+                _pedge(patch, fnode, nid,
+                       "see_also" if k == "see_also" else k.rstrip("s"), rel)
+    base = rel.rsplit("/", 1)[0] if "/" in rel else "."
+    for target in _WIKILINK_RE.findall(text):
+        target = target.strip()
+        if not target:
+            continue
+        cand = target if target.endswith(".md") else target + ".md"
+        if "/" in target:
+            full = _norm_rel(cand)
+        elif base != ".":
+            full = _norm_rel(f"{base}/{cand}")
+        else:
+            full = _norm_rel(cand)
+        root = patch.get("_root")
+        if root is not None and (root / full).is_file():
+            nid = "gap:file:" + full
+            _pnode(patch, nid, full.rsplit("/", 1)[-1], "document", full)
+        else:
+            nid = f"gap:wiki:{_slug(target, 80)}"
+            _pnode(patch, nid, target, "document", rel, kind="wikilink")
+        _pedge(patch, fnode, nid, "links", rel)
+
+
+def run_gap_fill(cfg: Cfg) -> dict:
+    """Run every deterministic extractor; returns the patch document (nodes as
+    a list in first-seen order, matching node_link_data output)."""
+    patch = _patch_new()
+    patch["_root"] = cfg.root
+    counts: dict[str, int] = {}
+    max_nodes = 50000
+    for p in _graph_files(cfg):
+        if len(patch["nodes"]) > max_nodes:
+            break
+        rel = _norm_rel(cfg.rel(p))
+        ext = p.suffix.lower()
+        name = p.name.lower()
+        before = len(patch["nodes"])
+        try:
+            if ext in _MQ4_EXTS:
+                _extract_mq(patch, p, rel)
+            elif ext == ".ipynb":
+                _extract_ipynb(patch, p, rel)
+            elif ext == ".tex":
+                _extract_tex(patch, p, rel)
+            elif name == "dockerfile" or name.endswith(".dockerfile") or \
+                    (name.startswith("dockerfile.") ):
+                _extract_dockerfile(patch, p, rel)
+            elif ext == ".csv":
+                _extract_csv(patch, p, rel)
+            elif ext == ".md":
+                _extract_markdown(patch, p, rel)
+        except Exception:
+            continue  # one bad file never sinks the pass
+        if len(patch["nodes"]) != before:
+            counts[ext or name] = counts.get(ext or name, 0) + 1
+    nodes = [patch["nodes"][i] for i in patch["_order"]]
+    return {"directed": True, "multigraph": False, "graph": patch["graph"],
+            "nodes": nodes, "links": patch["links"], "hyperedges": [],
+            "files_touched": sum(counts.values()), "by_ext": counts}
+
+
+def _write_patch(cfg: Cfg) -> dict:
+    gdir = _graph_dir(cfg)
+    gdir.mkdir(parents=True, exist_ok=True)
+    rep = run_gap_fill(cfg)
+    stats = {k: v for k, v in rep.items() if k not in ("nodes", "links", "hyperedges")}
+    atomic_write(gdir / "graph-patch.json",
+                 json.dumps({k: rep[k] for k in
+                             ("directed", "multigraph", "graph", "nodes", "links", "hyperedges")},
+                            ensure_ascii=False))
+    return stats
+
+
+# ---------------------------------------------------------------- commands
+
+def _require_graphify() -> None:
+    if not _graphify_bin():
+        die("graphify not found on PATH — install graphify 0.9.x first "
+            "(https://github.com/safishamsi/graphify or `pipx install graphifyy`)", ERR)
+
+
+def _graph_status(cfg: Cfg) -> dict:
+    gdir = _graph_dir(cfg)
+    gj = gdir / "graph.json"
+    gp = gdir / "graph-patch.json"
+    out = {"repo": repo_id(cfg), "cache_dir": str(gdir),
+           "graphify": _graphify_bin() or None,
+           "graph": None, "patch": None}
+    if gj.is_file():
+        try:
+            d = json.loads(gj.read_text(errors="replace"))
+            out["graph"] = {"path": str(gj), "bytes": gj.stat().st_size,
+                            "mtime": gj.stat().st_mtime,
+                            "nodes": len(d.get("nodes", [])),
+                            "links": len(d.get("links") or d.get("edges") or [])}
+        except (OSError, json.JSONDecodeError) as e:
+            out["graph"] = {"path": str(gj), "error": str(e)}
+    if gp.is_file():
+        try:
+            d = json.loads(gp.read_text(errors="replace"))
+            out["patch"] = {"path": str(gp), "bytes": gp.stat().st_size,
+                            "mtime": gp.stat().st_mtime,
+                            "nodes": len(d.get("nodes", [])),
+                            "links": len(d.get("links") or [])}
+        except (OSError, json.JSONDecodeError) as e:
+            out["patch"] = {"path": str(gp), "error": str(e)}
+    return out
+
+
+def cmd_graphify(args) -> None:
+    """Dispatch for `genome graph install|update|check-update|status|rollup`.
+    Called from cmd_graph when args.query is one of GRAPHIFY_SUBCMDS."""
+    cfg = find_cfg()
+    sub = args.query
+    j = getattr(args, "json", False)
+    if sub == "status":
+        st = _graph_status(cfg)
+        if j:
+            jprint(st)
+        else:
+            print(f"graph cache: {st['cache_dir']}")
+            print(f"  graphify binary: {st['graphify'] or 'NOT FOUND'}")
+            g = st.get("graph")
+            print(f"  graph.json: " + (f"{g['nodes']} nodes / {g['links']} links, "
+                  f"{g['bytes']}B (mtime {time.strftime('%Y-%m-%d %H:%M', time.localtime(g['mtime']))})"
+                  if g and "nodes" in g else (g or {}).get("error", "absent")))
+            p = st.get("patch")
+            print(f"  graph-patch.json: " + (f"{p['nodes']} nodes / {p['links']} links, "
+                  f"{p['bytes']}B" if p and "nodes" in p else (p or {}).get("error", "absent")))
+        return
+    if sub == "check-update":
+        _require_graphify()
+        rc, out, err = _sh_env(cfg, "check-update", str(cfg.root))
+        if j:
+            jprint({"rc": rc, "stdout": out, "stderr": err})
+        else:
+            print(out or err or f"check-update rc={rc}")
+        return
+    if sub == "rollup":
+        _require_graphify()
+        gdir = _graph_dir(cfg)
+        graphs = sorted(p for p in _graphs_cache_root().glob("*/graph.json") if p.is_file())
+        if not graphs:
+            die("no cached graphs to roll up — run `genome graph update` in a repo first", ERR)
+        out_path = _graphs_cache_root() / "global-graph.json"
+        if len(graphs) == 1:
+            import shutil as _sh
+            _sh.copyfile(graphs[0], out_path)
+            if j:
+                jprint({"merged": [str(graphs[0])], "out": str(out_path), "mode": "copy"})
+            else:
+                print(f"rollup: 1 graph -> {out_path}")
+            return
+        rc, out, err = _sh_env(cfg, "merge-graphs", *[str(g) for g in graphs],
+                               "--out", str(out_path), timeout=600)
+        if rc != 0:
+            die(f"graphify merge-graphs failed (rc={rc}): {err.strip()[:400]}", ERR)
+        if j:
+            jprint({"merged": [str(g) for g in graphs], "out": str(out_path),
+                    "stdout": out, "stderr": err})
+        else:
+            print(f"rollup: {len(graphs)} graphs -> {out_path}")
+            if out.strip():
+                print(out.strip()[:800])
+        return
+    if sub in ("install", "update"):
+        _require_graphify()
+        stats = _write_patch(cfg)
+        rc, out, err = _sh_env(cfg, "update", str(cfg.root))
+        state = {"version": VERSION, "repo_id": repo_id(cfg),
+                 "updated": time.time(), "extractors": stats,
+                 "graphify_rc": rc}
+        atomic_write(_graph_dir(cfg) / ".genome-graph-state.json", json.dumps(state, indent=1))
+        if j:
+            jprint({"sub": sub, "extractors": stats, "graphify_rc": rc,
+                    "stdout": out[-4000:], "stderr": err[-4000:],
+                    "cache_dir": str(_graph_dir(cfg))})
+        else:
+            verb = "installed" if sub == "install" else "updated"
+            print(f"graph {verb}: extractors touched {stats.get('files_touched', 0)} file(s) "
+                  f"-> {_graph_dir(cfg) / 'graph-patch.json'}")
+            print(f"graphify update rc={rc} "
+                  f"(GRAPHIFY_OUT={_graph_dir(cfg)}, GRAPHIFY_NO_AUTO_REFRESH=1)")
+            tail = (out or err).strip().splitlines()
+            for ln in tail[-8:]:
+                print(f"  {ln}")
+        if rc != 0:
+            die(f"graphify update failed (rc={rc})", ERR)
+        return
+    die(f"unknown graph subcommand `{sub}` ({', '.join(GRAPHIFY_SUBCMDS)})", ERR)
 # ---------------------------------------------------------------- agents commands
 
 def agent_id(args) -> str:
@@ -12399,6 +13995,11 @@ def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
 
 
 def cmd_graph(args) -> None:
+    # Wave-3: `genome graph install|update|check-update|status|rollup` is the
+    # Graphify cache surface (16i_graphify.py); the entity-graph queries below
+    # own every other subcommand. The names do not collide.
+    if args.query in GRAPHIFY_SUBCMDS:
+        return cmd_graphify(args)
     cfg = find_cfg()
     info, und, out, edges = load_graph(cfg)
     if not info:
@@ -15079,6 +16680,25 @@ def main() -> None:
     s.add_argument("--depth", type=int, default=2, help="how many directory levels to print (default: 2)")
     s = add("index", cmd_index, "build or refresh the search/graph cache (.genome/index.db)")
     s.add_argument("--rebuild", action="store_true")
+    s.add_argument("--incremental", action="store_true",
+                   help="refresh only changed files (the default; accepted so hooks can say what they mean)")
+    s = add("guard", cmd_guard,
+            "PreToolUse decision pipeline: reads one tool-call JSON on stdin, prints ALLOW|WARN|REDIRECT|DENY|SEAL (never fails)")
+    s.add_argument("guard_cmd", nargs="?", choices=["install"],
+                   help="install: emit/merge the host hook adapter (dry-run unless --apply)")
+    s.add_argument("--host", choices=["claude-code", "codex", "cursor", "opencode", "pi"],
+                   help="install: which host's hook surface to adapt")
+    s.add_argument("--apply", action="store_true",
+                   help="install: write the adapter (default: print the plan only)")
+    add("mcp", cmd_mcp,
+        "newline-delimited JSON-RPC stdio server: 7 read-only genome tools for MCP hosts")
+    add("serve", cmd_serve,
+        "loopback-only read daemon: /health + /mcp JSON-RPC + /events watch feed (127.0.0.1)")
+    s = add("hooks", cmd_hooks,
+            "git hooks: install post-commit/post-checkout index refresh (dry-run unless --apply)")
+    s.add_argument("hooks_cmd", nargs="?", choices=["install"])
+    s.add_argument("--apply", action="store_true",
+                   help="install: write .git/hooks (default: print the plan only)")
     s = add("card", cmd_card, "write this repo's card (a small summary) to the cards cache")
     s.add_argument("--stdout", action="store_true"); s.add_argument("--out")
     add("federate", cmd_federate, "meta root: build every member repo's card into the cache (reads trees, writes none)")

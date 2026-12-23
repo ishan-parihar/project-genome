@@ -3,9 +3,10 @@
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state"}  # commands with a --json form
+            "repo-id", "state", "guard", "hooks"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
-           "objective", "dept")   # objective/dept are schema_version=3 opt-ins; no profile enables them
+           "objective", "dept",   # objective/dept are schema_version=3 opt-ins; no profile enables them
+           "guard", "daemon")      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -15,7 +16,7 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": [m for m in MODULES if m not in ("objective", "dept")],
+    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -83,6 +84,14 @@ MODULE_ROLES = {
     # module's space. Scaffolding a dir for it would create an empty one, which E606
     # then reports. An empty list is the honest entry, and `genome init` needs it.
     "integrity": [],
+    # schema_version-3 modules own record dirs (`[objective] dir`, `[dept] dir`),
+    # not role paths — same honest-empty shape as integrity.
+    "objective": [],
+    "dept": [],
+    # the wave-3 runtime surfaces own no role path either: the guard queue and the
+    # graph cache live under XDG dirs, never in the repo tree.
+    "guard": [],
+    "daemon": [],
 }
 APPEND_ONLY = ("ledger", "worklog", "feed", "prereg", "quarantine")
 TOMBSTONE = re.compile(r"<!--\s*kb: tombstone target=\"([^\"]+)\"")
@@ -116,7 +125,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.23-6"
+VERSION = "2026.12.23-7"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -304,6 +313,12 @@ CONFIG_KEYS = {
     # (comma-separated for several), `scan` extra dirs joined to the id universe.
     "objective": {"dir", "scan"},
     "dept": {"dir", "scan"},
+    # Wave-3 runtime surfaces (src/16g_guard.py, src/16h_daemon.py, src/16i_graphify.py).
+    # `guard.mode` warn|enforce; `daemon.*` serve/watch tuning; `graph.enabled`
+    # lets the git hooks also refresh the Graphify cache.
+    "guard": {"mode", "residue_dir"},
+    "daemon": {"port", "bind", "token_file", "watch_interval", "inotify"},
+    "graph": {"enabled"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.

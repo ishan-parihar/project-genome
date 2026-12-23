@@ -134,6 +134,25 @@ def main() -> None:
     s.add_argument("--depth", type=int, default=2, help="how many directory levels to print (default: 2)")
     s = add("index", cmd_index, "build or refresh the search/graph cache (.genome/index.db)")
     s.add_argument("--rebuild", action="store_true")
+    s.add_argument("--incremental", action="store_true",
+                   help="refresh only changed files (the default; accepted so hooks can say what they mean)")
+    s = add("guard", cmd_guard,
+            "PreToolUse decision pipeline: reads one tool-call JSON on stdin, prints ALLOW|WARN|REDIRECT|DENY|SEAL (never fails)")
+    s.add_argument("guard_cmd", nargs="?", choices=["install"],
+                   help="install: emit/merge the host hook adapter (dry-run unless --apply)")
+    s.add_argument("--host", choices=["claude-code", "codex", "cursor", "opencode", "pi"],
+                   help="install: which host's hook surface to adapt")
+    s.add_argument("--apply", action="store_true",
+                   help="install: write the adapter (default: print the plan only)")
+    add("mcp", cmd_mcp,
+        "newline-delimited JSON-RPC stdio server: 7 read-only genome tools for MCP hosts")
+    add("serve", cmd_serve,
+        "loopback-only read daemon: /health + /mcp JSON-RPC + /events watch feed (127.0.0.1)")
+    s = add("hooks", cmd_hooks,
+            "git hooks: install post-commit/post-checkout index refresh (dry-run unless --apply)")
+    s.add_argument("hooks_cmd", nargs="?", choices=["install"])
+    s.add_argument("--apply", action="store_true",
+                   help="install: write .git/hooks (default: print the plan only)")
     s = add("card", cmd_card, "write this repo's card (a small summary) to the cards cache")
     s.add_argument("--stdout", action="store_true"); s.add_argument("--out")
     add("federate", cmd_federate, "meta root: build every member repo's card into the cache (reads trees, writes none)")

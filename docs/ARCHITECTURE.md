@@ -39,6 +39,32 @@ config declares it: kinds (E5xx/W5xx) and doc-drift (W4xx) when `[kinds]`/`cover
 exist, `[typology]` document classes (E601–E606/W603–W606), `[code_budgets]`
 polyglot source caps (E030/W030), and the sensitive-file check (E310).
 
+## The runtime surface (wave 3)
+
+Three more `src/` parts are not lint modules — they are surfaces a host calls
+*while an agent works*, all opt-in via `[genome] modules` (`guard`, `daemon`)
+or a subcommand (`graph`):
+
+- `src/16g_guard.py` — `genome guard`: the stateless PreToolUse pipeline. One
+  tool-call JSON on stdin, one decision document on stdout, exit 0 always.
+  Steps 2–6 reuse the lint's own constants (`SENSITIVE_*`, the `E316` residue
+  list, `_doc_class`, `_code_budget_cfg`), so a guard verdict and the lint
+  verdict cannot disagree about what a path is.
+- `src/16h_daemon.py` — `genome mcp` (JSON-RPC stdio, seven read-only tools),
+  `genome serve` (loopback HTTP: `/health`, `/mcp`, `/events`), and
+  `genome hooks install` (post-commit/post-checkout index refresh, dry-run by
+  default). The daemon opens `.genome/index.db` `mode=ro` and writes nothing
+  in a repo.
+- `src/16i_graphify.py` — `genome graph install|update|check-update|status|
+  rollup`: a cache-strict wrapper over Graphify 0.9.x (`GRAPHIFY_OUT` +
+  `GRAPHIFY_NO_AUTO_REFRESH=1`, output only under
+  `$XDG_CACHE_HOME/genome/graphs/<repo-id>/`) plus deterministic zero-LLM
+  gap-fill extractors that emit `graph-patch.json` in graph.json's own
+  node-link shape for `.mq4/.mq5`, `.ipynb`, `.tex`, `Dockerfile`, `.csv` and
+  Markdown wikilinks/frontmatter.
+
+`references/runtime.md` is the operator-facing manual for all three.
+
 ## Build
 
 `scripts/genome` is ONE stdlib-only Python file. That is the property the whole design
@@ -123,6 +149,9 @@ that must not stop to fix things.
 | `ask <question>` | retrieve an answer without reading the tree |
 | `doctor` | health: tracked size, records, unmet roles |
 | `kb lint` | the estate: every registered repo, its own CLI's own rules |
+| `guard --json` / `guard install --host H [--apply]` | the PreToolUse decision pipeline and its dry-run host adapters |
+| `mcp` / `serve` / `hooks install [--apply]` | the daemon surfaces: JSON-RPC stdio, loopback HTTP, git-hook index refresh |
+| `graph install\|update\|check-update\|status\|rollup` | the cache-strict Graphify wrapper and gap-fill extractors |
 
 The gate in this repo's `[core]` runs the suites and then the structure and integrity
 codes, so a misplaced file or an undeclared required doc cannot reach the commit

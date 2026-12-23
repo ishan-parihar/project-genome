@@ -157,24 +157,46 @@ TYPOLOGY_PROFILES: dict[str, dict[str, dict]] = {
         "archive": {"allowed_dirs": ["archive", "docs/archive", "backups/archive"], "exclude_from_hot_context": True,
                     "compile_block": "archive_index", "budget_mode": "warn"},
     },
-    # kb-vault: a pure-Markdown knowledge vault (medical-research/toe shape).
-    # No required_frontmatter on `record`: the vault accepts BOTH knowledge
-    # dialects — `id/kind/state` records AND `title/updated/sources` notes — so
-    # demanding one shape would false-positive half the corpus. Non-git safe:
+    # kb-vault: a pure-Markdown knowledge vault (medical-research/toe shape,
+    # measured 2026-12-23 — 307 + 425 .md files, ZERO carrying `updated:`/`sources:`
+    # or `status:`/`ttl_days:` frontmatter). No required_frontmatter on ANY class:
+    # the vault accepts both the `id/kind/state` record dialect and bare `title:`
+    # notes, and its dated-plan convention is filename-date, not frontmatter —
+    # demanding either shape would mass-E602 the corpus on day one. Non-git safe:
     # nothing here needs git, and `genome/kinds/` is where a vault declares its
     # own record kinds.
+    #
+    # Dir coverage is the UNION of both live repos; a vault narrows it per-repo
+    # with `[typology.<class>] allowed_dirs` overrides (e.g. medical keeps
+    # `research/`+`prereg/`, toe keeps `thesis-kb/`+`ontology/`+`docs/thesis/`).
+    # Root `thesis*.md` monographs stay UNCLASSIFIED by construction — no class
+    # claims bare root `*.md`, and they carry no frontmatter — so they draw no
+    # E601/E602/E603 at all. `docs/generated/` sits in evidence (not structure)
+    # because emitters own their size; a char budget there would flag the tool's
+    # own output. Evidence carries no max_flat_files: vault corpora
+    # (`research/sources` ~65, `thesis-kb/claims` ~45) are flat by design and
+    # W604's categorize remedy does not apply to them.
     "kb-vault": {
         "core_context": {"allowed_dirs": ["."], "canonical_files": ["README.md", "AGENTS.md"], "max_chars": 12000,
                          "budget_mode": "warn"},
         "structure": {"allowed_dirs": ["docs", "ontology", "genome"], "max_chars": 28000, "budget_mode": "warn"},
-        "state": {"allowed_dirs": ["docs/handoff", "docs/registers"], "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
+        "state": {"allowed_dirs": [".", "docs/handoff", "docs/registers"],
+                  "canonical_files": ["PROGRESS.md", "docs/handoff/STATE.md"],
                   "max_chars": 12000, "budget_mode": "warn"},
-        "record": {"allowed_dirs": ["docs/records", "docs/registers", "prereg", "research"],
+        # `record` = the durable decision/register surface: minted records,
+        # append-only registers, preregistrations, and the vault's own decision
+        # briefs (toe `docs/kb`, `thesis-kb/{decisions,invariants}`). Classification
+        # is first-match, so `thesis-kb`'s remaining subtrees fall through to
+        # `evidence`.
+        "record": {"allowed_dirs": ["docs/records", "docs/registers", "docs/decisions", "docs/regressions",
+                                    "docs/kb", "prereg",
+                                    "thesis-kb/decisions", "thesis-kb/invariants"],
                    "immutable": True, "max_flat_files": 60, "budget_mode": "warn"},
         "ephemeral": {"allowed_dirs": ["docs/plans", "docs/audit", "docs/handoff", "inbox"],
                       "max_chars": 16000, "max_flat_files": 25, "budget_mode": "warn"},
-        "evidence": {"allowed_dirs": ["research", "papers", "assets", "data", "docs/answer", "docs/kb"],
-                     "max_flat_files": 40, "budget_mode": "warn"},
+        "evidence": {"allowed_dirs": ["research", "evidence", "papers", "assets", "data",
+                                      "docs/answer", "docs/thesis", "docs/generated", "thesis-kb"],
+                     "budget_mode": "warn"},
         "archive": {"allowed_dirs": ["archive", "docs/archive"], "exclude_from_hot_context": True,
                     "budget_mode": "warn"},
     },

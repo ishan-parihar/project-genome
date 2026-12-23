@@ -522,6 +522,11 @@ def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
 
 
 def cmd_graph(args) -> None:
+    # Wave-3: `genome graph install|update|check-update|status|rollup` is the
+    # Graphify cache surface (16i_graphify.py); the entity-graph queries below
+    # own every other subcommand. The names do not collide.
+    if args.query in GRAPHIFY_SUBCMDS:
+        return cmd_graphify(args)
     cfg = find_cfg()
     info, und, out, edges = load_graph(cfg)
     if not info:
