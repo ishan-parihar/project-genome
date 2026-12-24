@@ -3,14 +3,26 @@
 # Wave-3 P2-4/P2-5/P2-6. `genome graph <sub>` wraps Graphify 0.9.x WITHOUT ever
 # letting it write into the repo or a host skill dir:
 #
-#   * every graphify invocation runs with GRAPHIFY_OUT=<cache>/<repo-id> and
+#   * every graphify invocation runs with GRAPHIFY_OUT=<state>/<repo-id> and
 #     GRAPHIFY_NO_AUTO_REFRESH=1, so graph.json lands strictly under
-#     $XDG_CACHE_HOME/genome/graphs/<repo-id>/ (P1-2 repo-id, same ladder as
-#     every other cache);
+#     $XDG_STATE_HOME/genome/graphify/<repo-id>/ (P1-2 repo-id, same ladder as
+#     every other cache). Wave-5 F.1: graphs are mutable rebuildable state,
+#     not cache — they moved from $XDG_CACHE_HOME/genome/graphs/ to
+#     $XDG_STATE_HOME/genome/graphify/. The legacy cache dir stays a
+#     READ-ONLY fallback for status/rollup so pre-move graphs remain visible
+#     until rebuilt; nothing is ever written back into it;
 #   * `genome graph install` deliberately does NOT run `graphify install` —
 #     that subcommand copies skill files into host config dirs, which is the
 #     one thing this wrapper exists to avoid. Install = locate the binary,
-#     create the cache dir, run the gap-fill extractors, first `update`;
+#     create the state dir, run the gap-fill extractors, first `update`;
+#   * after every update/install the wrapper scans cfg.root for
+#     `graphify-out/` or `.graphify*` entries graphify may have dropped into
+#     the repo (0.9.132 honours absolute GRAPHIFY_OUT, but the check is
+#     verify-don't-trust). Pollution is REPORTED (`repo_pollution`), never
+#     deleted — lint E035 owns the tracked-file case;
+#   * `.genome-graph-state.json` carries a `last_good` pointer updated only
+#     on a successful update; a failed update preserves it, and `status`
+#     then reports state="cache-only" with the last-good path;
 #   * the gap-fill extractors are deterministic stdlib-only passes (zero LLM,
 #     zero network) emitting graph-patch.json in the SAME NetworkX node-link
 #     shape graphify's graph.json uses, for the file types graphify's AST
@@ -21,7 +33,8 @@
 #     (which writes ~/.graphify/) is deliberately not used.
 
 GRAPHIFY_SUBCMDS = ("install", "update", "check-update", "status", "rollup")
-GRAPHIFY_CACHE_ROOT = "genome/graphs"
+GRAPHIFY_STATE_ROOT = "genome/graphify"
+GRAPHIFY_LEGACY_CACHE_ROOT = "genome/graphs"
 GRAPHIFY_MIN_VERSION = (0, 9, 0)
 
 _MQ4_EXTS = (".mq4", ".mq5")
@@ -54,19 +67,90 @@ def _graphify_bin() -> str | None:
     return shutil.which("graphify")
 
 
-def _graphs_cache_root() -> Path:
-    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-    return base / GRAPHIFY_CACHE_ROOT
+def _graphs_state_root() -> Path:
+    """$XDG_STATE_HOME/genome/graphify — the canonical per-repo graph root."""
+    base = Path(os.environ.get("XDG_STATE_HOME")
+                or (Path.home() / ".local" / "state")).expanduser()
+    return base / GRAPHIFY_STATE_ROOT
+
+
+def _graphs_legacy_root() -> Path:
+    """$XDG_CACHE_HOME/genome/graphs — pre-Wave-5 location. READ-ONLY fallback:
+    status/rollup still see these graphs, nothing new is ever written here."""
+    base = Path(os.environ.get("XDG_CACHE_HOME")
+                or (Path.home() / ".cache")).expanduser()
+    return base / GRAPHIFY_LEGACY_CACHE_ROOT
 
 
 def _graph_dir(cfg: Cfg) -> Path:
-    return _graphs_cache_root() / repo_id(cfg)
+    return _graphs_state_root() / repo_id(cfg)
+
+
+def _graph_dir_legacy(cfg: Cfg) -> Path:
+    return _graphs_legacy_root() / repo_id(cfg)
+
+
+def _graph_candidates(cfg: Cfg) -> list[Path]:
+    """State dir first, legacy cache dir second — first hit wins for reads."""
+    out = [_graph_dir(cfg)]
+    leg = _graph_dir_legacy(cfg)
+    if leg != out[0]:
+        out.append(leg)
+    return out
+
+
+def _read_graph_state(cfg: Cfg) -> dict:
+    """The .genome-graph-state.json next to the freshest graph dir (state dir
+    preferred, legacy read-only). {} when absent or unparsable."""
+    for d in _graph_candidates(cfg):
+        p = d / ".genome-graph-state.json"
+        if p.is_file():
+            try:
+                doc = json.loads(p.read_text(errors="replace"))
+                if isinstance(doc, dict):
+                    return doc
+            except (OSError, json.JSONDecodeError):
+                continue
+    return {}
+
+
+def _repo_pollution(cfg: Cfg) -> list[str]:
+    """Top-level `graphify-out/` or `.graphify*` entries inside cfg.root that
+    graphify dropped into the repo. Tracked entries are skipped (lint E035
+    owns those); everything else is reported, NEVER deleted."""
+    hits: list[str] = []
+    try:
+        names = sorted(os.listdir(cfg.root))
+    except OSError:
+        return hits
+    suspects = [n for n in names
+                if n == "graphify-out" or n.startswith(".graphify")]
+    if not suspects:
+        return hits
+    tracked: set[str] = set()
+    if (cfg.root / ".git").exists():
+        try:
+            r = subprocess.run(["git", "-C", str(cfg.root), "ls-files", "-z"],
+                               capture_output=True, timeout=30)
+            if r.returncode == 0:
+                tracked = {p for p in r.stdout.decode(errors="replace").split("\0") if p}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for n in suspects:
+        if n in tracked or any(t == n or t.startswith(n + "/") for t in tracked):
+            continue
+        hits.append(n)
+    return hits
 
 
 def _graphify_env(cfg: Cfg) -> dict:
     """The env every graphify call runs under: output strictly inside the
     genome cache, auto-refresh off (a hook must never spawn a rebuild)."""
-    return {**os.environ, "GRAPHIFY_OUT": str(_graph_dir(cfg)),
+    # GRAPHIFY_OUT must stay ABSOLUTE: graphify watch joins it as
+    # `watch_path / GRAPHIFY_OUT`, and only an absolute right operand escapes
+    # the repo dir (relative values land inside the repo — repo pollution).
+    return {**os.environ,
+            "GRAPHIFY_OUT": str(_graph_dir(cfg).resolve()),
             "GRAPHIFY_NO_AUTO_REFRESH": "1"}
 
 
@@ -391,13 +475,28 @@ def _require_graphify() -> None:
 
 
 def _graph_status(cfg: Cfg) -> dict:
-    gdir = _graph_dir(cfg)
-    gj = gdir / "graph.json"
-    gp = gdir / "graph-patch.json"
-    out = {"repo": repo_id(cfg), "cache_dir": str(gdir),
+    rid = repo_id(cfg)
+    state_dir = _graph_dir(cfg)
+    legacy_dir = _graph_dir_legacy(cfg)
+    gdir = patch_dir = None
+    source = None
+    for d, tag in ((state_dir, "state"), (legacy_dir, "legacy")):
+        if (d / "graph.json").is_file() and gdir is None:
+            gdir, source = d, tag
+        if (d / "graph-patch.json").is_file() and patch_dir is None:
+            patch_dir = d
+    gst = _read_graph_state(cfg)
+    last_rc = gst.get("graphify_rc")
+    last_good = gst.get("last_good")
+    gj = gdir / "graph.json" if gdir else None
+    gp = patch_dir / "graph-patch.json" if patch_dir else None
+    out = {"repo": rid, "state_dir": str(state_dir),
+           "legacy_dir": str(legacy_dir) if legacy_dir != state_dir else None,
            "graphify": _graphify_bin() or None,
+           "state": "empty", "source": source,
+           "last_good": last_good, "repo_pollution": _repo_pollution(cfg),
            "graph": None, "patch": None}
-    if gj.is_file():
+    if gj is not None:
         try:
             d = json.loads(gj.read_text(errors="replace"))
             out["graph"] = {"path": str(gj), "bytes": gj.stat().st_size,
@@ -406,7 +505,9 @@ def _graph_status(cfg: Cfg) -> dict:
                             "links": len(d.get("links") or d.get("edges") or [])}
         except (OSError, json.JSONDecodeError) as e:
             out["graph"] = {"path": str(gj), "error": str(e)}
-    if gp.is_file():
+        if last_good is None:
+            out["last_good"] = {"path": str(gj), "mtime": gj.stat().st_mtime}
+    if gp is not None:
         try:
             d = json.loads(gp.read_text(errors="replace"))
             out["patch"] = {"path": str(gp), "bytes": gp.stat().st_size,
@@ -415,6 +516,12 @@ def _graph_status(cfg: Cfg) -> dict:
                             "links": len(d.get("links") or [])}
         except (OSError, json.JSONDecodeError) as e:
             out["patch"] = {"path": str(gp), "error": str(e)}
+    if last_rc not in (None, 0):
+        out["state"] = "cache-only"
+    elif source == "state":
+        out["state"] = "ok"
+    elif source == "legacy" or out["last_good"]:
+        out["state"] = "cache-only"
     return out
 
 
@@ -429,8 +536,14 @@ def cmd_graphify(args) -> None:
         if j:
             jprint(st)
         else:
-            print(f"graph cache: {st['cache_dir']}")
+            print(f"graph state: {st['state_dir']}  (state: {st['state']})")
+            if st.get("legacy_dir"):
+                print(f"  legacy cache (read-only): {st['legacy_dir']}")
             print(f"  graphify binary: {st['graphify'] or 'NOT FOUND'}")
+            lg = st.get("last_good")
+            print(f"  last_good: {(lg or {}).get('path', 'none')}")
+            pol = st.get("repo_pollution") or []
+            print(f"  repo_pollution: {', '.join(pol) if pol else 'none'}")
             g = st.get("graph")
             print(f"  graph.json: " + (f"{g['nodes']} nodes / {g['links']} links, "
                   f"{g['bytes']}B (mtime {time.strftime('%Y-%m-%d %H:%M', time.localtime(g['mtime']))})"
@@ -449,11 +562,16 @@ def cmd_graphify(args) -> None:
         return
     if sub == "rollup":
         _require_graphify()
-        gdir = _graph_dir(cfg)
-        graphs = sorted(p for p in _graphs_cache_root().glob("*/graph.json") if p.is_file())
+        graphs: list[Path] = []
+        seen: set[str] = set()
+        for root in (_graphs_state_root(), _graphs_legacy_root()):
+            for p in sorted(root.glob("*/graph.json")):
+                if p.is_file() and p.parent.name not in seen:
+                    seen.add(p.parent.name)
+                    graphs.append(p)
         if not graphs:
             die("no cached graphs to roll up — run `genome graph update` in a repo first", ERR)
-        out_path = _graphs_cache_root() / "global-graph.json"
+        out_path = _graphs_state_root() / "global-graph.json"
         if len(graphs) == 1:
             import shutil as _sh
             _sh.copyfile(graphs[0], out_path)
@@ -478,20 +596,33 @@ def cmd_graphify(args) -> None:
         _require_graphify()
         stats = _write_patch(cfg)
         rc, out, err = _sh_env(cfg, "update", str(cfg.root))
+        gdir = _graph_dir(cfg)
+        prior = _read_graph_state(cfg)
+        pollution = _repo_pollution(cfg)
         state = {"version": VERSION, "repo_id": repo_id(cfg),
                  "updated": time.time(), "extractors": stats,
-                 "graphify_rc": rc}
-        atomic_write(_graph_dir(cfg) / ".genome-graph-state.json", json.dumps(state, indent=1))
+                 "graphify_rc": rc, "pollution": pollution,
+                 "last_good": prior.get("last_good"),
+                 "last_error": None if rc == 0 else (err or out).strip()[-500:] or None}
+        gj = gdir / "graph.json"
+        if rc == 0 and gj.is_file():
+            state["last_good"] = {"path": str(gj), "mtime": gj.stat().st_mtime}
+        atomic_write(gdir / ".genome-graph-state.json", json.dumps(state, indent=1))
         if j:
             jprint({"sub": sub, "extractors": stats, "graphify_rc": rc,
+                    "repo_pollution": pollution,
+                    "last_good": state["last_good"],
                     "stdout": out[-4000:], "stderr": err[-4000:],
-                    "cache_dir": str(_graph_dir(cfg))})
+                    "state_dir": str(gdir)})
         else:
             verb = "installed" if sub == "install" else "updated"
             print(f"graph {verb}: extractors touched {stats.get('files_touched', 0)} file(s) "
-                  f"-> {_graph_dir(cfg) / 'graph-patch.json'}")
+                  f"-> {gdir / 'graph-patch.json'}")
             print(f"graphify update rc={rc} "
-                  f"(GRAPHIFY_OUT={_graph_dir(cfg)}, GRAPHIFY_NO_AUTO_REFRESH=1)")
+                  f"(GRAPHIFY_OUT={gdir}, GRAPHIFY_NO_AUTO_REFRESH=1)")
+            if pollution:
+                print(f"repo_pollution: {', '.join(pollution)} "
+                      f"(reported only — genome never deletes; see lint E035)")
             tail = (out or err).strip().splitlines()
             for ln in tail[-8:]:
                 print(f"  {ln}")
