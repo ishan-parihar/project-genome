@@ -18,6 +18,13 @@ class Cfg:
         if bad:
             die(f"unknown module(s) in config: {sorted(bad)} (known: {', '.join(MODULES)})")
         self.modules = {"core", *mods}
+        # `[layout]` presence IS the enablement (Wave 5 Contract A): the section
+        # opts the repo into the layout module's lint surface without a
+        # modules-list edit — `enabled = false` still declares the module so
+        # `lint --only layout` / `genome layout` resolve, and the checks
+        # themselves read the flag and stay silent.
+        if isinstance(data.get("layout"), dict):
+            self.modules.add("layout")
         raw = data.get("paths", {})
         self.declared = {k for k, v in raw.items() if isinstance(v, str) or _record_roots(k, v)}
         self.zones_declared = "zones" in data.get("records", {})
@@ -36,13 +43,16 @@ class Cfg:
         self.parent = par if isinstance(par, str) else None
         self.kinds = dict(data.get("kinds", {}))
         self.views = dict(data.get("views", {}))
-        # `[hooks.<cmd>]`, `[rules.<id>]`, and `[typology.<class>]` are open sub-tabled sections:
-        # their member names are the repo's own, so they are stored whole, not key-checked.
+        # `[hooks.<cmd>]`, `[rules.<id>]`, `[typology.<class>]`, and `[skills.<name>]`
+        # are open sub-tabled sections: their member names are the repo's own, so
+        # they are stored whole, not key-checked. `[skills]` is the Wave-5 learn
+        # surface (E21 consumes it; E20 only reserves the shape).
         self.hooks = data.get("hooks") or {}
         self.rules = data.get("rules") or {}
         self.typology = data.get("typology") or {}
+        self.skills = data.get("skills") or {}
         self.unknown = [] if legacy else \
-            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules", "typology")] + \
+            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules", "typology", "skills")] + \
             [f"[paths] {k}" for k in raw if k not in DEFAULT_PATHS and k not in RETIRED_PATHS] + \
             [f"[{s}] {k}" for s, keys in CONFIG_KEYS.items() if isinstance(data.get(s), dict)
              for k in data[s] if k not in keys]

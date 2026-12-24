@@ -144,6 +144,25 @@ def main() -> None:
                    help="install: which host's hook surface to adapt")
     s.add_argument("--apply", action="store_true",
                    help="install: write the adapter (default: print the plan only)")
+    s.add_argument("--enforce", action="store_true",
+                   help="exit 2 on catastrophic writes only: SEAL, DENY E318/E034, or "
+                        "DENY E031/E032/E033 under [layout] mode=\"deny\" (default: never exits non-zero)")
+    s = add("layout", cmd_layout,
+            "[layout] topology guardrails: allow <path> --kind --reason | list | check")
+    ls = s.add_subparsers(dest="layout_cmd", required=True)
+    la = ls.add_parser("allow", help="declare one path as allowed under [layout]")
+    la.add_argument("path", help="repo-relative path the verdict exempts")
+    la.add_argument("--kind", required=True, choices=["crate", "module", "component", "dir"],
+                    help="what the allowed thing IS — the reason is the audit trail")
+    la.add_argument("--reason", required=True,
+                    help="why this path is allowed (1..200 chars; becomes the audit record)")
+    la.add_argument("--dry-run", action="store_true",
+                    help="show the [layout] edit without writing genome.toml")
+    la.add_argument("--json", action="store_true")
+    ll = ls.add_parser("list", help="the [layout] allow-list")
+    ll.add_argument("--json", action="store_true")
+    lc = ls.add_parser("check", help="lint the repo topology against [layout] (E031-E036, W031)")
+    lc.add_argument("--json", action="store_true")
     add("mcp", cmd_mcp,
         "newline-delimited JSON-RPC stdio server: 7 read-only genome tools for MCP hosts")
     add("serve", cmd_serve,
