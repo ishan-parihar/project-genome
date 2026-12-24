@@ -1,0 +1,22 @@
+{
+  "name": "genome",
+  "owner": {
+    "name": "project-genome",
+    "url": "https://github.com/ishan-parihar/project-genome"
+  },
+  "description": "Marketplace for the project-genome learning plugin bundle.",
+  "plugins": [
+    {
+      "name": "genome-learning",
+      "source": "./claude-code",
+      "description": "Session learning hooks + genome guard adapter for Claude Code.",
+      "version": "0.1.0",
+      "author": {
+        "name": "project-genome"
+      },
+      "homepage": "https://github.com/ishan-parihar/project-genome/tree/main/plugins/claude-code",
+      "license": "MIT",
+      "keywords": ["genome", "learn-queue", "guard", "hooks"]
+    }
+  ]
+}

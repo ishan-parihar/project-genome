@@ -1,0 +1,41 @@
+{
+  "name": "genome-learning",
+  "version": "0.1.0",
+  "description": "Local Codex hooks that capture learning signals and stage them into `genome learn-queue` (human-gated) for repos carrying a genome.toml.",
+  "author": {
+    "name": "project-genome",
+    "url": "https://github.com/ishan-parihar/project-genome"
+  },
+  "homepage": "https://github.com/ishan-parihar/project-genome/tree/main/plugins/codex",
+  "repository": "https://github.com/ishan-parihar/project-genome",
+  "license": "MIT",
+  "keywords": [
+    "genome",
+    "codex",
+    "hooks",
+    "self-improvement",
+    "agent-learning",
+    "learn-queue"
+  ],
+  "interface": {
+    "displayName": "Genome Learning",
+    "shortDescription": "Stage Codex learning signals into genome learn-queue.",
+    "longDescription": "Adds Codex lifecycle hooks that log redacted session events, deny commands that read sensitive credential material, and stage failure/lesson candidates into `genome learn-queue` for human-gated approval in repos that carry a genome.toml.",
+    "developerName": "project-genome",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write",
+      "Automation"
+    ],
+    "websiteURL": "https://github.com/ishan-parihar/project-genome",
+    "privacyPolicyURL": "https://github.com/ishan-parihar/project-genome#privacy",
+    "termsOfServiceURL": "https://github.com/ishan-parihar/project-genome#license",
+    "defaultPrompt": [
+      "Use genome learning for this coding session.",
+      "Stage reusable Codex failures for genome review.",
+      "Review this repo with genome learn-queue notes."
+    ],
+    "brandColor": "#7C3AED"
+  }
+}

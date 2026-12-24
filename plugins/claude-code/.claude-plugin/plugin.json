@@ -1,0 +1,20 @@
+{
+  "name": "genome-learning",
+  "description": "Session learning hooks for project-genome: wake digest on session start, turn digests to genome learn-queue on stop, and the genome guard PreToolUse adapter.",
+  "version": "0.1.0",
+  "author": {
+    "name": "project-genome",
+    "url": "https://github.com/ishan-parihar/project-genome"
+  },
+  "homepage": "https://github.com/ishan-parihar/project-genome/tree/main/plugins/claude-code",
+  "repository": "https://github.com/ishan-parihar/project-genome",
+  "license": "MIT",
+  "keywords": [
+    "genome",
+    "self-improvement",
+    "learn-queue",
+    "guard",
+    "hooks"
+  ],
+  "hooks": "./hooks/hooks.json"
+}
