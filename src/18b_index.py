@@ -607,21 +607,32 @@ def cmd_graph(args) -> None:
         print("\n".join(text))
 
 
-def cmd_place(args) -> None:
-    """Where does this land. Two questions, one command: `place "<text>"` places a THING (kinds,
-    nearest entities, proposed edges) and `place --file <name>` places a FILE (which directory
-    owns it, what it must be named, and when something like it already exists). Nothing is written."""
-    if getattr(args, "file", None):
-        return _place_file(args)
-    cfg = find_cfg()
-    text = " ".join(args.text)
-    con = open_index(cfg)
-    refresh_index(cfg, con)
+def _place_doc(cfg, args, *, _index_ask=index_ask, _con=None) -> dict:
+    """The `place` document: file-placement rows for `--file`, else candidate
+    kinds / nearest entities / sections / proposed edges for text.
+
+    Same computation `cmd_place`/`_place_file` always ran, returned as a dict so
+    the MCP `genome_place` tool shares it. `_index_ask` and `_con` are injectable:
+    the read-only MCP path passes a `mode=ro` sqlite connection and a no-refresh
+    index query, so a tool call never rebuilds `.genome/index.db`. `_con=None`
+    keeps the CLI's open+refresh behaviour byte-for-byte.
+    """
+    if _arg(args, "file", None):
+        name = str(_arg(args, "file"))
+        return {"name": name, "candidates": place_file_rows(cfg, name)[:4],
+                "near_duplicates": place_duplicates(cfg, name)}
+    text = _join_query(_arg(args, "text", _arg(args, "question", "")))
+    own_con = _con is None
+    con = _con if _con is not None else open_index(cfg)
+    if own_con:
+        refresh_index(cfg, con)
     q = fts_query(text)
     near = [(round(-s, 1), i, kd, st, t) for s, i, kd, st, t in con.execute(
         "select bm25(ent_fts, 0.0, 0.0, 4.0, 1.0), ent_fts.id, ent_fts.kind, ent.state, ent_fts.title from ent_fts "
-        "join ent on ent.id = ent_fts.id where ent_fts match ? order by 1 limit ?", (q, args.k))] if q else []
-    secs = [(cfg.rel(p), a, h) for _, p, h, a, _, _ in index_ask(cfg, text, 2)[0]] if q else []
+        "join ent on ent.id = ent_fts.id where ent_fts match ? order by 1 limit ?",
+        (q, int(_arg(args, "k", 8) or 8)))] if q else []
+    res = _index_ask(cfg, text, 2) if q else ([], [])
+    secs = [(cfg.rel(p), a, h) for _, p, h, a, _, _ in (res[0] if res else [])]
     kinds: dict[str, float] = {}
     for s, _, kd, _, _ in near:
         kinds[kd] = kinds.get(kd, 0) + s
@@ -635,10 +646,21 @@ def cmd_place(args) -> None:
             for s, i, kd, _, t in near[:5]:
                 if "*" in allowed or kd in allowed:
                     props.append({"if_new_kind": name, "relation": r, "target": i, "target_title": t})
-    out = {"candidate_kinds": ranked or list(specs), "nearest": [{"id": i, "kind": kd, "state": st, "title": t, "score": s}
-                                                                   for s, i, kd, st, t in near],
-           "sections": [{"path": p, "line": a, "heading": h} for p, a, h in secs],
-           "proposed_edges": [p for p in props if not ranked or p["if_new_kind"] == ranked[0]][:8]}
+    return {"candidate_kinds": ranked or list(specs),
+            "nearest": [{"id": i, "kind": kd, "state": st, "title": t, "score": s}
+                        for s, i, kd, st, t in near],
+            "sections": [{"path": p, "line": a, "heading": h} for p, a, h in secs],
+            "proposed_edges": [p for p in props if not ranked or p["if_new_kind"] == ranked[0]][:8]}
+
+
+def cmd_place(args) -> None:
+    """Where does this land. Two questions, one command: `place "<text>"` places a THING (kinds,
+    nearest entities, proposed edges) and `place --file <name>` places a FILE (which directory
+    owns it, what it must be named, and when something like it already exists). Nothing is written."""
+    if getattr(args, "file", None):
+        return _place_file(args)
+    cfg = find_cfg()
+    out = _place_doc(cfg, args)
     if args.json:
         jprint(out)
         return
@@ -725,11 +747,10 @@ def place_duplicates(cfg, name: str) -> list[str]:
 
 def _place_file(args) -> None:
     cfg = find_cfg()
-    name = args.file
-    rows = place_file_rows(cfg, name)[:4]
-    dupes = place_duplicates(cfg, name)
-    if args.json:
-        jprint({"name": name, "candidates": rows, "near_duplicates": dupes})
+    doc = _place_doc(cfg, args)
+    name, rows, dupes = doc["name"], doc["candidates"], doc["near_duplicates"]
+    if getattr(args, "json", False):
+        jprint(doc)
         return
     print(f"where does a file named `{name}` belong")
     for r in rows:

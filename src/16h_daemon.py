@@ -22,8 +22,19 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 _MCP_TOOLS = (
     "genome_status", "genome_lint", "genome_typology_check",
     "genome_remediate_plan", "genome_card", "genome_index_status",
-    "genome_guard_decide",
+    "genome_guard_decide", "genome_wake", "genome_ask", "genome_context",
+    "genome_place",
 )
+
+# Retrieval telemetry tiers (Contract B.2): L0 orientation, L1 pointer, L2 body.
+# The OpenViking #1549 collapse signature is an all-L0 call mix — this map is
+# what makes it visible in hits.jsonl and genome_status.retrieval.
+_MCP_TIERS = {
+    "genome_status": "L0", "genome_lint": "L0", "genome_typology_check": "L0",
+    "genome_remediate_plan": "L0", "genome_card": "L0", "genome_index_status": "L0",
+    "genome_guard_decide": "L0", "genome_wake": "L0",
+    "genome_ask": "L1", "genome_place": "L1", "genome_context": "L2",
+}
 
 
 # ---------------------------------------------------------------- shared read-only core
@@ -44,7 +55,8 @@ def _mcp_status(cfg: Cfg, _args: dict) -> dict:
             "modules": sorted(cfg.modules), "git": is_git(cfg),
             "typology": {"enabled": tcfg["enabled"], "profile": tcfg["profile"]},
             "guard": {"module": "guard" in cfg.modules,
-                      "mode": str(cfg.get("guard", "mode", "warn"))}}
+                      "mode": str(cfg.get("guard", "mode", "warn"))},
+            "retrieval": _retrieval_summary(cfg)}
 
 
 def _mcp_lint(cfg: Cfg, args: dict) -> dict:
@@ -113,6 +125,345 @@ def _mcp_guard_decide(cfg: Cfg, args: dict) -> dict:
     return guard_decide(payload)
 
 
+# ---------------------------------------------------------------- read-only retrieval (Contract B)
+#
+# The four retrieval tools share one rule the rest of the daemon already keeps:
+# NEVER write repo state. `.genome/index.db` is opened `mode=ro` and never
+# refreshed — `genome index` owns rebuilds, and a missing index answers
+# `{hits: [], index: "none", hint: "run genome index"}` instead of building one.
+
+
+def _mcp_index_con(cfg: Cfg):
+    """A read-only sqlite handle on .genome/index.db, or None when absent/broken."""
+    p = index_path(cfg)
+    if not p.is_file():
+        return None
+    try:
+        import sqlite3
+        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+        con.execute("select count(*) from sec")
+        return con
+    except Exception:
+        return None
+
+
+def _mcp_index_ask(cfg: Cfg, question: str, k: int = 6, con=None):
+    """`index_ask`'s read-only twin: BM25 over `sec` plus `ent_fts` entities with
+    their 1-hop neighbours — no refresh, no embed hook, no parent scope (both can
+    write or run repo-configured commands). Returns (hits, ents), or None when the
+    index cannot be opened, so callers can answer `index: "none"`."""
+    own = con is None
+    if con is None:
+        con = _mcp_index_con(cfg)
+        if con is None:
+            return None
+    try:
+        q = fts_query(question)
+        if not q:
+            return [], []
+        rows = con.execute("select bm25(sec, 0.0, 3.0, 1.0), path, heading, a, b, body "
+                           "from sec where sec match ? order by 1 limit ?", (q, k)).fetchall()
+        hits = [(-s, cfg.root / p, h, int(a), int(b), body)
+                for s, p, h, a, b, body in rows[:k]]
+        ents = [{"id": i, "kind": kd, "title": t, "score": round(-s, 1)} for s, i, kd, t in con.execute(
+            "select bm25(ent_fts, 0.0, 0.0, 4.0, 1.0), id, kind, title from ent_fts "
+            "where ent_fts match ? order by 1 limit ?", (q, k))]
+        if ents:
+            nb = graph_context(con, [e["id"] for e in ents])
+            for e in ents:
+                e["neighbors"] = [n for n in nb if n["id"] == e["id"]]
+                e["origin"] = cfg.root.name
+        return hits, ents
+    finally:
+        if own:
+            con.close()
+
+
+def _index_none_doc(kind: str, **extra) -> dict:
+    shapes = {
+        "ask": {"routing": [], "entities": [], "hits": []},
+        "context": {"entities": [], "hits": [], "truncated": False},
+        "place": {"candidate_kinds": [], "nearest": [], "sections": [],
+                  "proposed_edges": []},
+    }
+    return {**shapes[kind], "index": "none", "hint": "run genome index", **extra}
+
+
+def _mcp_int(args: dict, name: str, default: int, lo: int, hi: int):
+    """(value, error): an int in [lo, hi], or a bad_params message."""
+    v = args.get(name, default)
+    if v is None:
+        return default, None
+    if isinstance(v, bool):
+        return None, f"{name} must be an integer"
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None, f"{name} must be an integer"
+    if not lo <= n <= hi:
+        return None, f"{name} must be between {lo} and {hi}"
+    return n, None
+
+
+def _mcp_bool(args: dict, name: str):
+    v = args.get(name, False)
+    return (v, None) if isinstance(v, bool) else (None, f"{name} must be a boolean")
+
+
+def _mcp_reject_extra(args: dict, allowed: set[str], tool: str):
+    extra = sorted(set(args) - allowed)
+    if extra:
+        return _tool_error("bad_params",
+                           f"{tool}: unknown argument(s): {', '.join(extra)}")
+    return None
+
+
+def _cap_result(doc: dict, limit: int) -> dict:
+    """Pop trailing items off the document's list fields until the serialized
+    result fits `limit` bytes; `truncated: true` marks that it did."""
+    def size() -> int:
+        return len(json.dumps(doc, ensure_ascii=False, default=str).encode())
+    if size() <= limit:
+        return doc
+    lists = [k for k in ("hits", "sections", "entities", "routing", "nearest",
+                         "candidate_kinds", "proposed_edges", "worklog_tail",
+                         "near_duplicates", "candidates")
+             if isinstance(doc.get(k), list)]
+    dropped = False
+    while size() > limit:
+        progressed = False
+        for k in lists:
+            if doc.get(k):
+                doc[k].pop()
+                dropped = progressed = True
+                if size() <= limit:
+                    break
+        if not progressed:
+            break
+    if dropped:
+        doc["truncated"] = True
+    return doc
+
+
+def _mcp_wake(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(args, set(), "genome_wake")
+    if err:
+        return err
+    doc = _wake_doc(cfg, {})
+    return _cap_result(doc, 16 * 1024)
+
+
+def _mcp_ask(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(args, {"question", "k", "include_archive", "all"},
+                            "genome_ask")
+    if err:
+        return err
+    q = args.get("question")
+    if not isinstance(q, str) or not q.strip():
+        return _tool_error("bad_params", "genome_ask requires `question` (string)")
+    k, err = _mcp_int(args, "k", 6, 1, 12)
+    if err:
+        return _tool_error("bad_params", err)
+    for b in ("include_archive", "all"):
+        v, err = _mcp_bool(args, b)
+        if err:
+            return _tool_error("bad_params", err)
+    if args.get("all"):
+        return _cap_result(_public_doc(_ask_doc(cfg, {"question": q, "k": k,
+                                                      "all": True})), 32 * 1024)
+    if _mcp_index_con(cfg) is None:
+        return _index_none_doc("ask", question=q)
+    doc = _public_doc(_ask_doc(
+        cfg, {"question": q, "k": k, "index": True, "_index": True,
+              "include_archive": bool(args.get("include_archive")), "all": False},
+        _index_ask=_mcp_index_ask))
+    doc["index"] = "fts5"
+    return _cap_result(doc, 32 * 1024)
+
+
+def _mcp_context(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(
+        args, {"question", "path", "budget", "k", "for", "include_archive"},
+        "genome_context")
+    if err:
+        return err
+    q = args.get("question")
+    has_q = isinstance(q, str) and bool(q.strip())
+    p = args.get("path")
+    has_p = isinstance(p, str) and bool(p.strip())
+    if has_q == has_p:
+        return _tool_error(
+            "bad_params",
+            "genome_context needs exactly one of `question` or `path`")
+    budget, err = _mcp_int(args, "budget", 6000, 500, 24000)
+    if err:
+        return _tool_error("bad_params", err)
+    k, err = _mcp_int(args, "k", 6, 1, 12)
+    if err:
+        return _tool_error("bad_params", err)
+    fname = args.get("for")
+    if fname is not None and not isinstance(fname, str):
+        return _tool_error("bad_params", "`for` must be a string")
+    inc_arch, err = _mcp_bool(args, "include_archive")
+    if err:
+        return _tool_error("bad_params", err)
+    path = p.strip() if has_p else ""
+    if path:
+        fp = path.split(":", 1)[0]
+        if ":" in path and not (cfg.root / fp).is_file():
+            return _tool_error("bad_params", f"{fp} is not a file in this repo")
+    range_mode = ":" in path
+    file_mode = bool(path) and not range_mode and (cfg.root / path).is_file()
+    need_index = not (range_mode or file_mode)
+    query = q.strip() if has_q else ""
+    if need_index and _mcp_index_con(cfg) is None:
+        return _index_none_doc("context", query=query or path, budget=budget)
+    doc = _context_doc(cfg, {"query": [], "question": query, "path": path,
+                             "budget": budget, "k": k,
+                             "for_name": (fname or "").strip().lower(),
+                             "include_archive": inc_arch, "_index": True},
+                       _index_ask=_mcp_index_ask)
+    raw, ranked = doc.pop("_raw"), doc.pop("_hits")
+    doc.pop("_for_unmatched", None)
+    doc.pop("sections", None)
+    hits, text_bytes, truncated = [], 0, len(ranked) > len(raw)
+    for s, f, h, a, b, body in raw:
+        t = body if isinstance(body, str) else ""
+        n = len(t.encode())
+        if text_bytes + n > 24 * 1024:  # hard cap on concatenated text
+            truncated = True
+            break
+        text_bytes += n
+        hits.append({"score": round(s, 1), "path": cfg.rel(f), "start": a,
+                     "end": b, "heading": h, "bytes": n, "text": t})
+    out = {"query": doc["query"], "budget": doc["budget"],
+           "entities": doc["entities"], "hits": hits,
+           "index": "fts5" if need_index else "na",
+           "truncated": truncated}
+    return _cap_result(out, 40 * 1024)
+
+
+def _mcp_place(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(args, {"text", "file", "k"}, "genome_place")
+    if err:
+        return err
+    t, f = args.get("text"), args.get("file")
+    has_t = isinstance(t, str) and bool(t.strip())
+    has_f = isinstance(f, str) and bool(f.strip())
+    if has_t == has_f:
+        return _tool_error("bad_params",
+                           "genome_place needs exactly one of `text` or `file`")
+    k, err = _mcp_int(args, "k", 8, 1, 20)
+    if err:
+        return _tool_error("bad_params", err)
+    if has_f:
+        doc = _place_doc(cfg, {"file": f.strip()})
+        doc["index"] = "na"
+        return _cap_result(doc, 24 * 1024)
+    con = _mcp_index_con(cfg)
+    if con is None:
+        return _index_none_doc("place", text=t.strip())
+    try:
+        doc = _place_doc(cfg, {"text": t.strip(), "k": k},
+                         _index_ask=_mcp_index_ask, _con=con)
+    finally:
+        con.close()
+    doc["index"] = "fts5"
+    return _cap_result(doc, 24 * 1024)
+
+
+# ---------------------------------------------------------------- retrieval telemetry
+#
+# One JSONL row per tools/call under $XDG_CACHE_HOME/genome/retrieval/<repo-id>/.
+# Runtime state only — never repo-tracked. A telemetry failure is swallowed:
+# observability must never break a tool call.
+
+_RETRIEVAL_MAX_LINES = 20000
+_RETRIEVAL_KEEP_LINES = 10000
+
+
+def _retrieval_dir(cfg: Cfg) -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "genome" / "retrieval" / repo_id(cfg)
+
+
+def _retrieval_log(cfg: Cfg, name: str, args, result, ms: float) -> None:
+    try:
+        q = ""
+        if isinstance(args, dict):
+            for key in ("question", "text", "path", "file", "query"):
+                v = args.get(key)
+                if isinstance(v, str) and v.strip():
+                    q = v.strip()
+                    break
+                if isinstance(v, (list, tuple)):
+                    q = " ".join(str(x) for x in v if x).strip()
+                    if q:
+                        break
+        hits, top = 0, None
+        if isinstance(result, dict):
+            for key in ("hits", "sections", "nearest"):
+                v = result.get(key)
+                if isinstance(v, list):
+                    hits += len(v)
+            for key in ("hits", "nearest"):
+                for e in result.get(key) or []:
+                    if isinstance(e, dict) and isinstance(e.get("score"), (int, float)):
+                        top = e["score"] if top is None else max(top, e["score"])
+        row = {"ts": time.time(), "tool": name, "tier": _MCP_TIERS.get(name, "L0"),
+               "repo": repo_id(cfg),
+               "q_sha256": hashlib.sha256(q.encode()).hexdigest(),
+               "q_len": len(q), "hits": hits, "top_score": top,
+               "bytes": len(json.dumps(result, ensure_ascii=False,
+                                       default=str).encode()),
+               "ms": round(ms, 1),
+               "index": result.get("index", "na") if isinstance(result, dict) else "na"}
+        p = _retrieval_dir(cfg) / "hits.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if p.stat().st_size > 2_000_000:  # ~20k rows; count before paying the rewrite
+            lines = p.read_text().splitlines()
+            if len(lines) > _RETRIEVAL_MAX_LINES:
+                atomic_write(p, "\n".join(lines[-_RETRIEVAL_KEEP_LINES:]) + "\n")
+    except Exception:
+        pass
+
+
+def _retrieval_summary(cfg: Cfg) -> dict:
+    """The collapse detector, one MCP call away: calls in the last 24h by tier."""
+    out = {"calls_24h": 0, "by_tier": {"L0": 0, "L1": 0, "L2": 0},
+           "last_call_ts": None}
+    try:
+        p = _retrieval_dir(cfg) / "hits.jsonl"
+        if not p.is_file():
+            return out
+        cutoff = time.time() - 86400
+        last = None
+        with open(p) as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except Exception:
+                    continue
+                ts = r.get("ts")
+                if not isinstance(ts, (int, float)):
+                    continue
+                last = ts if last is None else max(last, ts)
+                if ts >= cutoff:
+                    out["calls_24h"] += 1
+                    t = r.get("tier")
+                    if t in out["by_tier"]:
+                        out["by_tier"][t] += 1
+        out["last_call_ts"] = last
+    except Exception:
+        pass
+    return out
+
+
 _MCP_IMPL = {
     "genome_status": _mcp_status,
     "genome_lint": _mcp_lint,
@@ -121,6 +472,10 @@ _MCP_IMPL = {
     "genome_card": _mcp_card,
     "genome_index_status": _mcp_index_status,
     "genome_guard_decide": _mcp_guard_decide,
+    "genome_wake": _mcp_wake,
+    "genome_ask": _mcp_ask,
+    "genome_context": _mcp_context,
+    "genome_place": _mcp_place,
 }
 
 _MCP_SCHEMAS = {
@@ -139,6 +494,26 @@ _MCP_SCHEMAS = {
     "genome_guard_decide": {"type": "object", "properties": {
         "tool_call": {"type": "object"}}, "required": ["tool_call"],
         "additionalProperties": False},
+    "genome_wake": {"type": "object", "properties": {},
+                    "additionalProperties": False},
+    "genome_ask": {"type": "object", "properties": {
+        "question": {"type": "string"},
+        "k": {"type": "integer", "default": 6, "minimum": 1, "maximum": 12},
+        "include_archive": {"type": "boolean", "default": False},
+        "all": {"type": "boolean", "default": False}},
+        "required": ["question"], "additionalProperties": False},
+    "genome_context": {"type": "object", "properties": {
+        "question": {"type": "string"}, "path": {"type": "string"},
+        "budget": {"type": "integer", "default": 6000,
+                   "minimum": 500, "maximum": 24000},
+        "k": {"type": "integer", "default": 6, "minimum": 1, "maximum": 12},
+        "for": {"type": "string"},
+        "include_archive": {"type": "boolean", "default": False}},
+        "additionalProperties": False},
+    "genome_place": {"type": "object", "properties": {
+        "text": {"type": "string"}, "file": {"type": "string"},
+        "k": {"type": "integer", "default": 8, "minimum": 1, "maximum": 20}},
+        "additionalProperties": False},
 }
 
 
@@ -151,6 +526,10 @@ def _mcp_tools_list() -> list[dict]:
         "genome_card": "the repo's federation card (build_card, read-only)",
         "genome_index_status": ".genome/index.db presence, size, row counts (read-only sqlite)",
         "genome_guard_decide": "the guard pipeline verdict for one tool-call payload",
+        "genome_wake": "orientation document (wake --json fields + worklog_tail), 16KB cap",
+        "genome_ask": "question → pointer hits {score,path,start,end,heading}, no bodies, 32KB cap",
+        "genome_context": "question or path → budget-packed section text, 24KB text cap",
+        "genome_place": "text or file name → candidate kinds/entities/edges or dir placement",
     }
     return [{"name": n, "description": desc[n],
              "inputSchema": _MCP_SCHEMAS[n]} for n in _MCP_TOOLS]
@@ -163,19 +542,32 @@ def _mcp_call(cfg: Cfg, name: str, args: dict) -> dict:
         return {"content": [{"type": "text",
                              "text": json.dumps(_tool_error("unknown_tool", name))}],
                 "isError": True}
+    if cfg is None:
+        return {"content": [{"type": "text", "text": json.dumps(_tool_error(
+            "E001", "no genome.toml upward of cwd — run `genome init` at the project root"))}],
+            "isError": True}
+    call_args = args if isinstance(args, dict) else {}
+    t0 = time.monotonic()
     try:
-        result = fn(cfg, args if isinstance(args, dict) else {})
+        result = fn(cfg, call_args)
+        ms = (time.monotonic() - t0) * 1000
+        _retrieval_log(cfg, name, call_args, result, ms)
         if isinstance(result, dict) and "error" in result:
             return {"content": [{"type": "text", "text": json.dumps(result)}], "isError": True}
         return {"content": [{"type": "text",
                              "text": json.dumps(result, ensure_ascii=False, default=str)}],
                 "isError": False}
     except SystemExit as e:
+        _retrieval_log(cfg, name, call_args,
+                       _tool_error("tool_failed", f"command exited {e.code}"),
+                       (time.monotonic() - t0) * 1000)
         return {"content": [{"type": "text",
                              "text": json.dumps(_tool_error("tool_failed",
                                                           f"command exited {e.code}"))}],
                 "isError": True}
     except Exception as e:
+        _retrieval_log(cfg, name, call_args, _tool_error("tool_failed", str(e)),
+                       (time.monotonic() - t0) * 1000)
         return {"content": [{"type": "text",
                              "text": json.dumps(_tool_error("tool_failed", str(e)))}],
                 "isError": True}
@@ -227,8 +619,15 @@ def mcp_dispatch(cfg: Cfg, req: dict) -> dict | None:
 
 def cmd_mcp(args) -> None:
     """Newline-delimited JSON-RPC stdio server. One request per line; responses
-    are one JSON document per line. Read-only: every tool is a query or a plan."""
-    cfg = _daemon_cfg()
+    are one JSON document per line. Read-only: every tool is a query or a plan.
+    Outside a genome repo the server still answers: tools/list works and every
+    tools/call returns the E001 error document (Contract B)."""
+    try:
+        cfg = find_cfg()
+    except SystemExit:
+        cfg = None
+    if cfg is not None:
+        cfg.need("daemon")
     out = sys.stdout
     for line in sys.stdin:
         line = line.strip()
