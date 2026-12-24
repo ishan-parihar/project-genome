@@ -380,6 +380,28 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
         # home makes is silently gone, so say so instead of letting agents trust flock that isn't there
         info.append("linked worktree resolved to LOCAL coordination — the main checkout carries no "
                     "genome.toml/kb.toml; claims and the feed are per-worktree until it is restored")
+    # Wave 5 silent-ALLOW telemetry: the guard's never-fail contract turns an
+    # internal pipeline error into an ALLOW row tagged silent_allow in
+    # decisions.jsonl — count the last 24h and say so, because a guard that is
+    # erroring permissive looks identical to a healthy one otherwise.
+    silent = 0
+    try:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        qf = base / "genome" / "guard-queue" / repo_id(cfg) / "decisions.jsonl"
+        if qf.is_file():
+            cutoff = time.time() - 86400
+            for ln in qf.read_text(errors="replace").splitlines()[-2000:]:
+                try:
+                    r = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if r.get("silent_allow") and float(r.get("ts") or 0) >= cutoff:
+                    silent += 1
+    except (OSError, ValueError):
+        pass
+    if silent:
+        info.append(f"guard pipeline: {silent} silent_allow row(s) in the last 24h — "
+                    f"decisions may be silently permissive (guard internal errors)")
     idx = index_path(cfg)
     if idx.exists():
         # The index is a cache that refresh_index rebuilds on the next indexed command, so a

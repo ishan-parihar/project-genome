@@ -3,10 +3,11 @@
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state", "guard", "hooks"}  # commands with a --json form
+            "repo-id", "state", "guard", "hooks", "layout"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
            "objective", "dept",   # objective/dept are schema_version=3 opt-ins; no profile enables them
-           "guard", "daemon")      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
+           "guard", "daemon",      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
+           "layout", "learn")      # Wave-5 opt-ins (topology guardrails, skill learn-queue); no profile enables them
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -16,7 +17,7 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon")],
+    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon", "layout", "learn")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -92,6 +93,10 @@ MODULE_ROLES = {
     # graph cache live under XDG dirs, never in the repo tree.
     "guard": [],
     "daemon": [],
+    # Wave-5 surfaces own no role path: [layout] governs where files live (it does
+    # not own a doc role) and `learn` keeps its queue under the skills home.
+    "layout": [],
+    "learn": [],
 }
 APPEND_ONLY = ("ledger", "worklog", "feed", "prereg", "quarantine")
 TOMBSTONE = re.compile(r"<!--\s*kb: tombstone target=\"([^\"]+)\"")
@@ -319,6 +324,12 @@ CONFIG_KEYS = {
     "guard": {"mode", "residue_dir"},
     "daemon": {"port", "bind", "token_file", "watch_interval", "inotify"},
     "graph": {"enabled"},
+    # Wave-5 Contract A: `[layout]` is presence-gated (the section IS the
+    # enablement; `enabled = false` declares it silently). `allow` is the
+    # machine-managed allow-list written only by `genome layout allow`.
+    "layout": {"enabled", "mode", "kind", "allowed_top_dirs", "allowed_top_files",
+               "allowed_nested_globs", "canonical_homes", "max_children_per_dir",
+               "ignore_globs", "allow"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.

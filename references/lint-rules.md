@@ -111,6 +111,26 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E318 | runtime state tracked in git: `.genome/**`, `*.genome-lock`, `*.genome-tmp`, `*.pyc` | `genome state migrate` (untracks + ignores, files stay on disk) |
 | E319 | vendored `scripts/genome`/`bin/genome` declares a `VERSION` that is in the release ledger but whose bytes do not match that release's checksum, with no `[core] vendored_cli_patch` declared | `genome upgrade --apply`, restore the released bytes, or declare the patch in `genome.toml` |
 
+## layout (topology guardrails, `[layout]`)
+
+Presence-gated: a repo with no `[layout]` table — or `enabled = false` — emits
+nothing here, and `genome guard` skips its layout step entirely. `genome layout
+check` runs the same scan on demand; `genome layout allow <path> --kind
+crate|module|component|dir --reason "…"` appends the exemption (with an audit
+row) and `genome layout list` shows it. The guard's step-7 verdict uses the same
+`layout_verdict` predicate, so lint and guard can never disagree.
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E031 | undeclared top-level directory, or undeclared root-level code/config file | declare it in `[layout] allowed_top_dirs`/`allowed_top_files`, move it under a declared dir, or `genome layout allow <path> --kind dir --reason "…"` |
+| E032 | undeclared nested code container: a dir at depth ≥1 holding `Cargo.toml`/`package.json`/`pyproject.toml`/`setup.py`/`go.mod` that no `allowed_nested_globs`, Cargo workspace member, or allow entry covers | declare the glob, add the Cargo member, or `genome layout allow <dir> --kind crate|module|component --reason "…"` |
+| E033 | dual canonical home: two declared `[layout] canonical_homes` paths (alias and target, at any depth — `plans/` vs `docs/plans/` counts) both exist on disk | keep the canonical target, archive the alias tree |
+| E034 | guard-only: a write target resolves under a `tier = "locked"` managed skill in `~/.agents/skills/skill-management/tiers.toml` — unconditional DENY, evaluated before repo binding | write the skill through its own workflow, not a genome-managed path |
+| E035 | `graphify-out/` (or `.graphify*`) is tracked in git — regenerable output that dirties every diff | `git rm -r --cached <dir>` and add it to `.gitignore` |
+| W031 | a directory's child-directory count exceeds `[layout] max_children_per_dir` (default 12; dot-children and ignored dirs exempt), or a `Cargo.toml` member glob matches no directory, or the layout TOML parser cannot verify `Cargo.toml` | group children into sub-trees; fix the stale member glob; simplify the TOML the subset parser cannot read |
+| W032 | skill-debt warn (Contract C) — reserved for `lint_learn` (E21) | (reserved — no emitter yet) |
+| E036 | skill-debt error (Contract C) — reserved for `lint_learn` (E21) | (reserved — no emitter yet) |
+
 ## agents
 
 | Code | Meaning | Fix |

@@ -13,10 +13,14 @@
 #   3. runtime-state target (.genome/**, index.db, *.genome-lock/-tmp, *.pyc) -> DENY
 #   4. agent-tool residue (_agent_residue, the E316 list — one source of truth)
 #      -> REDIRECT to [guard] residue_dir, else DENY(enforce)/WARN(warn)
-#   5. typology zone vs [typology] allowed_dirs -> REDIRECT when the destination
+#   5. managed-skill tier check (tiers.toml, Wave 5 A.6) -> DENY E034,
+#      unconditional, on the ABSOLUTE path before repo binding
+#   6. typology zone vs [typology] allowed_dirs -> REDIRECT when the destination
 #      is unambiguous, else DENY(enforce)/WARN(warn)
-#   6. code-budget pre-check -> WARN
-#   7. default -> ALLOW
+#   7. [layout] topology verdict (layout_verdict, Wave 5) -> DENY under
+#      mode="deny", WARN/REDIRECT under mode="warn"; skipped with no [layout]
+#   8. code-budget pre-check -> WARN
+#   9. default -> ALLOW
 #
 # `[guard] mode = "warn"` (DEFAULT) downgrades the blocking decisions that are
 # repo-policy (residue, zone) to warnings; SEAL and runtime-state DENY are
@@ -262,8 +266,35 @@ def _guard_budget(cfg: Cfg, rel: str, contents: list[str]) -> dict | None:
             "redirect_to": "", "code": "W030"}
 
 
-def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str]) -> dict:
-    """Steps 2-6 for one repo-relative target; first match wins."""
+def _guard_layout(cfg: Cfg, rel: str) -> dict | None:
+    """Step 7 (Wave 5 Contract A): the [layout] topology verdict for one
+    repo-relative target. `layout_verdict` is the same pure predicate lint
+    uses, so guard and lint can never disagree about what is undeclared.
+    mode="deny" -> DENY; mode="warn" -> REDIRECT when a canonical home is
+    known, else WARN. No [layout] section -> the step does not exist."""
+    code, suggestion = layout_verdict(cfg, rel)
+    if code is None:
+        return None
+    mode = str(cfg.get("layout", "mode", "warn") or "warn").strip().lower()
+    if mode == "deny":
+        return {"decision": "DENY",
+                "reason": f"[layout] mode=deny: {code} on `{rel}`"
+                          + (f" — canonical home is `{suggestion}`" if suggestion else ""),
+                "redirect_to": suggestion or "", "code": code}
+    if suggestion:
+        return {"decision": "REDIRECT",
+                "reason": f"[layout] {code} on `{rel}` — canonical home is `{suggestion}`",
+                "redirect_to": suggestion, "code": code}
+    return {"decision": "WARN",
+            "reason": f"[layout] {code} on `{rel}` — see `genome layout check`",
+            "redirect_to": "", "code": code}
+
+
+def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str], raw_path: str = "") -> dict:
+    """Steps 2-8 for one repo-relative target; first match wins. `raw_path` is
+    the caller's original (possibly absolute) target — step 5's tier check
+    runs on it BEFORE repo binding, so it also fires for paths outside the
+    repo that `_guard_rel` returned None for (handled by the caller)."""
     hit = _guard_seal(rel, contents, cfg)
     if hit:
         return hit
@@ -273,7 +304,13 @@ def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str]) -> dict:
     hit = _guard_residue(cfg, rel)
     if hit:
         return hit
+    hit = skill_tier_verdict(raw_path or rel)
+    if hit:
+        return hit
     hit = _guard_zone(cfg, rel, contents)
+    if hit:
+        return hit
+    hit = _guard_layout(cfg, rel)
     if hit:
         return hit
     hit = _guard_budget(cfg, rel, contents)
@@ -297,6 +334,11 @@ def _guard_queue(cfg: Cfg, rec: dict) -> None:
         row = {"ts": now_ts, "decision": rec["decision"], "code": rec.get("code"),
                "reason": rec.get("reason", ""), "path": rec.get("path", ""),
                "redirect_to": rec.get("redirect_to", ""), "tool": rec.get("tool", "")}
+        # Wave 5 telemetry: the never-fail path surfaces internal errors as
+        # ALLOW decisions — tag them so `genome doctor` can count how often the
+        # pipeline is silently permissive instead of staying quiet about it.
+        if str(rec.get("reason", "")).startswith("guard internal error"):
+            row["silent_allow"] = True
         keep: list[str] = []
         if qf.is_file():
             try:
@@ -349,6 +391,7 @@ def guard_decide(payload: dict) -> dict:
     tool; never raises — the never-fail contract lives here so every caller
     inherits it."""
     out = {"decision": "ALLOW", "reason": "", "redirect_to": "", "code": None}
+    cfg = None
     try:
         if not isinstance(payload, dict):
             payload = {}
@@ -364,7 +407,6 @@ def guard_decide(payload: dict) -> dict:
             if cwd_hint:
                 starts.append(Path(cwd_hint).expanduser())
             starts.append(Path.cwd())
-            cfg = None
             for st in starts:
                 cfg = _guard_find_cfg(st)
                 if cfg is not None:
@@ -379,8 +421,15 @@ def guard_decide(payload: dict) -> dict:
                 for raw_p in paths:
                     rel = _guard_rel(cfg, raw_p)
                     if rel is None:
+                        # Step 5 runs on the ABSOLUTE path before repo binding:
+                        # a locked managed skill denies even outside the repo.
+                        hit = skill_tier_verdict(raw_p)
+                        if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
+                                GUARD_SEVERITY.get(best["decision"], 0):
+                            best = dict(hit)
+                            best["path"] = str(raw_p)
                         continue
-                    d = _guard_decide_path(cfg, rel, contents)
+                    d = _guard_decide_path(cfg, rel, contents, raw_p)
                     if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
                         best = dict(d)
                         best["path"] = rel
@@ -394,11 +443,23 @@ def guard_decide(payload: dict) -> dict:
     except Exception as e:  # never-fail contract: any internal error is an ALLOW
         out = {"decision": "ALLOW", "reason": f"guard internal error (allowed): {e}",
                "redirect_to": "", "code": None}
+        # ...but the failure is not invisible: queue it tagged silent_allow so
+        # `genome doctor` can count a pipeline that is erroring permissive.
+        if cfg is not None:
+            _guard_queue(cfg, out)
     return out
 
 
 def cmd_guard(args) -> None:
-    """`genome guard` — decide one tool call. Never exits non-zero."""
+    """`genome guard` — decide one tool call. Never exits non-zero, EXCEPT under
+    `--enforce`: the CI/hook gate for catastrophic writes only. The decision
+    document on stdout is identical either way — --enforce changes only the
+    exit code: 2 IFF SEAL, or DENY with code in {E318, E034}, or DENY with a
+    layout code in {E031, E032, E033} (those are emitted only under
+    [layout] mode="deny", so their presence already implies the mode).
+    E316 residue DENY, WARN, REDIRECT and silent-ALLOW internal errors exit 0
+    by contract — hook installers must not assume --enforce parity with
+    [guard] mode="enforce"."""
     if getattr(args, "guard_cmd", None) == "install":
         return cmd_guard_install(args)
     try:
@@ -409,7 +470,13 @@ def cmd_guard(args) -> None:
         payload = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    print(json.dumps(guard_decide(payload), ensure_ascii=False, separators=(",", ":")))
+    doc = guard_decide(payload)
+    print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+    if getattr(args, "enforce", False):
+        if doc.get("decision") == "SEAL" or (
+                doc.get("decision") == "DENY"
+                and doc.get("code") in ("E318", "E034", "E031", "E032", "E033")):
+            raise SystemExit(ERR)
     return 0
 
 
