@@ -1,0 +1,82 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/plugin-1.0.0.json",
+  "name": "genome-learning",
+  "version": "0.1.0",
+  "description": "Multi-harness learning hooks for project-genome: session digests staged into `genome learn-queue` (human-gated) and the `genome guard` PreToolUse adapter, for Claude Code, Codex, OpenCode, jcode, omp, pi, Cursor and Devin.",
+  "author": {
+    "name": "project-genome",
+    "url": "https://github.com/ishan-parihar/project-genome"
+  },
+  "homepage": "https://github.com/ishan-parihar/project-genome/tree/main/plugins",
+  "repository": "https://github.com/ishan-parihar/project-genome",
+  "license": "MIT",
+  "keywords": [
+    "genome",
+    "self-improvement",
+    "learn-queue",
+    "guard",
+    "hooks",
+    "agent-learning"
+  ],
+  "capabilities": {
+    "hooks": [
+      "SessionStart",
+      "UserPromptSubmit",
+      "PreToolUse",
+      "PostToolUse",
+      "Stop"
+    ],
+    "tools": [],
+    "commands": []
+  },
+  "harnesses": {
+    "claude-code": {
+      "status": "supported",
+      "entry": "claude-code/",
+      "manifest": "claude-code/.claude-plugin/plugin.json"
+    },
+    "codex": {
+      "status": "supported",
+      "entry": "codex/",
+      "manifest": "codex/.codex-plugin/plugin.json",
+      "notes": "trusted_hash re-trust required after install or hook-command edits; see codex/README.md"
+    },
+    "opencode": {
+      "status": "supported",
+      "entry": "opencode/index.ts",
+      "notes": "dual V1/V2 plugin shape; guard advisory unless GENOME_GUARD_ENFORCE=1; see opencode/README.md"
+    },
+    "jcode": {
+      "status": "degraded",
+      "entry": "jcode/",
+      "notes": "bridge artifacts only; apply BRIDGE.md + dream-cap.patch inside jcode-plugins/self-improve-plugin"
+    },
+    "omp": {
+      "status": "degraded",
+      "entry": "omp/genome-learning.ts",
+      "notes": "copy to ~/.omp/agent/extensions/genome-learning.ts"
+    },
+    "pi": {
+      "status": "degraded",
+      "entry": "pi/genome-learning.ts",
+      "notes": "copy to ~/.pi/agent/extensions/genome-learning/index.ts"
+    },
+    "cursor": {
+      "status": "degraded",
+      "notes": "no PreToolUse surface; `genome guard install --host cursor` stages a snippet for manual wiring; session-end digest via learn-queue submit"
+    },
+    "devin": {
+      "status": "degraded",
+      "notes": "session-end digest only via learn-queue submit"
+    }
+  },
+  "upstream": {
+    "ports": [
+      "New-dev0/hermes-codex-learning (MIT) — codex/hooks/*.py, hooks.json, run_codex_with_learning.py, .codex-plugin/plugin.json",
+      "UniM0cha/self-improving-skills (MIT) — design reference",
+      "okdk7788/opencode-self-improving-skills + skill-evolution (MIT) — design reference",
+      "pskoett/pskoett-ai-skills (MIT) — design reference"
+    ],
+    "attribution": "plugins/NOTICE"
+  }
+}

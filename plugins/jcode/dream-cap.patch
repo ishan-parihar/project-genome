@@ -1,0 +1,22 @@
+--- a/dream.sh	2026-12-24 06:40:05.344549206 +0530
++++ b/dream.sh	2026-12-24 06:40:05.403921604 +0530
+@@ -225,6 +225,19 @@
+   exit 0
+ fi
+ 
++# Hygiene is O(n^2) over every row and the curl below is capped at 120s; past
++# this size the pass cannot finish inside the cap (the 5,497-row omp bank was
++# measured at >10 minutes in R15_R11). Skip it, record the skip, and keep the
++# day claimed -- a second session today reaches the same wall, exactly like
++# the <2-rows path above.
++if [ "$rows" -gt 1500 ]; then
++  log "dream $hook_id: bank=$bank has $rows rows (>1500), hygiene exceeds the 120s cap -- skipping"
++  record "skipped" "bank too large for hygiene" "{\"skipped\":true,\"reason\":\"bank-too-large\",\"rows\":$rows}"
++  log_diag "dream-skipped" "reason=bank-too-large" "bank=$bank" "rows=$rows"
++  cap_file "$SELF_IMPROVE_LEDGER"
++  exit 0
++fi
++
+ log "dream $hook_id: scanning bank=$bank rows=$rows"
+ 
+ # Hygiene is five deterministic detectors over the bank, not an LLM pass. The call
