@@ -61,10 +61,11 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state", "guard", "hooks"}  # commands with a --json form
+            "repo-id", "state", "guard", "hooks", "layout"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
            "objective", "dept",   # objective/dept are schema_version=3 opt-ins; no profile enables them
-           "guard", "daemon")      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
+           "guard", "daemon",      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
+           "layout", "learn")      # Wave-5 opt-ins (topology guardrails, skill learn-queue); no profile enables them
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -74,7 +75,7 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon")],
+    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon", "layout", "learn")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -150,6 +151,10 @@ MODULE_ROLES = {
     # graph cache live under XDG dirs, never in the repo tree.
     "guard": [],
     "daemon": [],
+    # Wave-5 surfaces own no role path: [layout] governs where files live (it does
+    # not own a doc role) and `learn` keeps its queue under the skills home.
+    "layout": [],
+    "learn": [],
 }
 APPEND_ONLY = ("ledger", "worklog", "feed", "prereg", "quarantine")
 TOMBSTONE = re.compile(r"<!--\s*kb: tombstone target=\"([^\"]+)\"")
@@ -183,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.23-8"
+VERSION = "2026.12.25-2"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -377,6 +382,12 @@ CONFIG_KEYS = {
     "guard": {"mode", "residue_dir"},
     "daemon": {"port", "bind", "token_file", "watch_interval", "inotify"},
     "graph": {"enabled"},
+    # Wave-5 Contract A: `[layout]` is presence-gated (the section IS the
+    # enablement; `enabled = false` declares it silently). `allow` is the
+    # machine-managed allow-list written only by `genome layout allow`.
+    "layout": {"enabled", "mode", "kind", "allowed_top_dirs", "allowed_top_files",
+               "allowed_nested_globs", "canonical_homes", "max_children_per_dir",
+               "ignore_globs", "allow"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
@@ -518,6 +529,13 @@ class Cfg:
         if bad:
             die(f"unknown module(s) in config: {sorted(bad)} (known: {', '.join(MODULES)})")
         self.modules = {"core", *mods}
+        # `[layout]` presence IS the enablement (Wave 5 Contract A): the section
+        # opts the repo into the layout module's lint surface without a
+        # modules-list edit — `enabled = false` still declares the module so
+        # `lint --only layout` / `genome layout` resolve, and the checks
+        # themselves read the flag and stay silent.
+        if isinstance(data.get("layout"), dict):
+            self.modules.add("layout")
         raw = data.get("paths", {})
         self.declared = {k for k, v in raw.items() if isinstance(v, str) or _record_roots(k, v)}
         self.zones_declared = "zones" in data.get("records", {})
@@ -536,13 +554,16 @@ class Cfg:
         self.parent = par if isinstance(par, str) else None
         self.kinds = dict(data.get("kinds", {}))
         self.views = dict(data.get("views", {}))
-        # `[hooks.<cmd>]`, `[rules.<id>]`, and `[typology.<class>]` are open sub-tabled sections:
-        # their member names are the repo's own, so they are stored whole, not key-checked.
+        # `[hooks.<cmd>]`, `[rules.<id>]`, `[typology.<class>]`, and `[skills.<name>]`
+        # are open sub-tabled sections: their member names are the repo's own, so
+        # they are stored whole, not key-checked. `[skills]` is the Wave-5 learn
+        # surface (E21 consumes it; E20 only reserves the shape).
         self.hooks = data.get("hooks") or {}
         self.rules = data.get("rules") or {}
         self.typology = data.get("typology") or {}
+        self.skills = data.get("skills") or {}
         self.unknown = [] if legacy else \
-            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules", "typology")] + \
+            [f"[{s}]" for s in data if s not in CONFIG_KEYS and s not in ("paths", "kinds", "views", "hooks", "rules", "typology", "skills")] + \
             [f"[paths] {k}" for k in raw if k not in DEFAULT_PATHS and k not in RETIRED_PATHS] + \
             [f"[{s}] {k}" for s, keys in CONFIG_KEYS.items() if isinstance(data.get(s), dict)
              for k in data[s] if k not in keys]
@@ -2150,6 +2171,29 @@ def render_worklog_index(cfg: Cfg) -> str:
 import sys
 # ---------------------------------------------------------------- sections / ask
 
+
+def _arg(args, name: str, default=None):
+    """One argument off an argparse Namespace OR a plain dict (the MCP surface
+    passes dicts). getattr on a dict would silently return the default for every
+    key, so the two shapes are told apart here once."""
+    if isinstance(args, dict):
+        return args.get(name, default)
+    return getattr(args, name, default)
+
+
+def _join_query(v) -> str:
+    """`question` arrives as a list from argparse (nargs) and as a string from MCP."""
+    if isinstance(v, (list, tuple)):
+        return " ".join(str(x) for x in v if x)
+    return str(v or "")
+
+
+def _public_doc(doc: dict) -> dict:
+    """The JSON-visible half of a *_doc: private `_`-keys carry the raw tuples the
+    text printers need (bodies, Paths) and never reach the wire."""
+    return {k: v for k, v in doc.items() if not k.startswith("_")}
+
+
 LEDGER_ENTRY_RE = re.compile(r"^- \*\*(?P<id>\[[A-Za-z]?\d+\])?\**\s*"
                              r"(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|"
                              r"\d{4}-\d{2}-\d{2})(?P<rest>.*)")
@@ -2416,37 +2460,43 @@ def ask_rank(cfg: Cfg, question: str, k: int = 6, *, include_archive: bool = Fal
     return scored[:k]
 
 
-def cmd_context(args) -> None:
-    """The packed context for one job: ranked sections, then their text, bounded by bytes.
+def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
+    """The `context` document: ranked sections packed under a byte budget.
 
-    `ask` answers "who owns this" and stops, because an agent's next read should be a
-    decision, not a document. `context` answers "and what does it say": it prints the
-    sections `ask` would name, with their text, up to `--budget` bytes, so one call
-    replaces a rank-and-then-read loop. Two inputs, one command: a question, or a path
-    (a section range, a doc, a record) that is already known and only needs packing.
+    Same computation `cmd_context` always ran, returned as a dict so the MCP
+    `genome_context` tool shares it. Private `_`-keys carry what the text
+    printer needs (packed bodies, the unraveled hits, the unmatched `--for`
+    profile); `_public_doc` strips them for JSON/MCP. `_index_ask`
+    is injectable so the read-only MCP path can swap in a no-refresh index query
+    (it may return None to signal a missing index). Default None resolves
+    `index_ask` lazily: this module is concatenated before 18b_index.py, so the
+    name does not exist yet at def time.
     """
-    cfg = find_cfg()
-    q = " ".join(args.query)
-    budget = int(args.budget if args.budget is not None else cfg.get("core", "context_bytes", 6000))
-    if args.path:
-        q = " ".join([x for x in args.query if x] + [args.path])
+    query = _arg(args, "query", None)
+    if query is None:
+        query = []
+    elif isinstance(query, str):
+        query = [query]
+    q = " ".join(str(x) for x in query)
+    qq = _arg(args, "question", "")
+    if qq and not q:
+        q = str(qq)
+    path = str(_arg(args, "path", "") or "")
+    budget = int(_arg(args, "budget", None) if _arg(args, "budget", None) is not None
+                 else cfg.get("core", "context_bytes", 6000))
+    if path:
+        q = " ".join([x for x in query if x] + [path])
     # `--for <task profile>` reweights authority rather than filtering: a research task
     # should be handed the research surface even when a core doc scores closer.
-    for_name = (args.for_name or "").strip().lower()
+    for_name = str(_arg(args, "for_name", _arg(args, "for", "")) or "").strip().lower()
     for_tab = cfg.get("core", "context_for", {}) or {}
     for_pats = for_tab.get(for_name) or [] if for_name else []
-    if for_name and not for_pats:
-        # A profile that matches nothing must SAY so. `--for research` on a repo that
-        # declared no `context_for_research` returned the unweighted answer, so the
-        # caller read a reweighting that never happened. Measured 2026-12-02.
-        print(f"context: `--for {for_name}` matches nothing in core.context_for — "
-              f"this answer is unweighted, not weighted", file=sys.stderr)
     hits, ents = [], []
-    if args.path and ":" in args.path:
+    if path and ":" in path:
         # a named range: pack exactly those lines and nothing else. The reader already
         # knows what they want, so any ranking here is a second opinion they did not ask
         # for — and a retrieval that ignored the range was the defect before this branch.
-        fp, _, rng = args.path.partition(":")
+        fp, _, rng = path.partition(":")
         f = cfg.root / fp
         if not f.is_file():
             die(f"context: {fp} is not a file in this repo")
@@ -2463,21 +2513,29 @@ def cmd_context(args) -> None:
         b = min(b, len(lines))
         head = next((f"{fp}: " + ln.lstrip("# ").strip() for ln in lines[a - 1:a] if ln), f"{fp}")
         hits = [(1.0, f, head, a, b, chr(10).join(lines[a - 1:b]))]
-    elif args.path and (cfg.root / args.path).is_file():
+    elif path and (cfg.root / path).is_file():
         # a known file: pack ITS sections in file order, heading-first, not a retrieval of
         # the repo. One score (1.0) for all of them, because nothing was ranked relative
         # to anything else: the file order already knows what comes before what.
-        f = cfg.root / args.path
-        hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:args.k]
+        f = cfg.root / path
+        hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:int(_arg(args, "k", 6) or 6)]
     else:
-        inc_arch = bool(getattr(args, "include_archive", False))
-        if args.index or cfg.get("core", "ask_index", False):
-            hits, ents = index_ask(cfg, q, args.k)
-            if inc_arch:
-                arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
-                hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
+        inc_arch = bool(_arg(args, "include_archive", False))
+        k = int(_arg(args, "k", 6) or 6)
+        idx = bool(_arg(args, "index", False)) or bool(_arg(args, "_index", False)) \
+            or cfg.get("core", "ask_index", False)
+        if idx:
+            res = (_index_ask or index_ask)(cfg, q, k)
+            if res is None:
+                hits, ents = [], []
+            else:
+                hits, ents = res
+                if inc_arch:
+                    arch_hits = [h for h in ask_rank(cfg, q, k, include_archive=True)
+                                 if is_archived(cfg, cfg.rel(h[1]))]
+                    hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:k]
         else:
-            hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
+            hits = ask_rank(cfg, q, k, include_archive=inc_arch)
     if for_pats:
         bump = []
         for s, f, h, a, b, body in hits:
@@ -2486,12 +2544,35 @@ def cmd_context(args) -> None:
                 bump.append((s * 2, f, h, a, b, body))
         if bump:
             hits = bump + [t for t in hits if t not in bump]
-    if args.json:
-        jprint({"query": q, "budget": budget, "entities": ents,
-                "sections": [{"path": cfg.rel(f), "start": a, "end": b, "heading": h,
-                              "bytes": len(body)} for _, f, h, a, b, body in _context_pack(cfg, hits, budget)]})
-        return
     out = _context_pack(cfg, hits, budget)
+    return {"query": q, "budget": budget, "entities": ents,
+            "sections": [{"path": cfg.rel(f), "start": a, "end": b, "heading": h,
+                          "bytes": len(body)} for _, f, h, a, b, body in out],
+            "_raw": out, "_hits": hits,
+            "_for_unmatched": for_name if (for_name and not for_pats) else None}
+
+
+def cmd_context(args) -> None:
+    """The packed context for one job: ranked sections, then their text, bounded by bytes.
+
+    `ask` answers "who owns this" and stops, because an agent's next read should be a
+    decision, not a document. `context` answers "and what does it say": it prints the
+    sections `ask` would name, with their text, up to `--budget` bytes, so one call
+    replaces a rank-and-then-read loop. Two inputs, one command: a question, or a path
+    (a section range, a doc, a record) that is already known and only needs packing.
+    """
+    cfg = find_cfg()
+    doc = _context_doc(cfg, args)
+    q, budget, hits, out = doc["query"], doc["budget"], doc["_hits"], doc["_raw"]
+    if doc["_for_unmatched"]:
+        # A profile that matches nothing must SAY so. `--for research` on a repo that
+        # declared no `context_for_research` returned the unweighted answer, so the
+        # caller read a reweighting that never happened. Measured 2026-12-02.
+        print(f"context: `--for {doc['_for_unmatched']}` matches nothing in core.context_for — "
+              f"this answer is unweighted, not weighted", file=sys.stderr)
+    if _arg(args, "json", False):
+        jprint(_public_doc(doc))
+        return
     if not out:
         # Two different reasons, two different answers. "Nothing matched" and "the
         # best section is bigger than your budget" look identical from the empty
@@ -2595,10 +2676,61 @@ def routing_rows(cfg: Cfg, question: str, k: int = 3) -> list[tuple[str, str]]:
     return [(qq, aa) for _, qq, aa in sorted(out, key=lambda t: -t[0])[:k]]
 
 
+def _ask_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
+    """The `ask` document: routing rows, entities, and pointer hits (never bodies).
+
+    Same computation `cmd_ask` always ran, returned as a dict so the MCP
+    `genome_ask` tool shares it. `_raw` carries the hit tuples (score, Path,
+    heading, start, end, body) the text printer and `--show` need; `_index_ask`
+    is injectable so the read-only MCP path swaps in a no-refresh index query
+    (it may return None to signal a missing index). Default None resolves
+    `index_ask` lazily for the same concatenation-order reason as _context_doc.
+    """
+    q = _join_query(_arg(args, "question", _arg(args, "query", "")))
+    k = int(_arg(args, "k", 6) or 6)
+    if _arg(args, "all", False):  # across every repo that has published a card
+        return {"question": q, "hits": cards_ask(q, k, cfg)}
+    route = routing_rows(cfg, q)
+    ents: list[dict] = []
+    inc_arch = bool(_arg(args, "include_archive", False))
+    idx = bool(_arg(args, "index", False)) or bool(_arg(args, "_index", False)) \
+        or cfg.get("core", "ask_index", False)
+    if idx:  # BM25 from the rebuildable index; also finds entities
+        res = (_index_ask or index_ask)(cfg, q, k)
+        if res is None:
+            hits = []
+        else:
+            hits, ents = res
+            if inc_arch:
+                arch_hits = [h for h in ask_rank(cfg, q, k, include_archive=True)
+                             if is_archived(cfg, cfg.rel(h[1]))]
+                hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:k]
+    else:
+        hits = ask_rank(cfg, q, k, include_archive=inc_arch)
+    return {"question": q,
+            "routing": [{"question": a, "answer": b} for a, b in route],
+            "entities": ents,
+            "hits": [{"score": round(s, 1), "path": cfg.rel(f), "start": a, "end": b,
+                      "heading": h} for s, f, h, a, b, _ in hits],
+            "_raw": hits, "_route": route}
+
+
 def cmd_ask(args) -> None:
     cfg = find_cfg()
-    q = " ".join(args.question)
-    _inject(cfg, "ask", q, stream=sys.stderr if getattr(args, "json", False) else None)
+    _inject(cfg, "ask", _join_query(_arg(args, "question", args.question)),
+            stream=sys.stderr if _arg(args, "json", False) else None)
+    doc = _ask_doc(cfg, args)
+    if _arg(args, "all", False):
+        hits_ = doc["hits"]
+        if _arg(args, "json", False):
+            jprint({"question": doc["question"], "hits": hits_})
+            return
+        for h in hits_:
+            print(f"{h['score']:5.1f}  {h['pointer']}  {h['where']}  § {h['match']}")
+        if not hits_:
+            print(f"ask --all: no card matches in {cards_dir(cfg)} — `genome federate` at the meta root builds them")
+        return
+    route, ents, hits = doc["_route"], doc["entities"], doc["_raw"]
     # Two SHARED tokens is not an overlap. Measured 2026-12-02: "where does a new
     # script belong" matched the routing row "where does the project stand right now"
     # on `where` + `does` — both stopwords the old guard counted, because `toks()`
@@ -2608,30 +2740,8 @@ def cmd_ask(args) -> None:
     # answer. The guard now counts only CONTENT tokens, and additionally requires
     # Jaccard >= 0.35 of the cells' own words, so a two-word question cannot match
     # a six-word row by sharing one subject noun.
-    route = routing_rows(cfg, q)
-    if args.all:  # across every repo that has published a card
-        hits_ = cards_ask(q, args.k, cfg)
-        if args.json:
-            jprint({"question": q, "hits": hits_})
-            return
-        for h in hits_:
-            print(f"{h['score']:5.1f}  {h['pointer']}  {h['where']}  § {h['match']}")
-        if not hits_:
-            print(f"ask --all: no card matches in {cards_dir(cfg)} — `genome federate` at the meta root builds them")
-        return
-    ents: list[dict] = []
-    inc_arch = bool(getattr(args, "include_archive", False))
-    if args.index or cfg.get("core", "ask_index", False):  # BM25 from the rebuildable index; also finds entities
-        hits, ents = index_ask(cfg, q, args.k)
-        if inc_arch:
-            arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
-            hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
-    else:
-        hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
-    if args.json:
-        jprint({"question": q, "routing": [{"question": a, "answer": b} for a, b in route], "entities": ents,
-                "hits": [{"score": round(s, 1), "path": cfg.rel(f), "start": a, "end": b, "heading": h}
-                         for s, f, h, a, b, _ in hits]})
+    if _arg(args, "json", False):
+        jprint(_public_doc(doc))
         return
     for a, b in route:  # routing-table rows whose question cell matches
         print(f"routing  {a[:70]} → {b[:90]}")
@@ -2643,19 +2753,20 @@ def cmd_ask(args) -> None:
     if not hits and not ents:
         print("ask: no section matches — try other words, or `genome ask --k 12`")
         return
-    qt = toks(q)
+    qt = toks(doc["question"])
     for s, f, h, a, b, _ in hits:
         head, _, leads = h.partition(" › ")
         if leads:  # show the merged lead the question matched, not merely the first
             h = f"{head[:50]} › " + max(leads.split(" · "), key=lambda ld: len(qt & toks(ld)))
         print(f"{s:6.1f}  {cfg.rel(f)}:{a}-{b}  § {h[:100]}  ({b - a + 1} lines)")
-    if args.show:
+    show = int(_arg(args, "show", 0) or 0)
+    if show:
         _, f, h, a, b, body = hits[0]
         lines = body.splitlines()
         print(f"\n--- {cfg.rel(f)}:{a}-{b} ---")
-        print("\n".join(lines[:args.show]))
-        if len(lines) > args.show:
-            print(f"... {len(lines) - args.show} more lines (Read {cfg.rel(f)} offset {a + args.show})")
+        print("\n".join(lines[:show]))
+        if len(lines) > show:
+            print(f"... {len(lines) - show} more lines (Read {cfg.rel(f)} offset {a + show})")
 
 
 # ---------------------------------------------------------------- lint checks
@@ -4204,8 +4315,14 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
     _v3s = globals().get("V3_STRUCTURED")   # schema_version=3 findings channel (18f_v3)
     if _v3s is not None:
         _v3s.clear()
+    # `learn` is presence-gated on `[skills]` (Contract C): the section opts the
+    # repo into the skill-debt surface without a modules-list edit, the same
+    # shape `[layout]` uses — `enabled = false` still resolves `--only learn`
+    # while the emitter itself stays silent.
+    learn_on = bool(getattr(cfg, "skills", None))
     for mod in MODULES:
-        if mod in cfg.modules and (only is None or only == mod):
+        if (mod in cfg.modules or (mod == "learn" and learn_on)) \
+                and (only is None or only == mod):
             # `integrity` is the module that owns lint_app; skipping it skips the app
             # phases, and nothing else in that module is app-relative.
             if mod == "integrity" and not include_app:
@@ -4254,7 +4371,10 @@ def cmd_lint(args) -> None:
     cfg = find_cfg()
     fast = getattr(args, "fast", False)
     if args.only:
-        cfg.need(args.only)
+        # `learn` resolves on `[skills]` presence even when it is not in
+        # [genome] modules — same presence-gate run_lint applies.
+        if not (args.only == "learn" and getattr(cfg, "skills", None)):
+            cfg.need(args.only)
     found = run_lint(cfg, args.only, include_app=not fast)
     unfiltered_n = len(found)  # pre-filter total; a --code filter must not be able to claim "clean"
     hidden_counts = None      # set only when a filter hid actionable findings; carried in --json
@@ -5439,6 +5559,28 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
         # home makes is silently gone, so say so instead of letting agents trust flock that isn't there
         info.append("linked worktree resolved to LOCAL coordination — the main checkout carries no "
                     "genome.toml/kb.toml; claims and the feed are per-worktree until it is restored")
+    # Wave 5 silent-ALLOW telemetry: the guard's never-fail contract turns an
+    # internal pipeline error into an ALLOW row tagged silent_allow in
+    # decisions.jsonl — count the last 24h and say so, because a guard that is
+    # erroring permissive looks identical to a healthy one otherwise.
+    silent = 0
+    try:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        qf = base / "genome" / "guard-queue" / repo_id(cfg) / "decisions.jsonl"
+        if qf.is_file():
+            cutoff = time.time() - 86400
+            for ln in qf.read_text(errors="replace").splitlines()[-2000:]:
+                try:
+                    r = json.loads(ln)
+                except json.JSONDecodeError:
+                    continue
+                if r.get("silent_allow") and float(r.get("ts") or 0) >= cutoff:
+                    silent += 1
+    except (OSError, ValueError):
+        pass
+    if silent:
+        info.append(f"guard pipeline: {silent} silent_allow row(s) in the last 24h — "
+                    f"decisions may be silently permissive (guard internal errors)")
     idx = index_path(cfg)
     if idx.exists():
         # The index is a cache that refresh_index rebuilds on the next indexed command, so a
@@ -5734,8 +5876,26 @@ def cmd_wake(args) -> None:
           "owning sections AND their text, up to core.context_bytes.")
 
 
-def _wake_doc(cfg: Cfg) -> dict:
-    """The one wake document every machine form shares: git identity, health, app cache."""
+def _worklog_tail(cfg: Cfg, n: int = 20) -> list[str]:
+    """The last `n` worklog entries as one-line strings — the MCP `genome_wake`
+    tail. Read-only: numbered worklogs read their latest file, file-form
+    worklogs read the one append-only file. A repo with no worklog gets []."""
+    if worklog_numbered(cfg):
+        wf = worklog_files(cfg)
+        lines = read(wf[-1]).splitlines() if wf else []
+    elif cfg.has("worklog"):
+        lines = read(cfg.path("worklog")).splitlines()
+    else:
+        return []
+    entries = [ln for ln in lines if ln.strip().startswith("- ")] or \
+        [ln for ln in lines if ln.strip()]
+    return [ln.strip()[:400] for ln in entries[-n:]]
+
+
+def _wake_doc(cfg: Cfg, args=None) -> dict:
+    """The one wake document every machine form shares: git identity, health, app cache.
+    `args` is the CLI namespace (unused today) or an MCP arguments dict; passing one
+    adds `worklog_tail` (last 20 entries) for the retrieval surface."""
     rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
     rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
     br, head = br.strip(), head.strip()
@@ -5756,6 +5916,8 @@ def _wake_doc(cfg: Cfg) -> dict:
     d = read_app_cache(cfg)
     if d:
         doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"), "at": d.get("at")}
+    if args is not None:
+        doc["worklog_tail"] = _worklog_tail(cfg, 20)
     return doc
 
 
@@ -6327,6 +6489,8 @@ MODULE_HELP = {
     "dept": "schema_version=3: PR-* department-process records and bindings lint (PR001-PR007)",
     "guard": "guard --json PreToolUse decisions + guard install host adapters (opt-in runtime)",
     "daemon": "mcp | serve | hooks install — JSON-RPC stdio, loopback HTTP, git-hook index refresh",
+    "layout": "layout allow|list|check — [layout] topology guardrails, E031-E036/W031 (presence opt-in)",
+    "learn": "skill-link + learn-queue — [skills] skill-debt gate and staged proposals, W032/E036 (presence opt-in)",
 }
 
 
@@ -10137,10 +10301,14 @@ def cmd_categorize(args) -> None:
 #   3. runtime-state target (.genome/**, index.db, *.genome-lock/-tmp, *.pyc) -> DENY
 #   4. agent-tool residue (_agent_residue, the E316 list — one source of truth)
 #      -> REDIRECT to [guard] residue_dir, else DENY(enforce)/WARN(warn)
-#   5. typology zone vs [typology] allowed_dirs -> REDIRECT when the destination
+#   5. managed-skill tier check (tiers.toml, Wave 5 A.6) -> DENY E034,
+#      unconditional, on the ABSOLUTE path before repo binding
+#   6. typology zone vs [typology] allowed_dirs -> REDIRECT when the destination
 #      is unambiguous, else DENY(enforce)/WARN(warn)
-#   6. code-budget pre-check -> WARN
-#   7. default -> ALLOW
+#   7. [layout] topology verdict (layout_verdict, Wave 5) -> DENY under
+#      mode="deny", WARN/REDIRECT under mode="warn"; skipped with no [layout]
+#   8. code-budget pre-check -> WARN
+#   9. default -> ALLOW
 #
 # `[guard] mode = "warn"` (DEFAULT) downgrades the blocking decisions that are
 # repo-policy (residue, zone) to warnings; SEAL and runtime-state DENY are
@@ -10386,8 +10554,35 @@ def _guard_budget(cfg: Cfg, rel: str, contents: list[str]) -> dict | None:
             "redirect_to": "", "code": "W030"}
 
 
-def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str]) -> dict:
-    """Steps 2-6 for one repo-relative target; first match wins."""
+def _guard_layout(cfg: Cfg, rel: str) -> dict | None:
+    """Step 7 (Wave 5 Contract A): the [layout] topology verdict for one
+    repo-relative target. `layout_verdict` is the same pure predicate lint
+    uses, so guard and lint can never disagree about what is undeclared.
+    mode="deny" -> DENY; mode="warn" -> REDIRECT when a canonical home is
+    known, else WARN. No [layout] section -> the step does not exist."""
+    code, suggestion = layout_verdict(cfg, rel)
+    if code is None:
+        return None
+    mode = str(cfg.get("layout", "mode", "warn") or "warn").strip().lower()
+    if mode == "deny":
+        return {"decision": "DENY",
+                "reason": f"[layout] mode=deny: {code} on `{rel}`"
+                          + (f" — canonical home is `{suggestion}`" if suggestion else ""),
+                "redirect_to": suggestion or "", "code": code}
+    if suggestion:
+        return {"decision": "REDIRECT",
+                "reason": f"[layout] {code} on `{rel}` — canonical home is `{suggestion}`",
+                "redirect_to": suggestion, "code": code}
+    return {"decision": "WARN",
+            "reason": f"[layout] {code} on `{rel}` — see `genome layout check`",
+            "redirect_to": "", "code": code}
+
+
+def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str], raw_path: str = "") -> dict:
+    """Steps 2-8 for one repo-relative target; first match wins. `raw_path` is
+    the caller's original (possibly absolute) target — step 5's tier check
+    runs on it BEFORE repo binding, so it also fires for paths outside the
+    repo that `_guard_rel` returned None for (handled by the caller)."""
     hit = _guard_seal(rel, contents, cfg)
     if hit:
         return hit
@@ -10397,7 +10592,13 @@ def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str]) -> dict:
     hit = _guard_residue(cfg, rel)
     if hit:
         return hit
+    hit = skill_tier_verdict(raw_path or rel)
+    if hit:
+        return hit
     hit = _guard_zone(cfg, rel, contents)
+    if hit:
+        return hit
+    hit = _guard_layout(cfg, rel)
     if hit:
         return hit
     hit = _guard_budget(cfg, rel, contents)
@@ -10421,6 +10622,11 @@ def _guard_queue(cfg: Cfg, rec: dict) -> None:
         row = {"ts": now_ts, "decision": rec["decision"], "code": rec.get("code"),
                "reason": rec.get("reason", ""), "path": rec.get("path", ""),
                "redirect_to": rec.get("redirect_to", ""), "tool": rec.get("tool", "")}
+        # Wave 5 telemetry: the never-fail path surfaces internal errors as
+        # ALLOW decisions — tag them so `genome doctor` can count how often the
+        # pipeline is silently permissive instead of staying quiet about it.
+        if str(rec.get("reason", "")).startswith("guard internal error"):
+            row["silent_allow"] = True
         keep: list[str] = []
         if qf.is_file():
             try:
@@ -10473,6 +10679,7 @@ def guard_decide(payload: dict) -> dict:
     tool; never raises — the never-fail contract lives here so every caller
     inherits it."""
     out = {"decision": "ALLOW", "reason": "", "redirect_to": "", "code": None}
+    cfg = None
     try:
         if not isinstance(payload, dict):
             payload = {}
@@ -10488,7 +10695,6 @@ def guard_decide(payload: dict) -> dict:
             if cwd_hint:
                 starts.append(Path(cwd_hint).expanduser())
             starts.append(Path.cwd())
-            cfg = None
             for st in starts:
                 cfg = _guard_find_cfg(st)
                 if cfg is not None:
@@ -10503,8 +10709,15 @@ def guard_decide(payload: dict) -> dict:
                 for raw_p in paths:
                     rel = _guard_rel(cfg, raw_p)
                     if rel is None:
+                        # Step 5 runs on the ABSOLUTE path before repo binding:
+                        # a locked managed skill denies even outside the repo.
+                        hit = skill_tier_verdict(raw_p)
+                        if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
+                                GUARD_SEVERITY.get(best["decision"], 0):
+                            best = dict(hit)
+                            best["path"] = str(raw_p)
                         continue
-                    d = _guard_decide_path(cfg, rel, contents)
+                    d = _guard_decide_path(cfg, rel, contents, raw_p)
                     if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
                         best = dict(d)
                         best["path"] = rel
@@ -10518,11 +10731,23 @@ def guard_decide(payload: dict) -> dict:
     except Exception as e:  # never-fail contract: any internal error is an ALLOW
         out = {"decision": "ALLOW", "reason": f"guard internal error (allowed): {e}",
                "redirect_to": "", "code": None}
+        # ...but the failure is not invisible: queue it tagged silent_allow so
+        # `genome doctor` can count a pipeline that is erroring permissive.
+        if cfg is not None:
+            _guard_queue(cfg, out)
     return out
 
 
 def cmd_guard(args) -> None:
-    """`genome guard` — decide one tool call. Never exits non-zero."""
+    """`genome guard` — decide one tool call. Never exits non-zero, EXCEPT under
+    `--enforce`: the CI/hook gate for catastrophic writes only. The decision
+    document on stdout is identical either way — --enforce changes only the
+    exit code: 2 IFF SEAL, or DENY with code in {E318, E034}, or DENY with a
+    layout code in {E031, E032, E033} (those are emitted only under
+    [layout] mode="deny", so their presence already implies the mode).
+    E316 residue DENY, WARN, REDIRECT and silent-ALLOW internal errors exit 0
+    by contract — hook installers must not assume --enforce parity with
+    [guard] mode="enforce"."""
     if getattr(args, "guard_cmd", None) == "install":
         return cmd_guard_install(args)
     try:
@@ -10533,7 +10758,13 @@ def cmd_guard(args) -> None:
         payload = json.loads(raw) if raw.strip() else {}
     except json.JSONDecodeError:
         payload = {}
-    print(json.dumps(guard_decide(payload), ensure_ascii=False, separators=(",", ":")))
+    doc = guard_decide(payload)
+    print(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))
+    if getattr(args, "enforce", False):
+        if doc.get("decision") == "SEAL" or (
+                doc.get("decision") == "DENY"
+                and doc.get("code") in ("E318", "E034", "E031", "E032", "E033")):
+            raise SystemExit(ERR)
     return 0
 
 
@@ -10670,8 +10901,19 @@ MCP_PROTOCOL_VERSION = "2024-11-05"
 _MCP_TOOLS = (
     "genome_status", "genome_lint", "genome_typology_check",
     "genome_remediate_plan", "genome_card", "genome_index_status",
-    "genome_guard_decide",
+    "genome_guard_decide", "genome_wake", "genome_ask", "genome_context",
+    "genome_place",
 )
+
+# Retrieval telemetry tiers (Contract B.2): L0 orientation, L1 pointer, L2 body.
+# The OpenViking #1549 collapse signature is an all-L0 call mix — this map is
+# what makes it visible in hits.jsonl and genome_status.retrieval.
+_MCP_TIERS = {
+    "genome_status": "L0", "genome_lint": "L0", "genome_typology_check": "L0",
+    "genome_remediate_plan": "L0", "genome_card": "L0", "genome_index_status": "L0",
+    "genome_guard_decide": "L0", "genome_wake": "L0",
+    "genome_ask": "L1", "genome_place": "L1", "genome_context": "L2",
+}
 
 
 # ---------------------------------------------------------------- shared read-only core
@@ -10692,7 +10934,8 @@ def _mcp_status(cfg: Cfg, _args: dict) -> dict:
             "modules": sorted(cfg.modules), "git": is_git(cfg),
             "typology": {"enabled": tcfg["enabled"], "profile": tcfg["profile"]},
             "guard": {"module": "guard" in cfg.modules,
-                      "mode": str(cfg.get("guard", "mode", "warn"))}}
+                      "mode": str(cfg.get("guard", "mode", "warn"))},
+            "retrieval": _retrieval_summary(cfg)}
 
 
 def _mcp_lint(cfg: Cfg, args: dict) -> dict:
@@ -10761,6 +11004,345 @@ def _mcp_guard_decide(cfg: Cfg, args: dict) -> dict:
     return guard_decide(payload)
 
 
+# ---------------------------------------------------------------- read-only retrieval (Contract B)
+#
+# The four retrieval tools share one rule the rest of the daemon already keeps:
+# NEVER write repo state. `.genome/index.db` is opened `mode=ro` and never
+# refreshed — `genome index` owns rebuilds, and a missing index answers
+# `{hits: [], index: "none", hint: "run genome index"}` instead of building one.
+
+
+def _mcp_index_con(cfg: Cfg):
+    """A read-only sqlite handle on .genome/index.db, or None when absent/broken."""
+    p = index_path(cfg)
+    if not p.is_file():
+        return None
+    try:
+        import sqlite3
+        con = sqlite3.connect(f"file:{p}?mode=ro", uri=True, timeout=5)
+        con.execute("select count(*) from sec")
+        return con
+    except Exception:
+        return None
+
+
+def _mcp_index_ask(cfg: Cfg, question: str, k: int = 6, con=None):
+    """`index_ask`'s read-only twin: BM25 over `sec` plus `ent_fts` entities with
+    their 1-hop neighbours — no refresh, no embed hook, no parent scope (both can
+    write or run repo-configured commands). Returns (hits, ents), or None when the
+    index cannot be opened, so callers can answer `index: "none"`."""
+    own = con is None
+    if con is None:
+        con = _mcp_index_con(cfg)
+        if con is None:
+            return None
+    try:
+        q = fts_query(question)
+        if not q:
+            return [], []
+        rows = con.execute("select bm25(sec, 0.0, 3.0, 1.0), path, heading, a, b, body "
+                           "from sec where sec match ? order by 1 limit ?", (q, k)).fetchall()
+        hits = [(-s, cfg.root / p, h, int(a), int(b), body)
+                for s, p, h, a, b, body in rows[:k]]
+        ents = [{"id": i, "kind": kd, "title": t, "score": round(-s, 1)} for s, i, kd, t in con.execute(
+            "select bm25(ent_fts, 0.0, 0.0, 4.0, 1.0), id, kind, title from ent_fts "
+            "where ent_fts match ? order by 1 limit ?", (q, k))]
+        if ents:
+            nb = graph_context(con, [e["id"] for e in ents])
+            for e in ents:
+                e["neighbors"] = [n for n in nb if n["id"] == e["id"]]
+                e["origin"] = cfg.root.name
+        return hits, ents
+    finally:
+        if own:
+            con.close()
+
+
+def _index_none_doc(kind: str, **extra) -> dict:
+    shapes = {
+        "ask": {"routing": [], "entities": [], "hits": []},
+        "context": {"entities": [], "hits": [], "truncated": False},
+        "place": {"candidate_kinds": [], "nearest": [], "sections": [],
+                  "proposed_edges": []},
+    }
+    return {**shapes[kind], "index": "none", "hint": "run genome index", **extra}
+
+
+def _mcp_int(args: dict, name: str, default: int, lo: int, hi: int):
+    """(value, error): an int in [lo, hi], or a bad_params message."""
+    v = args.get(name, default)
+    if v is None:
+        return default, None
+    if isinstance(v, bool):
+        return None, f"{name} must be an integer"
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None, f"{name} must be an integer"
+    if not lo <= n <= hi:
+        return None, f"{name} must be between {lo} and {hi}"
+    return n, None
+
+
+def _mcp_bool(args: dict, name: str):
+    v = args.get(name, False)
+    return (v, None) if isinstance(v, bool) else (None, f"{name} must be a boolean")
+
+
+def _mcp_reject_extra(args: dict, allowed: set[str], tool: str):
+    extra = sorted(set(args) - allowed)
+    if extra:
+        return _tool_error("bad_params",
+                           f"{tool}: unknown argument(s): {', '.join(extra)}")
+    return None
+
+
+def _cap_result(doc: dict, limit: int) -> dict:
+    """Pop trailing items off the document's list fields until the serialized
+    result fits `limit` bytes; `truncated: true` marks that it did."""
+    def size() -> int:
+        return len(json.dumps(doc, ensure_ascii=False, default=str).encode())
+    if size() <= limit:
+        return doc
+    lists = [k for k in ("hits", "sections", "entities", "routing", "nearest",
+                         "candidate_kinds", "proposed_edges", "worklog_tail",
+                         "near_duplicates", "candidates")
+             if isinstance(doc.get(k), list)]
+    dropped = False
+    while size() > limit:
+        progressed = False
+        for k in lists:
+            if doc.get(k):
+                doc[k].pop()
+                dropped = progressed = True
+                if size() <= limit:
+                    break
+        if not progressed:
+            break
+    if dropped:
+        doc["truncated"] = True
+    return doc
+
+
+def _mcp_wake(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(args, set(), "genome_wake")
+    if err:
+        return err
+    doc = _wake_doc(cfg, {})
+    return _cap_result(doc, 16 * 1024)
+
+
+def _mcp_ask(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(args, {"question", "k", "include_archive", "all"},
+                            "genome_ask")
+    if err:
+        return err
+    q = args.get("question")
+    if not isinstance(q, str) or not q.strip():
+        return _tool_error("bad_params", "genome_ask requires `question` (string)")
+    k, err = _mcp_int(args, "k", 6, 1, 12)
+    if err:
+        return _tool_error("bad_params", err)
+    for b in ("include_archive", "all"):
+        v, err = _mcp_bool(args, b)
+        if err:
+            return _tool_error("bad_params", err)
+    if args.get("all"):
+        return _cap_result(_public_doc(_ask_doc(cfg, {"question": q, "k": k,
+                                                      "all": True})), 32 * 1024)
+    if _mcp_index_con(cfg) is None:
+        return _index_none_doc("ask", question=q)
+    doc = _public_doc(_ask_doc(
+        cfg, {"question": q, "k": k, "index": True, "_index": True,
+              "include_archive": bool(args.get("include_archive")), "all": False},
+        _index_ask=_mcp_index_ask))
+    doc["index"] = "fts5"
+    return _cap_result(doc, 32 * 1024)
+
+
+def _mcp_context(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(
+        args, {"question", "path", "budget", "k", "for", "include_archive"},
+        "genome_context")
+    if err:
+        return err
+    q = args.get("question")
+    has_q = isinstance(q, str) and bool(q.strip())
+    p = args.get("path")
+    has_p = isinstance(p, str) and bool(p.strip())
+    if has_q == has_p:
+        return _tool_error(
+            "bad_params",
+            "genome_context needs exactly one of `question` or `path`")
+    budget, err = _mcp_int(args, "budget", 6000, 500, 24000)
+    if err:
+        return _tool_error("bad_params", err)
+    k, err = _mcp_int(args, "k", 6, 1, 12)
+    if err:
+        return _tool_error("bad_params", err)
+    fname = args.get("for")
+    if fname is not None and not isinstance(fname, str):
+        return _tool_error("bad_params", "`for` must be a string")
+    inc_arch, err = _mcp_bool(args, "include_archive")
+    if err:
+        return _tool_error("bad_params", err)
+    path = p.strip() if has_p else ""
+    if path:
+        fp = path.split(":", 1)[0]
+        if ":" in path and not (cfg.root / fp).is_file():
+            return _tool_error("bad_params", f"{fp} is not a file in this repo")
+    range_mode = ":" in path
+    file_mode = bool(path) and not range_mode and (cfg.root / path).is_file()
+    need_index = not (range_mode or file_mode)
+    query = q.strip() if has_q else ""
+    if need_index and _mcp_index_con(cfg) is None:
+        return _index_none_doc("context", query=query or path, budget=budget)
+    doc = _context_doc(cfg, {"query": [], "question": query, "path": path,
+                             "budget": budget, "k": k,
+                             "for_name": (fname or "").strip().lower(),
+                             "include_archive": inc_arch, "_index": True},
+                       _index_ask=_mcp_index_ask)
+    raw, ranked = doc.pop("_raw"), doc.pop("_hits")
+    doc.pop("_for_unmatched", None)
+    doc.pop("sections", None)
+    hits, text_bytes, truncated = [], 0, len(ranked) > len(raw)
+    for s, f, h, a, b, body in raw:
+        t = body if isinstance(body, str) else ""
+        n = len(t.encode())
+        if text_bytes + n > 24 * 1024:  # hard cap on concatenated text
+            truncated = True
+            break
+        text_bytes += n
+        hits.append({"score": round(s, 1), "path": cfg.rel(f), "start": a,
+                     "end": b, "heading": h, "bytes": n, "text": t})
+    out = {"query": doc["query"], "budget": doc["budget"],
+           "entities": doc["entities"], "hits": hits,
+           "index": "fts5" if need_index else "na",
+           "truncated": truncated}
+    return _cap_result(out, 40 * 1024)
+
+
+def _mcp_place(cfg: Cfg, args: dict) -> dict:
+    err = _mcp_reject_extra(args, {"text", "file", "k"}, "genome_place")
+    if err:
+        return err
+    t, f = args.get("text"), args.get("file")
+    has_t = isinstance(t, str) and bool(t.strip())
+    has_f = isinstance(f, str) and bool(f.strip())
+    if has_t == has_f:
+        return _tool_error("bad_params",
+                           "genome_place needs exactly one of `text` or `file`")
+    k, err = _mcp_int(args, "k", 8, 1, 20)
+    if err:
+        return _tool_error("bad_params", err)
+    if has_f:
+        doc = _place_doc(cfg, {"file": f.strip()})
+        doc["index"] = "na"
+        return _cap_result(doc, 24 * 1024)
+    con = _mcp_index_con(cfg)
+    if con is None:
+        return _index_none_doc("place", text=t.strip())
+    try:
+        doc = _place_doc(cfg, {"text": t.strip(), "k": k},
+                         _index_ask=_mcp_index_ask, _con=con)
+    finally:
+        con.close()
+    doc["index"] = "fts5"
+    return _cap_result(doc, 24 * 1024)
+
+
+# ---------------------------------------------------------------- retrieval telemetry
+#
+# One JSONL row per tools/call under $XDG_CACHE_HOME/genome/retrieval/<repo-id>/.
+# Runtime state only — never repo-tracked. A telemetry failure is swallowed:
+# observability must never break a tool call.
+
+_RETRIEVAL_MAX_LINES = 20000
+_RETRIEVAL_KEEP_LINES = 10000
+
+
+def _retrieval_dir(cfg: Cfg) -> Path:
+    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+    return base / "genome" / "retrieval" / repo_id(cfg)
+
+
+def _retrieval_log(cfg: Cfg, name: str, args, result, ms: float) -> None:
+    try:
+        q = ""
+        if isinstance(args, dict):
+            for key in ("question", "text", "path", "file", "query"):
+                v = args.get(key)
+                if isinstance(v, str) and v.strip():
+                    q = v.strip()
+                    break
+                if isinstance(v, (list, tuple)):
+                    q = " ".join(str(x) for x in v if x).strip()
+                    if q:
+                        break
+        hits, top = 0, None
+        if isinstance(result, dict):
+            for key in ("hits", "sections", "nearest"):
+                v = result.get(key)
+                if isinstance(v, list):
+                    hits += len(v)
+            for key in ("hits", "nearest"):
+                for e in result.get(key) or []:
+                    if isinstance(e, dict) and isinstance(e.get("score"), (int, float)):
+                        top = e["score"] if top is None else max(top, e["score"])
+        row = {"ts": time.time(), "tool": name, "tier": _MCP_TIERS.get(name, "L0"),
+               "repo": repo_id(cfg),
+               "q_sha256": hashlib.sha256(q.encode()).hexdigest(),
+               "q_len": len(q), "hits": hits, "top_score": top,
+               "bytes": len(json.dumps(result, ensure_ascii=False,
+                                       default=str).encode()),
+               "ms": round(ms, 1),
+               "index": result.get("index", "na") if isinstance(result, dict) else "na"}
+        p = _retrieval_dir(cfg) / "hits.jsonl"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        with open(p, "a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if p.stat().st_size > 2_000_000:  # ~20k rows; count before paying the rewrite
+            lines = p.read_text().splitlines()
+            if len(lines) > _RETRIEVAL_MAX_LINES:
+                atomic_write(p, "\n".join(lines[-_RETRIEVAL_KEEP_LINES:]) + "\n")
+    except Exception:
+        pass
+
+
+def _retrieval_summary(cfg: Cfg) -> dict:
+    """The collapse detector, one MCP call away: calls in the last 24h by tier."""
+    out = {"calls_24h": 0, "by_tier": {"L0": 0, "L1": 0, "L2": 0},
+           "last_call_ts": None}
+    try:
+        p = _retrieval_dir(cfg) / "hits.jsonl"
+        if not p.is_file():
+            return out
+        cutoff = time.time() - 86400
+        last = None
+        with open(p) as f:
+            for ln in f:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    r = json.loads(ln)
+                except Exception:
+                    continue
+                ts = r.get("ts")
+                if not isinstance(ts, (int, float)):
+                    continue
+                last = ts if last is None else max(last, ts)
+                if ts >= cutoff:
+                    out["calls_24h"] += 1
+                    t = r.get("tier")
+                    if t in out["by_tier"]:
+                        out["by_tier"][t] += 1
+        out["last_call_ts"] = last
+    except Exception:
+        pass
+    return out
+
+
 _MCP_IMPL = {
     "genome_status": _mcp_status,
     "genome_lint": _mcp_lint,
@@ -10769,6 +11351,10 @@ _MCP_IMPL = {
     "genome_card": _mcp_card,
     "genome_index_status": _mcp_index_status,
     "genome_guard_decide": _mcp_guard_decide,
+    "genome_wake": _mcp_wake,
+    "genome_ask": _mcp_ask,
+    "genome_context": _mcp_context,
+    "genome_place": _mcp_place,
 }
 
 _MCP_SCHEMAS = {
@@ -10787,6 +11373,26 @@ _MCP_SCHEMAS = {
     "genome_guard_decide": {"type": "object", "properties": {
         "tool_call": {"type": "object"}}, "required": ["tool_call"],
         "additionalProperties": False},
+    "genome_wake": {"type": "object", "properties": {},
+                    "additionalProperties": False},
+    "genome_ask": {"type": "object", "properties": {
+        "question": {"type": "string"},
+        "k": {"type": "integer", "default": 6, "minimum": 1, "maximum": 12},
+        "include_archive": {"type": "boolean", "default": False},
+        "all": {"type": "boolean", "default": False}},
+        "required": ["question"], "additionalProperties": False},
+    "genome_context": {"type": "object", "properties": {
+        "question": {"type": "string"}, "path": {"type": "string"},
+        "budget": {"type": "integer", "default": 6000,
+                   "minimum": 500, "maximum": 24000},
+        "k": {"type": "integer", "default": 6, "minimum": 1, "maximum": 12},
+        "for": {"type": "string"},
+        "include_archive": {"type": "boolean", "default": False}},
+        "additionalProperties": False},
+    "genome_place": {"type": "object", "properties": {
+        "text": {"type": "string"}, "file": {"type": "string"},
+        "k": {"type": "integer", "default": 8, "minimum": 1, "maximum": 20}},
+        "additionalProperties": False},
 }
 
 
@@ -10799,6 +11405,10 @@ def _mcp_tools_list() -> list[dict]:
         "genome_card": "the repo's federation card (build_card, read-only)",
         "genome_index_status": ".genome/index.db presence, size, row counts (read-only sqlite)",
         "genome_guard_decide": "the guard pipeline verdict for one tool-call payload",
+        "genome_wake": "orientation document (wake --json fields + worklog_tail), 16KB cap",
+        "genome_ask": "question → pointer hits {score,path,start,end,heading}, no bodies, 32KB cap",
+        "genome_context": "question or path → budget-packed section text, 24KB text cap",
+        "genome_place": "text or file name → candidate kinds/entities/edges or dir placement",
     }
     return [{"name": n, "description": desc[n],
              "inputSchema": _MCP_SCHEMAS[n]} for n in _MCP_TOOLS]
@@ -10811,19 +11421,32 @@ def _mcp_call(cfg: Cfg, name: str, args: dict) -> dict:
         return {"content": [{"type": "text",
                              "text": json.dumps(_tool_error("unknown_tool", name))}],
                 "isError": True}
+    if cfg is None:
+        return {"content": [{"type": "text", "text": json.dumps(_tool_error(
+            "E001", "no genome.toml upward of cwd — run `genome init` at the project root"))}],
+            "isError": True}
+    call_args = args if isinstance(args, dict) else {}
+    t0 = time.monotonic()
     try:
-        result = fn(cfg, args if isinstance(args, dict) else {})
+        result = fn(cfg, call_args)
+        ms = (time.monotonic() - t0) * 1000
+        _retrieval_log(cfg, name, call_args, result, ms)
         if isinstance(result, dict) and "error" in result:
             return {"content": [{"type": "text", "text": json.dumps(result)}], "isError": True}
         return {"content": [{"type": "text",
                              "text": json.dumps(result, ensure_ascii=False, default=str)}],
                 "isError": False}
     except SystemExit as e:
+        _retrieval_log(cfg, name, call_args,
+                       _tool_error("tool_failed", f"command exited {e.code}"),
+                       (time.monotonic() - t0) * 1000)
         return {"content": [{"type": "text",
                              "text": json.dumps(_tool_error("tool_failed",
                                                           f"command exited {e.code}"))}],
                 "isError": True}
     except Exception as e:
+        _retrieval_log(cfg, name, call_args, _tool_error("tool_failed", str(e)),
+                       (time.monotonic() - t0) * 1000)
         return {"content": [{"type": "text",
                              "text": json.dumps(_tool_error("tool_failed", str(e)))}],
                 "isError": True}
@@ -10875,8 +11498,15 @@ def mcp_dispatch(cfg: Cfg, req: dict) -> dict | None:
 
 def cmd_mcp(args) -> None:
     """Newline-delimited JSON-RPC stdio server. One request per line; responses
-    are one JSON document per line. Read-only: every tool is a query or a plan."""
-    cfg = _daemon_cfg()
+    are one JSON document per line. Read-only: every tool is a query or a plan.
+    Outside a genome repo the server still answers: tools/list works and every
+    tools/call returns the E001 error document (Contract B)."""
+    try:
+        cfg = find_cfg()
+    except SystemExit:
+        cfg = None
+    if cfg is not None:
+        cfg.need("daemon")
     out = sys.stdout
     for line in sys.stdin:
         line = line.strip()
@@ -11179,14 +11809,26 @@ def cmd_hooks(args) -> None:
 # Wave-3 P2-4/P2-5/P2-6. `genome graph <sub>` wraps Graphify 0.9.x WITHOUT ever
 # letting it write into the repo or a host skill dir:
 #
-#   * every graphify invocation runs with GRAPHIFY_OUT=<cache>/<repo-id> and
+#   * every graphify invocation runs with GRAPHIFY_OUT=<state>/<repo-id> and
 #     GRAPHIFY_NO_AUTO_REFRESH=1, so graph.json lands strictly under
-#     $XDG_CACHE_HOME/genome/graphs/<repo-id>/ (P1-2 repo-id, same ladder as
-#     every other cache);
+#     $XDG_STATE_HOME/genome/graphify/<repo-id>/ (P1-2 repo-id, same ladder as
+#     every other cache). Wave-5 F.1: graphs are mutable rebuildable state,
+#     not cache — they moved from $XDG_CACHE_HOME/genome/graphs/ to
+#     $XDG_STATE_HOME/genome/graphify/. The legacy cache dir stays a
+#     READ-ONLY fallback for status/rollup so pre-move graphs remain visible
+#     until rebuilt; nothing is ever written back into it;
 #   * `genome graph install` deliberately does NOT run `graphify install` —
 #     that subcommand copies skill files into host config dirs, which is the
 #     one thing this wrapper exists to avoid. Install = locate the binary,
-#     create the cache dir, run the gap-fill extractors, first `update`;
+#     create the state dir, run the gap-fill extractors, first `update`;
+#   * after every update/install the wrapper scans cfg.root for
+#     `graphify-out/` or `.graphify*` entries graphify may have dropped into
+#     the repo (0.9.132 honours absolute GRAPHIFY_OUT, but the check is
+#     verify-don't-trust). Pollution is REPORTED (`repo_pollution`), never
+#     deleted — lint E035 owns the tracked-file case;
+#   * `.genome-graph-state.json` carries a `last_good` pointer updated only
+#     on a successful update; a failed update preserves it, and `status`
+#     then reports state="cache-only" with the last-good path;
 #   * the gap-fill extractors are deterministic stdlib-only passes (zero LLM,
 #     zero network) emitting graph-patch.json in the SAME NetworkX node-link
 #     shape graphify's graph.json uses, for the file types graphify's AST
@@ -11197,7 +11839,8 @@ def cmd_hooks(args) -> None:
 #     (which writes ~/.graphify/) is deliberately not used.
 
 GRAPHIFY_SUBCMDS = ("install", "update", "check-update", "status", "rollup")
-GRAPHIFY_CACHE_ROOT = "genome/graphs"
+GRAPHIFY_STATE_ROOT = "genome/graphify"
+GRAPHIFY_LEGACY_CACHE_ROOT = "genome/graphs"
 GRAPHIFY_MIN_VERSION = (0, 9, 0)
 
 _MQ4_EXTS = (".mq4", ".mq5")
@@ -11230,19 +11873,90 @@ def _graphify_bin() -> str | None:
     return shutil.which("graphify")
 
 
-def _graphs_cache_root() -> Path:
-    base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
-    return base / GRAPHIFY_CACHE_ROOT
+def _graphs_state_root() -> Path:
+    """$XDG_STATE_HOME/genome/graphify — the canonical per-repo graph root."""
+    base = Path(os.environ.get("XDG_STATE_HOME")
+                or (Path.home() / ".local" / "state")).expanduser()
+    return base / GRAPHIFY_STATE_ROOT
+
+
+def _graphs_legacy_root() -> Path:
+    """$XDG_CACHE_HOME/genome/graphs — pre-Wave-5 location. READ-ONLY fallback:
+    status/rollup still see these graphs, nothing new is ever written here."""
+    base = Path(os.environ.get("XDG_CACHE_HOME")
+                or (Path.home() / ".cache")).expanduser()
+    return base / GRAPHIFY_LEGACY_CACHE_ROOT
 
 
 def _graph_dir(cfg: Cfg) -> Path:
-    return _graphs_cache_root() / repo_id(cfg)
+    return _graphs_state_root() / repo_id(cfg)
+
+
+def _graph_dir_legacy(cfg: Cfg) -> Path:
+    return _graphs_legacy_root() / repo_id(cfg)
+
+
+def _graph_candidates(cfg: Cfg) -> list[Path]:
+    """State dir first, legacy cache dir second — first hit wins for reads."""
+    out = [_graph_dir(cfg)]
+    leg = _graph_dir_legacy(cfg)
+    if leg != out[0]:
+        out.append(leg)
+    return out
+
+
+def _read_graph_state(cfg: Cfg) -> dict:
+    """The .genome-graph-state.json next to the freshest graph dir (state dir
+    preferred, legacy read-only). {} when absent or unparsable."""
+    for d in _graph_candidates(cfg):
+        p = d / ".genome-graph-state.json"
+        if p.is_file():
+            try:
+                doc = json.loads(p.read_text(errors="replace"))
+                if isinstance(doc, dict):
+                    return doc
+            except (OSError, json.JSONDecodeError):
+                continue
+    return {}
+
+
+def _repo_pollution(cfg: Cfg) -> list[str]:
+    """Top-level `graphify-out/` or `.graphify*` entries inside cfg.root that
+    graphify dropped into the repo. Tracked entries are skipped (lint E035
+    owns those); everything else is reported, NEVER deleted."""
+    hits: list[str] = []
+    try:
+        names = sorted(os.listdir(cfg.root))
+    except OSError:
+        return hits
+    suspects = [n for n in names
+                if n == "graphify-out" or n.startswith(".graphify")]
+    if not suspects:
+        return hits
+    tracked: set[str] = set()
+    if (cfg.root / ".git").exists():
+        try:
+            r = subprocess.run(["git", "-C", str(cfg.root), "ls-files", "-z"],
+                               capture_output=True, timeout=30)
+            if r.returncode == 0:
+                tracked = {p for p in r.stdout.decode(errors="replace").split("\0") if p}
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    for n in suspects:
+        if n in tracked or any(t == n or t.startswith(n + "/") for t in tracked):
+            continue
+        hits.append(n)
+    return hits
 
 
 def _graphify_env(cfg: Cfg) -> dict:
     """The env every graphify call runs under: output strictly inside the
     genome cache, auto-refresh off (a hook must never spawn a rebuild)."""
-    return {**os.environ, "GRAPHIFY_OUT": str(_graph_dir(cfg)),
+    # GRAPHIFY_OUT must stay ABSOLUTE: graphify watch joins it as
+    # `watch_path / GRAPHIFY_OUT`, and only an absolute right operand escapes
+    # the repo dir (relative values land inside the repo — repo pollution).
+    return {**os.environ,
+            "GRAPHIFY_OUT": str(_graph_dir(cfg).resolve()),
             "GRAPHIFY_NO_AUTO_REFRESH": "1"}
 
 
@@ -11567,13 +12281,28 @@ def _require_graphify() -> None:
 
 
 def _graph_status(cfg: Cfg) -> dict:
-    gdir = _graph_dir(cfg)
-    gj = gdir / "graph.json"
-    gp = gdir / "graph-patch.json"
-    out = {"repo": repo_id(cfg), "cache_dir": str(gdir),
+    rid = repo_id(cfg)
+    state_dir = _graph_dir(cfg)
+    legacy_dir = _graph_dir_legacy(cfg)
+    gdir = patch_dir = None
+    source = None
+    for d, tag in ((state_dir, "state"), (legacy_dir, "legacy")):
+        if (d / "graph.json").is_file() and gdir is None:
+            gdir, source = d, tag
+        if (d / "graph-patch.json").is_file() and patch_dir is None:
+            patch_dir = d
+    gst = _read_graph_state(cfg)
+    last_rc = gst.get("graphify_rc")
+    last_good = gst.get("last_good")
+    gj = gdir / "graph.json" if gdir else None
+    gp = patch_dir / "graph-patch.json" if patch_dir else None
+    out = {"repo": rid, "state_dir": str(state_dir),
+           "legacy_dir": str(legacy_dir) if legacy_dir != state_dir else None,
            "graphify": _graphify_bin() or None,
+           "state": "empty", "source": source,
+           "last_good": last_good, "repo_pollution": _repo_pollution(cfg),
            "graph": None, "patch": None}
-    if gj.is_file():
+    if gj is not None:
         try:
             d = json.loads(gj.read_text(errors="replace"))
             out["graph"] = {"path": str(gj), "bytes": gj.stat().st_size,
@@ -11582,7 +12311,9 @@ def _graph_status(cfg: Cfg) -> dict:
                             "links": len(d.get("links") or d.get("edges") or [])}
         except (OSError, json.JSONDecodeError) as e:
             out["graph"] = {"path": str(gj), "error": str(e)}
-    if gp.is_file():
+        if last_good is None:
+            out["last_good"] = {"path": str(gj), "mtime": gj.stat().st_mtime}
+    if gp is not None:
         try:
             d = json.loads(gp.read_text(errors="replace"))
             out["patch"] = {"path": str(gp), "bytes": gp.stat().st_size,
@@ -11591,6 +12322,12 @@ def _graph_status(cfg: Cfg) -> dict:
                             "links": len(d.get("links") or [])}
         except (OSError, json.JSONDecodeError) as e:
             out["patch"] = {"path": str(gp), "error": str(e)}
+    if last_rc not in (None, 0):
+        out["state"] = "cache-only"
+    elif source == "state":
+        out["state"] = "ok"
+    elif source == "legacy" or out["last_good"]:
+        out["state"] = "cache-only"
     return out
 
 
@@ -11605,8 +12342,14 @@ def cmd_graphify(args) -> None:
         if j:
             jprint(st)
         else:
-            print(f"graph cache: {st['cache_dir']}")
+            print(f"graph state: {st['state_dir']}  (state: {st['state']})")
+            if st.get("legacy_dir"):
+                print(f"  legacy cache (read-only): {st['legacy_dir']}")
             print(f"  graphify binary: {st['graphify'] or 'NOT FOUND'}")
+            lg = st.get("last_good")
+            print(f"  last_good: {(lg or {}).get('path', 'none')}")
+            pol = st.get("repo_pollution") or []
+            print(f"  repo_pollution: {', '.join(pol) if pol else 'none'}")
             g = st.get("graph")
             print(f"  graph.json: " + (f"{g['nodes']} nodes / {g['links']} links, "
                   f"{g['bytes']}B (mtime {time.strftime('%Y-%m-%d %H:%M', time.localtime(g['mtime']))})"
@@ -11625,11 +12368,16 @@ def cmd_graphify(args) -> None:
         return
     if sub == "rollup":
         _require_graphify()
-        gdir = _graph_dir(cfg)
-        graphs = sorted(p for p in _graphs_cache_root().glob("*/graph.json") if p.is_file())
+        graphs: list[Path] = []
+        seen: set[str] = set()
+        for root in (_graphs_state_root(), _graphs_legacy_root()):
+            for p in sorted(root.glob("*/graph.json")):
+                if p.is_file() and p.parent.name not in seen:
+                    seen.add(p.parent.name)
+                    graphs.append(p)
         if not graphs:
             die("no cached graphs to roll up — run `genome graph update` in a repo first", ERR)
-        out_path = _graphs_cache_root() / "global-graph.json"
+        out_path = _graphs_state_root() / "global-graph.json"
         if len(graphs) == 1:
             import shutil as _sh
             _sh.copyfile(graphs[0], out_path)
@@ -11654,20 +12402,33 @@ def cmd_graphify(args) -> None:
         _require_graphify()
         stats = _write_patch(cfg)
         rc, out, err = _sh_env(cfg, "update", str(cfg.root))
+        gdir = _graph_dir(cfg)
+        prior = _read_graph_state(cfg)
+        pollution = _repo_pollution(cfg)
         state = {"version": VERSION, "repo_id": repo_id(cfg),
                  "updated": time.time(), "extractors": stats,
-                 "graphify_rc": rc}
-        atomic_write(_graph_dir(cfg) / ".genome-graph-state.json", json.dumps(state, indent=1))
+                 "graphify_rc": rc, "pollution": pollution,
+                 "last_good": prior.get("last_good"),
+                 "last_error": None if rc == 0 else (err or out).strip()[-500:] or None}
+        gj = gdir / "graph.json"
+        if rc == 0 and gj.is_file():
+            state["last_good"] = {"path": str(gj), "mtime": gj.stat().st_mtime}
+        atomic_write(gdir / ".genome-graph-state.json", json.dumps(state, indent=1))
         if j:
             jprint({"sub": sub, "extractors": stats, "graphify_rc": rc,
+                    "repo_pollution": pollution,
+                    "last_good": state["last_good"],
                     "stdout": out[-4000:], "stderr": err[-4000:],
-                    "cache_dir": str(_graph_dir(cfg))})
+                    "state_dir": str(gdir)})
         else:
             verb = "installed" if sub == "install" else "updated"
             print(f"graph {verb}: extractors touched {stats.get('files_touched', 0)} file(s) "
-                  f"-> {_graph_dir(cfg) / 'graph-patch.json'}")
+                  f"-> {gdir / 'graph-patch.json'}")
             print(f"graphify update rc={rc} "
-                  f"(GRAPHIFY_OUT={_graph_dir(cfg)}, GRAPHIFY_NO_AUTO_REFRESH=1)")
+                  f"(GRAPHIFY_OUT={gdir}, GRAPHIFY_NO_AUTO_REFRESH=1)")
+            if pollution:
+                print(f"repo_pollution: {', '.join(pollution)} "
+                      f"(reported only — genome never deletes; see lint E035)")
             tail = (out or err).strip().splitlines()
             for ln in tail[-8:]:
                 print(f"  {ln}")
@@ -14118,21 +14879,32 @@ def cmd_graph(args) -> None:
         print("\n".join(text))
 
 
-def cmd_place(args) -> None:
-    """Where does this land. Two questions, one command: `place "<text>"` places a THING (kinds,
-    nearest entities, proposed edges) and `place --file <name>` places a FILE (which directory
-    owns it, what it must be named, and when something like it already exists). Nothing is written."""
-    if getattr(args, "file", None):
-        return _place_file(args)
-    cfg = find_cfg()
-    text = " ".join(args.text)
-    con = open_index(cfg)
-    refresh_index(cfg, con)
+def _place_doc(cfg, args, *, _index_ask=index_ask, _con=None) -> dict:
+    """The `place` document: file-placement rows for `--file`, else candidate
+    kinds / nearest entities / sections / proposed edges for text.
+
+    Same computation `cmd_place`/`_place_file` always ran, returned as a dict so
+    the MCP `genome_place` tool shares it. `_index_ask` and `_con` are injectable:
+    the read-only MCP path passes a `mode=ro` sqlite connection and a no-refresh
+    index query, so a tool call never rebuilds `.genome/index.db`. `_con=None`
+    keeps the CLI's open+refresh behaviour byte-for-byte.
+    """
+    if _arg(args, "file", None):
+        name = str(_arg(args, "file"))
+        return {"name": name, "candidates": place_file_rows(cfg, name)[:4],
+                "near_duplicates": place_duplicates(cfg, name)}
+    text = _join_query(_arg(args, "text", _arg(args, "question", "")))
+    own_con = _con is None
+    con = _con if _con is not None else open_index(cfg)
+    if own_con:
+        refresh_index(cfg, con)
     q = fts_query(text)
     near = [(round(-s, 1), i, kd, st, t) for s, i, kd, st, t in con.execute(
         "select bm25(ent_fts, 0.0, 0.0, 4.0, 1.0), ent_fts.id, ent_fts.kind, ent.state, ent_fts.title from ent_fts "
-        "join ent on ent.id = ent_fts.id where ent_fts match ? order by 1 limit ?", (q, args.k))] if q else []
-    secs = [(cfg.rel(p), a, h) for _, p, h, a, _, _ in index_ask(cfg, text, 2)[0]] if q else []
+        "join ent on ent.id = ent_fts.id where ent_fts match ? order by 1 limit ?",
+        (q, int(_arg(args, "k", 8) or 8)))] if q else []
+    res = _index_ask(cfg, text, 2) if q else ([], [])
+    secs = [(cfg.rel(p), a, h) for _, p, h, a, _, _ in (res[0] if res else [])]
     kinds: dict[str, float] = {}
     for s, _, kd, _, _ in near:
         kinds[kd] = kinds.get(kd, 0) + s
@@ -14146,10 +14918,21 @@ def cmd_place(args) -> None:
             for s, i, kd, _, t in near[:5]:
                 if "*" in allowed or kd in allowed:
                     props.append({"if_new_kind": name, "relation": r, "target": i, "target_title": t})
-    out = {"candidate_kinds": ranked or list(specs), "nearest": [{"id": i, "kind": kd, "state": st, "title": t, "score": s}
-                                                                   for s, i, kd, st, t in near],
-           "sections": [{"path": p, "line": a, "heading": h} for p, a, h in secs],
-           "proposed_edges": [p for p in props if not ranked or p["if_new_kind"] == ranked[0]][:8]}
+    return {"candidate_kinds": ranked or list(specs),
+            "nearest": [{"id": i, "kind": kd, "state": st, "title": t, "score": s}
+                        for s, i, kd, st, t in near],
+            "sections": [{"path": p, "line": a, "heading": h} for p, a, h in secs],
+            "proposed_edges": [p for p in props if not ranked or p["if_new_kind"] == ranked[0]][:8]}
+
+
+def cmd_place(args) -> None:
+    """Where does this land. Two questions, one command: `place "<text>"` places a THING (kinds,
+    nearest entities, proposed edges) and `place --file <name>` places a FILE (which directory
+    owns it, what it must be named, and when something like it already exists). Nothing is written."""
+    if getattr(args, "file", None):
+        return _place_file(args)
+    cfg = find_cfg()
+    out = _place_doc(cfg, args)
     if args.json:
         jprint(out)
         return
@@ -14236,11 +15019,10 @@ def place_duplicates(cfg, name: str) -> list[str]:
 
 def _place_file(args) -> None:
     cfg = find_cfg()
-    name = args.file
-    rows = place_file_rows(cfg, name)[:4]
-    dupes = place_duplicates(cfg, name)
-    if args.json:
-        jprint({"name": name, "candidates": rows, "near_duplicates": dupes})
+    doc = _place_doc(cfg, args)
+    name, rows, dupes = doc["name"], doc["candidates"], doc["near_duplicates"]
+    if getattr(args, "json", False):
+        jprint(doc)
         return
     print(f"where does a file named `{name}` belong")
     for r in rows:
@@ -16570,6 +17352,2494 @@ def lint_process(cfg: Cfg) -> list[str]:
                              f"guard_ids names `{g}`, which no scanned record declares",
                              "fix the id or remove the binding")
     return out
+# ---------------------------------------------------------------- layout: [layout] topology guardrails (Wave 5 Contract A)
+#
+# `[layout]` is a closed config section (CONFIG_KEYS["layout"]) that is
+# PRESENCE-GATED: a repo with no `[layout]` table gets zero layout checks, and
+# `enabled = false` declares the section without running them. It answers one
+# question — "does every file live where the repo said it should?" — with four
+# rules shared verbatim between `genome lint` (whole-tree scan) and `genome
+# guard` step 7 (single write target, via the pure `layout_verdict`):
+#
+#   E031  undeclared top-level dir, or a root-level code/config file outside
+#         the allow-list
+#   E032  undeclared nested code container: a dir at depth >= 1 holding
+#         Cargo.toml / package.json / pyproject.toml / setup.py / go.mod that
+#         no allowed_nested_globs / Cargo workspace member / allow entry covers
+#   E033  canonical-home dual hierarchy: both sides of a declared
+#         canonical_homes (alias -> canonical) pair exist
+#   E035  graphify-out/ (or .graphify*) is TRACKED in git (lint only)
+#   W031  advisories: child-dir fan-out over max_children_per_dir, a stale
+#         Cargo workspace member glob, and a manifest the TOML subset cannot
+#         parse (Python 3.10 floor — see layout_load_toml)
+#
+# E034 (locked managed skill) is guard-only and lives in 16g_guard.py; E036 /
+# W032 are reserved rows for the learn kernel (E21, src/18h_learn.py).
+#
+# `genome layout allow|list|check` manages the machine-owned `allow` array —
+# the ONLY writer of that key — with a comment-safe section edit, a
+# verify-parse rollback, and an audit JSONL under XDG cache.
+
+
+class LayoutTomlError(Exception):
+    """The manifest uses TOML outside the subset `_mini_toml` can verify.
+
+    Callers degrade to a W031 skip (layout) or a silent no-op (guard tiers) —
+    never a crash, because a parser that cannot verify must not guess.
+    """
+
+
+# ---------------------------------------------------------------- mini TOML (Python 3.10 floor)
+#
+# The kernel imports `tomllib` at top level (3.11+), but the layout module's
+# contract is a ~60-line subset parser for the two manifest shapes genome
+# reads outside genome.toml: Cargo.toml `[workspace]` members/exclude and
+# tiers.toml `[skills."name"]` tier tables. It handles section headers
+# (dotted, quoted segments), `key = value` with basic/literal strings, ints,
+# floats, bools, arrays and inline tables — including multiline collections —
+# and comments. Multiline strings, dates, array-of-tables and anything else
+# raise LayoutTomlError so the caller skips with W031 instead of mis-parsing.
+
+def _mini_toml(text: str) -> dict:
+    doc: dict = {}
+    cur = doc
+    lines = text.splitlines()
+    i = 0
+
+    def err(n: int):
+        raise LayoutTomlError(f"line {n}: TOML outside the layout-parseable subset")
+
+    def collect(first: str, start: int) -> tuple[str, int]:
+        """Join physical lines until [ ] { } balance outside strings/comments."""
+        buf, j = first, start
+        while _toml_depth(buf) > 0:
+            if j >= len(lines):
+                err(j)
+            buf += "\n" + lines[j]
+            j += 1
+        return buf, j
+
+    while i < len(lines):
+        raw = lines[i]
+        i += 1
+        line = _toml_strip_comment(raw).strip()
+        if not line:
+            continue
+        if line.startswith("["):
+            if line.startswith("[[") or not line.rstrip().endswith("]"):
+                err(i)
+            inner = line[1:line.rindex("]")].strip()
+            if not inner:
+                err(i)
+            cur = doc
+            for part in _toml_dotted(inner):
+                if part in cur and not isinstance(cur[part], dict):
+                    err(i)
+                cur = cur.setdefault(part, {})
+            continue
+        m = re.match(r'^("[^"]*"|\'[^\']*\'|[A-Za-z0-9_-]+)\s*=\s*(.*)$', line)
+        if not m:
+            err(i)
+        key = _toml_key(m.group(1))
+        buf, j = collect(m.group(2), i)
+        i = j
+        val, pos = _toml_value(buf.strip(), 0)
+        if _toml_strip_comment(buf[pos:]).strip():
+            err(i)
+        cur[key] = val
+    return doc
+
+
+def _toml_strip_comment(s: str) -> str:
+    """`s` up to the first `#` outside a string (comments never nest)."""
+    instr = None
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if instr:
+            if instr == '"' and c == "\\":
+                i += 2
+                continue
+            if c == instr:
+                instr = None
+        elif c in "\"'":
+            instr = c
+        elif c == "#":
+            return s[:i]
+        i += 1
+    return s
+
+
+def _toml_depth(s: str) -> int:
+    """Unclosed [ ] { } count, ignoring string contents and comments."""
+    instr = None
+    depth = 0
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if instr:
+            if instr == '"' and c == "\\":
+                i += 2
+                continue
+            if c == instr:
+                instr = None
+        elif c in "\"'":
+            instr = c
+        elif c == "#":
+            break
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+        i += 1
+    return depth
+
+
+def _toml_dotted(s: str) -> list[str]:
+    """Split a section path on dots outside quotes: a.b."c d" -> [a,b,c d]."""
+    out, cur, instr = [], "", None
+    i = 0
+    while i < len(s):
+        c = s[i]
+        if instr:
+            if instr == '"' and c == "\\":
+                cur += s[i:i + 2]
+                i += 2
+                continue
+            if c == instr:
+                instr = None
+            else:
+                cur += c
+        elif c in "\"'":
+            instr = c
+        elif c == ".":
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    out.append(cur.strip())
+    return [_toml_key(p) for p in out if p]
+
+
+def _toml_key(tok: str) -> str:
+    tok = tok.strip()
+    if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in "\"'":
+        body = tok[1:-1]
+        if tok[0] == '"':
+            return _toml_basic_unescape(body)
+        return body
+    return tok
+
+
+def _toml_basic_unescape(s: str) -> str:
+    def rep(m):
+        c = m.group(1)
+        return {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"', "'": "'",
+                "b": "\b", "f": "\f"}.get(c, c)
+    return re.sub(r'\\(u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)',
+                  lambda m: rep(m) if len(m.group(1)) == 1 else chr(int(m.group(1)[1:], 16)),
+                  s)
+
+
+def _toml_value(s: str, pos: int):
+    while pos < len(s) and s[pos] in " \t\n":
+        pos += 1
+    if pos >= len(s):
+        raise LayoutTomlError("missing value")
+    c = s[pos]
+    if c == '"':
+        if s.startswith('"""', pos):
+            raise LayoutTomlError("multiline strings are outside the subset")
+        out, pos = [], pos + 1
+        while pos < len(s):
+            ch = s[pos]
+            if ch == "\\":
+                out.append(s[pos:pos + 2])
+                pos += 2
+                continue
+            if ch == '"':
+                return _toml_basic_unescape("".join(out)), pos + 1
+            if ch == "\n":
+                raise LayoutTomlError("unterminated string")
+            out.append(ch)
+            pos += 1
+        raise LayoutTomlError("unterminated string")
+    if c == "'":
+        if s.startswith("'''", pos):
+            raise LayoutTomlError("multiline strings are outside the subset")
+        end = s.find("'", pos + 1)
+        if end < 0 or "\n" in s[pos + 1:end]:
+            raise LayoutTomlError("unterminated literal string")
+        return s[pos + 1:end], end + 1
+    if c == "[":
+        arr, pos = [], pos + 1
+        while True:
+            while pos < len(s) and s[pos] in " \t\n,":
+                pos += 1
+            if pos < len(s) and s[pos] == "]":
+                return arr, pos + 1
+            v, pos = _toml_value(s, pos)
+            arr.append(v)
+            while pos < len(s) and s[pos] in " \t\n":
+                pos += 1
+            if pos < len(s) and s[pos] == ",":
+                pos += 1
+                continue
+            if pos < len(s) and s[pos] == "]":
+                return arr, pos + 1
+            raise LayoutTomlError("bad array")
+    if c == "{":
+        tbl, pos = {}, pos + 1
+        while True:
+            while pos < len(s) and s[pos] in " \t\n,":
+                pos += 1
+            if pos < len(s) and s[pos] == "}":
+                return tbl, pos + 1
+            km = re.match(r'("[^"]*"|\'[^\']*\'|[A-Za-z0-9_-]+)\s*=', s[pos:])
+            if not km:
+                raise LayoutTomlError("bad inline table")
+            k = _toml_key(km.group(1))
+            v, pos = _toml_value(s, pos + km.end())
+            tbl[k] = v
+            while pos < len(s) and s[pos] in " \t\n":
+                pos += 1
+            if pos < len(s) and s[pos] == ",":
+                pos += 1
+                continue
+            if pos < len(s) and s[pos] == "}":
+                return tbl, pos + 1
+            raise LayoutTomlError("bad inline table")
+    m = re.match(r"[^\s,\]}#]+", s[pos:])
+    if not m:
+        raise LayoutTomlError("bad value")
+    tok = m.group(0)
+    pos += len(tok)
+    if tok == "true":
+        return True, pos
+    if tok == "false":
+        return False, pos
+    if re.fullmatch(r"[+-]?\d[\d_]*", tok):
+        return int(tok.replace("_", ""), 10), pos
+    if re.fullmatch(r"[+-]?\d[\d_]*\.\d[\d_]*", tok):
+        try:
+            return float(tok.replace("_", "")), pos
+        except ValueError:
+            raise LayoutTomlError(f"bad number {tok!r}")
+    # dates, hex, exponents, bare words — all outside the verifiable subset
+    raise LayoutTomlError(f"value outside the subset: {tok!r}")
+
+
+def layout_loads(text: str) -> dict:
+    """Parse TOML text: tomllib when present, the subset parser on the 3.10
+    floor. Any parse failure raises LayoutTomlError — uniform for callers."""
+    try:
+        import tomllib as _t
+    except ImportError:
+        _t = None
+    if _t is not None:
+        try:
+            return _t.loads(text)
+        except _t.TOMLDecodeError as e:
+            raise LayoutTomlError(str(e)) from e
+    try:
+        return _mini_toml(text)
+    except LayoutTomlError:
+        raise
+    except Exception as e:
+        raise LayoutTomlError(str(e)) from e
+
+
+def layout_load_toml(path: Path) -> dict:
+    return layout_loads(read(path))
+
+
+# ---------------------------------------------------------------- [layout] resolution
+
+_LAYOUT_KINDS = ("rust-workspace", "python", "ts-next", "kb-docs",
+                 "infra-docker", "library", "mixed")
+
+# Kind defaults (Contract A.1): allowed_top_dirs delta, allowed_top_files
+# GLOBS (fnmatch on the basename), allowed_nested_globs (gmatch dialect).
+# `mixed` is the union of every kind — the weakest gate, for repos where
+# auto-detection cannot decide.
+_LAYOUT_KIND_DEFAULTS = {
+    "rust-workspace": {
+        "dirs": ("crates", "src", "tests", "benches", "examples", "xtask"),
+        "files": ("Cargo.toml", "Cargo.lock", "rust-toolchain",
+                  "rust-toolchain.toml", "rustfmt.toml", "clippy.toml",
+                  ".cargo"),
+        "nested": ("crates/*",),
+    },
+    "python": {
+        "dirs": ("src", "tests", "scripts", "project_genome"),
+        "files": ("pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt",
+                  "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock",
+                  "pytest.ini", "tox.ini", "conftest.py", "MANIFEST.in",
+                  ".python-version"),
+        "nested": ("src/*",),
+    },
+    "ts-next": {
+        "dirs": ("src", "app", "pages", "components", "lib", "packages", "apps"),
+        "files": ("package.json", "package-lock.json", "pnpm-lock.yaml",
+                  "yarn.lock", "tsconfig*.json", "jsconfig*.json", "next-env.d.ts",
+                  "components.json", "eslint.config.*", ".eslintrc*",
+                  "eslint.config.js", "eslint.config.mjs", "eslint.config.ts",
+                  "eslint.config.cjs", "prettier.config.*", ".prettierrc*",
+                  "tailwind.config.*", "postcss.config.*",
+                  "vitest.config.*", "jest.config.*", "playwright.config.*",
+                  "next.config.*", "nuxt.config.*", "vite.config.*",
+                  "turbo.json", "nx.json", "lerna.json", "pnpm-workspace.yaml",
+                  "middleware.ts", "middleware.js", "instrumentation.ts"),
+        "nested": ("packages/*", "apps/*"),
+    },
+    "kb-docs": {
+        "dirs": ("docs", "kb", "notes", "research"),
+        "files": (),
+        "nested": (),
+    },
+    "infra-docker": {
+        "dirs": ("docker", "deploy", "infra", "compose", "charts", "manifests"),
+        "files": ("Dockerfile*", "docker-compose*.y*ml", "compose*.y*ml",
+                  "*-compose.y*ml", ".dockerignore", "Chart.yaml",
+                  "values.y*ml", "kustomization.y*ml"),
+        "nested": (),
+    },
+    "library": {
+        "dirs": ("src", "lib", "include", "tests", "examples"),
+        "files": ("Makefile", "CMakeLists.txt", "meson.build", "configure",
+                  "configure.ac", "VERSION", "CHANGELOG", "LICENSE*",
+                  "COPYING*", "NOTICE*", "AUTHORS*"),
+        "nested": (),
+    },
+}
+_LAYOUT_KIND_DEFAULTS["mixed"] = {
+    "dirs": tuple(dict.fromkeys(d for k in ("rust-workspace", "python", "ts-next",
+                                             "kb-docs", "infra-docker", "library")
+                                for d in _LAYOUT_KIND_DEFAULTS[k]["dirs"])),
+    "files": tuple(dict.fromkeys(f for k in ("rust-workspace", "python", "ts-next",
+                                              "kb-docs", "infra-docker", "library")
+                                 for f in _LAYOUT_KIND_DEFAULTS[k]["files"])),
+    "nested": tuple(dict.fromkeys(n for k in ("rust-workspace", "python", "ts-next",
+                                               "kb-docs", "infra-docker", "library")
+                                  for n in _LAYOUT_KIND_DEFAULTS[k]["nested"])),
+}
+
+# Root files every repo may carry without declaring them: the genome config
+# itself, universal dotfiles, and generic build entrypoints. Doc extensions
+# (.md/.txt/...) and asset extensions are exempt wholesale — a root document
+# is not a topology violation.
+_LAYOUT_BASE_FILE_GLOBS = (
+    "genome.toml", "kb.toml", "Makefile", "GNUmakefile", "makefile", "justfile",
+    "Justfile", "Rakefile", "Taskfile.yml", "Taskfile.yaml", "SConstruct",
+    "SConscript", "Wscript", "WORKSPACE", "WORKSPACE.bazel", "BUILD",
+    "BUILD.bazel", ".gitignore", ".gitattributes", ".gitmodules", ".editorconfig",
+    ".mailmap", ".git-blame-ignore-revs", "LICENSE*", "LICENCE*", "COPYING*",
+    "NOTICE*", "AUTHORS*", "CREDITS*", "PATENTS*", "TODO", "CHANGELOG",
+    "HISTORY", "NEWS", "README", "INSTALL",
+)
+_LAYOUT_DOC_EXTS = {".md", ".markdown", ".txt", ".rst", ".adoc", ".org",
+                    ".csv", ".tsv"}
+_LAYOUT_ASSET_EXTS = {
+    ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico", ".webp", ".avif", ".bmp",
+    ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".tar", ".jar", ".war",
+    ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp3", ".mp4", ".wav", ".ogg",
+    ".mov", ".webm", ".flac", ".bin", ".dat", ".db", ".sqlite", ".sqlite3",
+    ".parquet", ".npy", ".npz", ".onnx", ".wasm", ".exe", ".dll", ".so",
+    ".dylib", ".o", ".a", ".class", ".pyc",
+}
+
+# A dir at depth >= 1 holding one of these IS a code container (E032).
+_LAYOUT_CONTAINER_MANIFESTS = ("Cargo.toml", "package.json", "pyproject.toml",
+                               "setup.py", "go.mod")
+
+_LAYOUT_DEFAULT_IGNORE = ("vendor/**", "**/target/**", "node_modules/**",
+                          "external-repos/**", ".genome/**", "graphify-out/**")
+
+_ALLOW_KINDS = ("crate", "module", "component", "dir")
+
+
+def _layout_table(cfg: Cfg) -> dict | None:
+    """The active `[layout]` table, or None when absent / `enabled = false`."""
+    sec = cfg.sec.get("layout")
+    if not isinstance(sec, dict) or not sec:
+        return None
+    en = sec.get("enabled", True)
+    if en is False or (isinstance(en, str)
+                       and en.strip().lower() in ("false", "no", "0", "off")):
+        return None
+    return sec
+
+
+def _layout_raw_table(cfg: Cfg) -> dict:
+    """The declared `[layout]` table whether or not it is enabled — `layout
+    list`/`allow` read declarations, not verdicts."""
+    sec = cfg.sec.get("layout")
+    return sec if isinstance(sec, dict) else {}
+
+
+def _layout_list(sec: dict, key: str) -> list:
+    v = sec.get(key)
+    return [x for x in v if isinstance(x, str)] if isinstance(v, list) else []
+
+
+def _layout_detect_kind(cfg: Cfg) -> str:
+    """Auto-detection order (Contract A.1): first hit wins, else `mixed`."""
+    r = cfg.root
+    ct = r / "Cargo.toml"
+    if ct.is_file() and re.search(r"(?m)^\s*\[workspace\]\s*$", read(ct)):
+        return "rust-workspace"
+    if (r / "package.json").is_file() and any(r.glob("tsconfig*.json")):
+        return "ts-next"
+    if (r / "pyproject.toml").is_file() or (r / "setup.py").is_file() \
+            or any(r.glob("requirements*.txt")):
+        return "python"
+    docker = any(fnmatch.fnmatch(e.name.lower(), p)
+                 for e in _safe_iterdir(r)
+                 for p in ("dockerfile*", "*compose*.yml", "*compose*.yaml"))
+    if docker:
+        return "infra-docker"
+    ents = [e for e in _safe_iterdir(r) if not e.name.startswith(".")]
+    if ents:
+        md = sum(1 for e in ents
+                 if e.suffix.lower() in (".md", ".markdown"))
+        if md / len(ents) > 0.8:
+            return "kb-docs"
+    return "mixed"
+
+
+def _safe_iterdir(d: Path) -> list[Path]:
+    try:
+        return list(d.iterdir())
+    except OSError:
+        return []
+
+
+def _layout_kind(cfg: Cfg, sec: dict) -> str:
+    k = str(sec.get("kind") or "auto").strip().lower()
+    if k in _LAYOUT_KINDS:
+        return k  # an explicit kind — including `mixed` — wins outright
+    return _layout_detect_kind(cfg)  # "auto" or an unknown spelling detects
+
+
+def _role_topology(cfg: Cfg) -> tuple[set, set]:
+    """(allowed top-level dir names, allowed root file names) contributed by
+    [paths]/DEFAULT_PATHS role declarations — the base set every kind shares."""
+    tops: set = set()
+    files: set = set()
+    for v in cfg.paths.values():
+        if not isinstance(v, str):
+            continue
+        for pre in ("native:", "overlay:"):
+            if v.startswith(pre):
+                v = v[len(pre):]
+        v = v.split("#", 1)[0].strip().strip("/")
+        if not v:
+            continue
+        if "/" in v:
+            tops.add(v.split("/", 1)[0])
+        else:
+            files.add(v)
+            tops.add(v)  # harmless: no dir shares a role file's name
+    return tops, files
+
+
+class _LayoutCtx:
+    """Everything the predicates need, resolved once per Cfg."""
+
+    def __init__(self, cfg: Cfg, sec: dict):
+        self.cfg = cfg
+        self.kind = _layout_kind(cfg, sec)
+        kd = _LAYOUT_KIND_DEFAULTS[self.kind]
+        role_tops, role_files = _role_topology(cfg)
+        self.top_dirs = set(kd["dirs"]) | set(_layout_list(sec, "allowed_top_dirs")) | role_tops
+        self.top_file_pats = (list(kd["files"]) + _layout_list(sec, "allowed_top_files")
+                              + sorted(role_files) + list(_LAYOUT_BASE_FILE_GLOBS))
+        self.nested = list(kd["nested"]) + _layout_list(sec, "allowed_nested_globs")
+        ig = sec.get("ignore_globs")
+        self.ignore = [str(x) for x in ig] if isinstance(ig, list) \
+            else list(_LAYOUT_DEFAULT_IGNORE)
+        try:
+            self.max_children = int(sec.get("max_children_per_dir", 12))
+        except (TypeError, ValueError):
+            self.max_children = 12
+        homes = sec.get("canonical_homes")
+        self.homes = {str(k): str(v) for k, v in homes.items()} \
+            if isinstance(homes, dict) else {}
+        self.allow = [e for e in (sec.get("allow") or []) if isinstance(e, dict)]
+        # Cargo workspace cross-check: parsed lazily-tolerantly; a manifest the
+        # subset cannot read is a W031 in lint and "no member info" in verdicts.
+        self.ws_members: list = []
+        self.ws_exclude: list = []
+        self.ws_error = False
+        ct = cfg.root / "Cargo.toml"
+        if ct.is_file():
+            try:
+                doc = layout_load_toml(ct)
+                ws = doc.get("workspace")
+                if isinstance(ws, dict):
+                    mem = ws.get("members", ["."])
+                    exc = ws.get("exclude", [])
+                    self.ws_members = [str(m) for m in mem] if isinstance(mem, list) else []
+                    self.ws_exclude = [str(m) for m in exc] if isinstance(exc, list) else []
+            except LayoutTomlError:
+                self.ws_error = True
+            except OSError:
+                pass
+
+
+def _layout_ctx(cfg: Cfg, sec: dict) -> _LayoutCtx:
+    cached = getattr(cfg, "_layout_ctx", None)
+    if cached is not None and cached[0] is sec:
+        return cached[1]
+    ctx = _LayoutCtx(cfg, sec)
+    try:
+        cfg._layout_ctx = (sec, ctx)
+    except Exception:
+        pass
+    return ctx
+
+
+# ---------------------------------------------------------------- shared predicates
+
+def _layout_ignored(ctx: _LayoutCtx, rel: str, is_dir: bool = False) -> bool:
+    for p in ctx.ignore:
+        if gmatch(rel, p, ctx.cfg):
+            return True
+        # A dir whose whole subtree is ignored (`node_modules/**`) is itself
+        # ignored: probe with a placeholder child.
+        if is_dir and gmatch(rel + "/.", p, ctx.cfg):
+            return True
+    return False
+
+
+def _top_dir_allowed(ctx: _LayoutCtx, top: str) -> bool:
+    if top.startswith(".") or top in HEAVY_DIRS:
+        return True
+    if top in ctx.top_dirs:
+        return True
+    if any(p == top or p.startswith(top + "/") for p in ctx.nested):
+        return True
+    # `kind=dir` allow entries satisfy E031 for their top-level dir.
+    for e in ctx.allow:
+        if str(e.get("kind")) == "dir":
+            ep = _norm_rel(str(e.get("path") or ""))
+            if ep and ep.split("/", 1)[0] == top:
+                return True
+    return _layout_ignored(ctx, top, is_dir=True)
+
+
+def _root_file_allowed(ctx: _LayoutCtx, name: str) -> bool:
+    ext = Path(name).suffix.lower()
+    if ext in _LAYOUT_DOC_EXTS or ext in _LAYOUT_ASSET_EXTS:
+        return True
+    if any(fnmatch.fnmatchcase(name, p) for p in ctx.top_file_pats):
+        return True
+    # An `allow` entry naming this exact root file exempts it — `genome layout
+    # allow stray.py --kind dir --reason "…"` is the documented escape hatch
+    # for a root file no glob covers (kind names the THING, dir covers files).
+    for e in ctx.allow:
+        if _norm_rel(str(e.get("path") or "")) == name:
+            return True
+    return _layout_ignored(ctx, name)
+
+
+def _cargo_glob_match(d: str, pat: str) -> bool:
+    """Cargo member/exclude glob -> fullmatch on a repo-relative dir path.
+    `*`/`?` stay inside a segment, `**` crosses them (same dialect as gmatch,
+    minus the schema-1 slashless quirk — member patterns are workspace-relative)."""
+    rx = "".join("(?:.*/)?" if tok == "**/" else ".*" if tok == "**"
+                 else "[^/]*" if tok == "*" else "[^/]" if tok == "?"
+                 else re.escape(tok)
+                 for tok in re.findall(r"\*\*/?|\*|\?|[^*?]+", pat))
+    return re.fullmatch(rx, d) is not None
+
+
+def _container_allowed(ctx: _LayoutCtx, d: str) -> bool:
+    """May dir `d` (depth >= 1) hold a code container? Cargo `exclude` wins
+    over `members`; members match the package dir exactly (no subtree
+    inheritance — a nested manifest inside a member is a different package)."""
+    if any(_cargo_glob_match(d, p) for p in ctx.ws_exclude):
+        return True
+    if any(_cargo_glob_match(d, p) for p in ctx.ws_members):
+        return True
+    # allowed_nested_globs / kind nested globs: the container itself or any
+    # ancestor may match — an allowed subtree's inner packages are covered.
+    parts = d.split("/")
+    for i in range(1, len(parts) + 1):
+        anc = "/".join(parts[:i])
+        if any(gmatch(anc, p, ctx.cfg) for p in ctx.nested):
+            return True
+    for e in ctx.allow:
+        if str(e.get("kind")) in ("crate", "module", "component"):
+            ep = _norm_rel(str(e.get("path") or ""))
+            if ep and (d == ep or d.startswith(ep + "/")):
+                return True
+    return False
+
+
+def _canonical_remap(ctx: _LayoutCtx, rel: str) -> str | None:
+    """The canonical-home suggestion for `rel`, or None. A path under an
+    alias maps onto the canonical target; the mapping is unambiguous because
+    canonical_homes keys are distinct paths."""
+    for alias, canon in ctx.homes.items():
+        a, c = _norm_rel(alias).rstrip("/"), _norm_rel(canon).rstrip("/")
+        if not a or not c or a == c:
+            continue
+        if rel == a or rel.startswith(a + "/"):
+            suffix = rel[len(a):]
+            return c + suffix
+    return None
+
+
+def _under(rel: str, d: str) -> bool:
+    d = d.rstrip("/")
+    return rel == d or rel.startswith(d + "/")
+
+
+def layout_verdict(cfg: Cfg, rel_path) -> tuple:
+    """(code, canonical_suggestion) for one repo-relative write target — the
+    pure predicate `genome guard` step 7 and `genome layout check` share.
+    Returns (None, None) when [layout] is absent/disabled or the path is
+    ignored. Check order is most-specific first: E033, then E032, then E031."""
+    sec = _layout_table(cfg)
+    if sec is None:
+        return (None, None)
+    rel = _norm_rel(str(rel_path))
+    if not rel or rel == ".." or rel.startswith("../") or rel.startswith("/"):
+        return (None, None)
+    ctx = _layout_ctx(cfg, sec)
+    if _layout_ignored(ctx, rel):
+        return (None, None)
+    # E033: the target sits inside either side of a live dual hierarchy.
+    for alias, canon in ctx.homes.items():
+        a, c = _norm_rel(str(alias)).rstrip("/"), _norm_rel(str(canon)).rstrip("/")
+        if not a or not c or a == c:
+            continue
+        if (cfg.root / a).is_dir() and (cfg.root / c).is_dir() \
+                and (_under(rel, a) or _under(rel, c)):
+            return ("E033", _canonical_remap(ctx, rel))
+    # E032: a container manifest at depth >= 1 that nothing declared covers.
+    # The manifest being WRITTEN counts: `crates/foo/Cargo.toml` makes
+    # `crates/foo` a container even before the file exists on disk.
+    parts = rel.split("/")
+    if len(parts) >= 2:
+        base = parts[-1]
+        dir_parts = parts[:-1]
+        container_dirs = ["/".join(dir_parts[:i]) for i in range(1, len(dir_parts) + 1)]
+        if base in _LAYOUT_CONTAINER_MANIFESTS and dir_parts:
+            container_dirs.append("/".join(dir_parts))
+        for d in dict.fromkeys(container_dirs):
+            has_manifest = base in _LAYOUT_CONTAINER_MANIFESTS and d == "/".join(dir_parts) \
+                or any((cfg.root / d / m).is_file() for m in _LAYOUT_CONTAINER_MANIFESTS)
+            if has_manifest and not _container_allowed(ctx, d):
+                return ("E032", None)
+    # E031: undeclared top-level dir, or undeclared root code/config file.
+    if "/" not in rel:
+        if (cfg.root / rel).is_dir():
+            if not _top_dir_allowed(ctx, rel):
+                return ("E031", _canonical_remap(ctx, rel))
+        elif not _root_file_allowed(ctx, rel):
+            return ("E031", _canonical_remap(ctx, rel))
+    else:
+        top = rel.split("/", 1)[0]
+        if not _top_dir_allowed(ctx, top):
+            return ("E031", _canonical_remap(ctx, rel))
+    return (None, None)
+
+
+# ---------------------------------------------------------------- lint (whole-tree scan)
+
+def _layout_walk(cfg: Cfg, ctx: _LayoutCtx):
+    """(dir_rel, [child dir rels]) for every non-ignored directory, root
+    first. Dot-dirs, HEAVY_DIRS and ignored dirs are pruned, not descended."""
+    out = []
+    stack = [("", cfg.root)]
+    while stack:
+        rel, d = stack.pop()
+        dirs = []
+        for e in _safe_iterdir(d):
+            if e.name.startswith(".") or e.name in HEAVY_DIRS or e.is_symlink():
+                continue
+            if not e.is_dir():
+                continue
+            erel = f"{rel}/{e.name}" if rel else e.name
+            if _layout_ignored(ctx, erel, is_dir=True):
+                continue
+            dirs.append((erel, e))
+        out.append((rel, dirs))
+        for erel, e in dirs:
+            stack.append((erel, e))
+    return out
+
+
+def lint_layout_topology(cfg: Cfg) -> list[str]:
+    """The `[layout]` lint surface (E031/E032/E033/E035, W031 advisories).
+    Presence-gated: no `[layout]` table or `enabled = false` -> no findings."""
+    sec = _layout_table(cfg)
+    if sec is None:
+        return []
+    ctx = _layout_ctx(cfg, sec)
+    out: list[str] = []
+    # E031 — top-level dirs and root code/config files.
+    for e in _safe_iterdir(cfg.root):
+        if e.name.startswith("."):
+            continue
+        rel = e.name
+        if e.is_dir():
+            if e.is_symlink() or e.name in HEAVY_DIRS:
+                continue
+            if not _top_dir_allowed(ctx, rel):
+                sugg = _canonical_remap(ctx, rel + "/")
+                out.append(f"E031 {rel}/: undeclared top-level directory"
+                           + (f" — canonical home is `{sugg}`" if sugg else
+                              " — declare it in [layout] allowed_top_dirs or `genome layout allow "
+                              f"{rel} --kind dir --reason \"...\"`"))
+        elif e.is_file():
+            if not _root_file_allowed(ctx, rel):
+                out.append(f"E031 {rel}: undeclared root-level code/config file"
+                           " — move it under a declared dir or `genome layout allow "
+                           f"{rel} --kind dir --reason \"...\"`")
+    # E032 + W031 fan-out — the pruned walk.
+    cargo_dirs: set[str] = set()
+    for rel, dirs in _layout_walk(cfg, ctx):
+        if rel:
+            if any((cfg.root / rel / m).is_file() for m in _LAYOUT_CONTAINER_MANIFESTS):
+                if (cfg.root / rel / "Cargo.toml").is_file():
+                    cargo_dirs.add(rel)
+                if not _container_allowed(ctx, rel):
+                    mans = [m for m in _LAYOUT_CONTAINER_MANIFESTS
+                            if (cfg.root / rel / m).is_file()]
+                    out.append(f"E032 {rel}/: undeclared nested code container "
+                               f"({', '.join(mans)}) — declare it in "
+                               "[layout] allowed_nested_globs or `genome layout allow "
+                               f"{rel} --kind crate|module|component --reason \"...\"`")
+        if len(dirs) > ctx.max_children:
+            shown = ", ".join(sorted(d for d, _ in dirs)[:6])
+            out.append(f"W031 {rel or '.'}/: {len(dirs)} child directories "
+                       f"> max_children_per_dir={ctx.max_children} ({shown}…) — "
+                       "group them into sub-trees")
+    # E033 — canonical-home dual hierarchies (ALL declared pairs, root or nested).
+    for alias, canon in ctx.homes.items():
+        a, c = _norm_rel(str(alias)).rstrip("/"), _norm_rel(str(canon)).rstrip("/")
+        if not a or not c or a == c:
+            continue
+        if (cfg.root / a).is_dir() and (cfg.root / c).is_dir():
+            out.append(f"E033 dual canonical home: `{a}/` and `{c}/` both exist — "
+                       f"keep `{c}/` as the single home and archive `{a}/`")
+    # E035 — graphify output tracked in git (is_git only).
+    if is_git(cfg):
+        bad = set()
+        for f in tracked(cfg):
+            top = f.split("/", 1)[0]
+            if top == "graphify-out" or top.startswith(".graphify"):
+                bad.add(top)
+        for top in sorted(bad):
+            out.append(f"E035 `{top}/` is tracked in git — `git rm -r --cached {top}` "
+                       "and add it to .gitignore (graph output is regenerable)")
+    # W031 — Cargo cross-check advisories.
+    if ctx.ws_error:
+        out.append("W031 Cargo.toml uses TOML features the layout parser cannot "
+                   "verify — layout check skipped for this file")
+    elif ctx.ws_members:
+        for pat in ctx.ws_members:
+            if pat in (".", ""):
+                continue
+            if not any(_cargo_glob_match(d, pat) for d in cargo_dirs):
+                out.append(f"W031 Cargo.toml workspace member `{pat}` matches no "
+                           "directory — stale member glob")
+    return out
+
+
+# ---------------------------------------------------------------- `genome layout` CLI
+
+def _layout_allow_entries(cfg: Cfg) -> list[dict]:
+    return [e for e in (_layout_raw_table(cfg).get("allow") or [])
+            if isinstance(e, dict)]
+
+
+def _toml_escape(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") \
+        .replace("\t", "\\t") + '"'
+
+
+def _allow_entry_toml(e: dict) -> str:
+    """One canonical inline-table line for an allow entry: path/kind/reason
+    first, any extra keys sorted after (the machine-managed zone owns the
+    array; hand comments inside it do not survive a rewrite — documented)."""
+    keys = [k for k in ("path", "kind", "reason") if k in e]
+    keys += sorted(k for k in e if k not in ("path", "kind", "reason"))
+    parts = ", ".join(f"{k} = {_toml_escape(str(e[k]))}" for k in keys)
+    return "  { " + parts + " },"
+
+
+def _allow_block(entries: list[dict]) -> str:
+    if not entries:
+        return "allow = []\n"
+    return "allow = [\n" + "".join(_allow_entry_toml(e) + "\n" for e in entries) + "]\n"
+
+
+def _layout_find_section(lines: list[str]) -> tuple[int, int] | None:
+    """(header_idx, end_idx) of the `[layout]` section — end is the next
+    top-level `[` header or EOF. `[layout.*]` subtables end it correctly."""
+    start = None
+    for i, ln in enumerate(lines):
+        if re.match(r"^\s*\[\s*layout\s*\]\s*(#.*)?$", ln):
+            start = i
+            break
+    if start is None:
+        return None
+    end = len(lines)
+    for i in range(start + 1, len(lines)):
+        if re.match(r"^\s*\[", lines[i]):
+            end = i
+            break
+    return start, end
+
+
+def _layout_rewrite_allow(text: str, entries: list[dict]) -> str | None:
+    """Comment-safe `[layout] allow` rewrite: every line outside the `allow`
+    array is preserved byte-for-byte; the array itself is regenerated in
+    canonical form. Returns None when the section shape is not rewritable."""
+    lines = text.splitlines(keepends=True)
+    span = _layout_find_section(lines)
+    block = _allow_block(entries)
+    if span is None:
+        sep = "" if (not text or text.endswith("\n")) else "\n"
+        return text + sep + "\n[layout]\n" + block if text.strip() \
+            else text + "[layout]\n" + block
+    start, end = span
+    ai = None
+    for i in range(start + 1, end):
+        if re.match(r"^\s*allow\s*=", lines[i]):
+            ai = i
+            break
+    if ai is None:
+        lines.insert(start + 1, block)
+        return "".join(lines)
+    # find the line where the array's [ ] balance returns to zero
+    j = ai
+    while j < end:
+        delta = _toml_depth("".join(lines[ai:j + 1]))
+        if delta <= 0:
+            break
+        j += 1
+    if j >= end:
+        return None
+    lines[ai:j + 1] = [block]
+    return "".join(lines)
+
+
+def _layout_cfg_file(cfg: Cfg) -> Path | None:
+    for name in ("genome.toml", "kb.toml"):
+        f = cfg.root / name
+        if f.is_file():
+            return f
+    return None
+
+
+def _layout_audit(cfg: Cfg, entry: dict) -> None:
+    """Append the allow audit row to XDG cache — runtime state, never
+    repo-tracked; the durable audit is the `reason` inside genome.toml."""
+    try:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or (Path.home() / ".cache"))
+        adir = base / "genome" / "layout-audit"
+        adir.mkdir(parents=True, exist_ok=True)
+        prev = sh(cfg.root, "git", "rev-parse", "HEAD").strip() or "none"
+        row = {"ts": time.time(), "repo": repo_id(cfg), "actor": "cli",
+               "prev_sha": prev, **entry}
+        with open(adir / f"{repo_id(cfg)}.jsonl", "a") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except Exception:
+        pass  # audit is best-effort; the committed reason is the real trail
+
+
+def cmd_layout(args) -> None:
+    cfg = find_cfg()
+    sub = getattr(args, "layout_cmd", None)
+    if sub == "allow":
+        return _layout_allow(cfg, args)
+    if sub == "list":
+        return _layout_list_cmd(cfg, args)
+    if sub == "check":
+        return _layout_check(cfg, args)
+    die("genome layout needs a subcommand: allow | list | check", ERR)
+
+
+def _layout_allow(cfg: Cfg, args) -> None:
+    path = _norm_rel(str(getattr(args, "path", "") or ""))
+    if not path or path == ".." or path.startswith("../") or path.startswith("/"):
+        die("layout allow needs a repo-relative path (posix, no leading ./ or ..)", ERR)
+    kind = str(getattr(args, "kind", "") or "")
+    if kind not in _ALLOW_KINDS:
+        die(f"layout allow --kind must be one of {', '.join(_ALLOW_KINDS)}", ERR)
+    reason = str(getattr(args, "reason", "") or "").strip()
+    if not (1 <= len(reason) <= 200):
+        die("layout allow --reason is required, non-empty, <= 200 chars "
+            "(the reason IS the audit trail)", ERR)
+    cfgfile = _layout_cfg_file(cfg)
+    if cfgfile is None:
+        die("no genome.toml/kb.toml at the repo root — run `genome init` first", ERR)
+    text = read(cfgfile)
+    try:
+        doc = layout_loads(text)
+    except LayoutTomlError as e:
+        die(f"{cfgfile.name}: {e} — `layout allow` refuses to edit a file it cannot verify", ERR)
+    lay = doc.get("layout") if isinstance(doc.get("layout"), dict) else {}
+    entries = [dict(e) for e in (lay.get("allow") or []) if isinstance(e, dict)]
+    new_entry = {"path": path, "kind": kind, "reason": reason}
+    dup = next((e for e in entries
+                if e.get("path") == path and e.get("kind") == kind), None)
+    if dup is not None:
+        if getattr(args, "json", False):
+            jprint({"ok": True, "duplicate": True, "entry": dup})
+        else:
+            print(f"layout allow: `{path}` ({kind}) already allowed — no change")
+            print(f"  reason: {dup.get('reason', '')}")
+        return
+    new_text = _layout_rewrite_allow(text, entries + [new_entry])
+    if new_text is None:
+        die("could not locate a rewritable `allow` array in [layout] — file unchanged", ERR)
+    # verify-parse BEFORE touching disk: the result must parse AND contain the entry.
+    try:
+        check = layout_loads(new_text)
+        got = [e for e in ((check.get("layout") or {}).get("allow") or [])
+               if isinstance(e, dict)]
+        ok = any(e.get("path") == path and e.get("kind") == kind for e in got)
+    except LayoutTomlError:
+        ok = False
+    if not ok:
+        die("verify-parse failed — genome.toml left unchanged", ERR)
+    if getattr(args, "dry_run", False):
+        old_span = _layout_find_section(text.splitlines(keepends=True))
+        new_span = _layout_find_section(new_text.splitlines(keepends=True))
+        old_sec = "".join(text.splitlines(keepends=True)[old_span[0]:old_span[1]]) \
+            if old_span else "(no [layout] section)"
+        new_sec = "".join(new_text.splitlines(keepends=True)[new_span[0]:new_span[1]]) \
+            if new_span else "(no [layout] section)"
+        if getattr(args, "json", False):
+            jprint({"ok": True, "dry_run": True, "entry": new_entry,
+                    "section_before": old_sec, "section_after": new_sec})
+        else:
+            import difflib
+            print(f"layout allow (dry-run) — would add `{path}` ({kind}) to [layout].allow:")
+            print("".join(difflib.unified_diff(
+                old_sec.splitlines(keepends=True), new_sec.splitlines(keepends=True),
+                fromfile="genome.toml [layout] (before)", tofile="genome.toml [layout] (after)")), end="")
+        return
+    atomic_write(cfgfile, new_text)
+    _layout_audit(cfg, new_entry)
+    if getattr(args, "json", False):
+        jprint({"ok": True, "duplicate": False, "entry": new_entry,
+                "file": cfg.rel(cfgfile)})
+    else:
+        print(f"layout allow: added `{path}` ({kind}) to [layout].allow in {cfg.rel(cfgfile)}")
+        print(f"  reason: {reason}")
+
+
+def _layout_list_cmd(cfg: Cfg, args) -> None:
+    sec = _layout_raw_table(cfg)
+    entries = _layout_allow_entries(cfg)
+    rot = len(entries) > 25
+    if getattr(args, "json", False):
+        jprint({"count": len(entries), "rot": rot, "entries": entries,
+                "enabled": _layout_table(cfg) is not None})
+        return
+    if not sec:
+        print("layout: no [layout] section — layout checks are off")
+        return
+    print(f"layout allow-list: {len(entries)} entr{'y' if len(entries) == 1 else 'ies'}"
+          + (" (rot advisory: >25 — review whether old entries still earn their place)" if rot else ""))
+    for e in entries:
+        print(f"  {e.get('path', '?')}  ({e.get('kind', '?')})  — {e.get('reason', '')}")
+
+
+def _layout_check(cfg: Cfg, args) -> None:
+    findings = lint_layout_topology(cfg)
+    parts = [_lint_parts(f) for f in findings]
+    if getattr(args, "json", False):
+        jprint({"findings": [{"code": c, "severity": s, "text": t}
+                             for c, s, t in parts],
+                "errors": sum(1 for _, s, _ in parts if s == "error"),
+                "warnings": sum(1 for _, s, _ in parts if s == "warning")})
+    else:
+        if not findings:
+            print("layout check: clean" if _layout_table(cfg) is not None
+                  else "layout check: no [layout] section — checks are off")
+        else:
+            for f in findings:
+                print(f)
+    if any(s == "error" for _, s, _ in parts):
+        raise SystemExit(1)
+
+
+# ---------------------------------------------------------------- guard step 5: managed-skill tiers (Contract A.6)
+#
+# `genome learn-queue tiers --write` (E21) generates
+# ~/.agents/skills/skill-management/tiers.toml — the ONLY file genome reads.
+# A write resolving under a `tier = "locked"` skill is an unconditional DENY
+# E034, evaluated on the absolute path BEFORE repo binding. A missing or
+# unparsable file no-ops: the guard never fails on absent telemetry.
+
+def _guard_skill_tier_path() -> Path:
+    return Path.home() / ".agents" / "skills" / "skill-management" / "tiers.toml"
+
+
+def _locked_skill_roots() -> list[tuple[str, Path]]:
+    """[(skill_name, install_root)] for every tier="locked" entry, or [] —
+    missing/unparsable tiers.toml yields [] (step 5 no-ops)."""
+    try:
+        tpath = _guard_skill_tier_path()
+        if not tpath.is_file():
+            return []
+        doc = layout_load_toml(tpath)
+    except Exception:
+        return []
+    skills = doc.get("skills")
+    if not isinstance(skills, dict):
+        return []
+    defaults = doc.get("defaults")
+    defaults = defaults if isinstance(defaults, dict) else {}
+    out = []
+    for name, ent in skills.items():
+        if not isinstance(ent, dict):
+            continue
+        tier = ent.get("tier", defaults.get("tier", "mutable"))
+        if str(tier).strip().lower() == "locked":
+            # The canonical home is ~/.agents/skills/<name>; an explicit
+            # `root`/`path` key wins when the generator records a non-default
+            # install location (skill-sync layouts differ per host).
+            home = ent.get("root") or ent.get("path")
+            root = Path(str(home)).expanduser() if home else \
+                Path.home() / ".agents" / "skills" / str(name)
+            out.append((str(name), root))
+    return out
+
+
+def skill_tier_verdict(raw_path) -> dict | None:
+    """The E034 decision for a write target, or None. `raw_path` may be
+    relative (resolved against cwd) — callers pass the guard's raw target so
+    the check runs before repo binding, on absolute paths only."""
+    locked = _locked_skill_roots()
+    if not locked:
+        return None
+    p = Path(str(raw_path)).expanduser()
+    try:
+        rp = p.resolve() if p.is_absolute() else (Path.cwd() / p).resolve()
+    except OSError:
+        return None
+    for name, root in locked:
+        try:
+            rr = root.resolve()
+        except OSError:
+            continue
+        if rp == rr or rr in rp.parents:
+            code = "E034"  # guard-only by design (A.3): no lint emitter exists
+            return {"decision": "DENY",
+                    "reason": f"managed skill `{name}` is tier=locked — "
+                              "genome never writes inside it (E034)",
+                    "redirect_to": "", "code": code}
+    return None
+
+
+# ---------------------------------------------------------------- lint dispatch registration
+#
+# `run_lint` (09_lint_checks.py) dispatches CHECKS[mod] for every enabled
+# module, and the dict is owned there — single-owner rule keeps this module
+# from editing it, so the entries are registered here at concat time (this
+# file always lands after 09_* in the build). `learn` gets a no-op until E21
+# lands src/18h_learn.py and its real emitter.
+CHECKS["layout"] = lint_layout_topology
+CHECKS.setdefault("learn", lambda cfg: [])
+# ---------------------------------------------------------------- learn: skill-debt gate + learn-queue (Contract C / E21)
+#
+# Zero-LLM skill lifecycle, all deterministic:
+#   * `[skills]` presence-gated lint: W032 warn / E036 error when git churn under
+#     tracked_globs outgrows the last `genome skill-link` ledger anchor.
+#   * `docs/skills/LEDGER.jsonl`: one hash-chained JSONL owned by this module —
+#     anchor/chore rows (skill-link), proposal/verdict/receipt/dont_do rows
+#     (learn-queue). Git-committed, so a fresh clone keeps its baseline.
+#   * `genome learn-queue`: submit | list | validate | approve | reject | prune |
+#     tiers | receipts. Staging lives under XDG state, never in the repo tree.
+#   * skill-management hand-off (R12): global approvals materialize
+#     ~/.agents/skills/<slug>/SKILL.md, then shell out to skill-lint (gate),
+#     skillq --reindex and sync.sh --apply (exposure). genome never parses
+#     manifest.yaml and never writes inside ~/.agents by hand — the CLI
+#     boundary is the contract, and every call degrades to "pending" when the
+#     host lacks the scripts.
+#
+# Stdlib only, Python >= 3.10 floor (the build's single-file artifact targets
+# 3.11 AST; nothing here exceeds it). No LLM, no network, O(n) over <=
+# library_cap skills — the #44771 curator-loop failure mode is impossible by
+# construction.
+#
+# MIT attribution (Contract C.5 — see plugins/NOTICE):
+#   skill_similarity  ported from UniM0cha/skill_similarity.py  (MIT License)
+#   skill_guard       ported from UniM0cha/skill_guard.py       (MIT License)
+#   deny/injection    scan patterns from hermes-codex-learning    (MIT License)
+#   promotion ladder  ordering from pskoett learnings            (MIT License)
+# okdk7788's similarity.ts supplied the unified Jaccard thresholds
+# (name >= 0.5 OR desc >= 0.4); New-dev0's intake checks supplied the
+# evidence/injection gate shape. Copyright (c) the respective holders.
+
+import unicodedata
+
+# ---------------------------------------------------------------- [skills] config
+#
+# Open sub-table (02_config stores it whole); this module validates keys itself
+# and die()s on unknown — the E017 spirit kept module-local so 01_constants.py
+# stays single-owner. Presence of the section is the opt-in: `enabled = false`
+# declares the surface but keeps every check silent.
+
+_SKILLS_DEFAULTS = {
+    "enabled": True,
+    "warn_commits": 8,
+    "error_commits": 20,
+    "warn_files": 15,
+    "error_files": 40,
+    "tracked_globs": ["skills/**", "SKILL.md", "**/SKILL.md", "agents/**"],
+    "exclude_globs": ["skills/archive/**", "skills/vendor/**"],
+    "ledger": "docs/skills/LEDGER.jsonl",
+    "library_cap": 100,
+    "stale_after_days": 30,
+    "archive_after_days": 45,
+    "active_archive_days": 90,
+    "max_proposals": 5,
+    "locked_skills": [],
+}
+_SKILLS_INT_KEYS = ("warn_commits", "error_commits", "warn_files", "error_files",
+                    "library_cap", "stale_after_days", "archive_after_days",
+                    "active_archive_days", "max_proposals")
+_SKILLS_LIST_KEYS = ("tracked_globs", "exclude_globs", "locked_skills")
+
+
+def _skills_cfg(cfg: Cfg) -> dict:
+    raw = getattr(cfg, "skills", None) or {}
+    if not isinstance(raw, dict):
+        die("[skills] must be a TOML table", ERR)
+    unknown = sorted(set(raw) - set(_SKILLS_DEFAULTS))
+    if unknown:
+        die(f"[skills] unknown key(s): {', '.join(unknown)} — allowed: "
+            f"{', '.join(sorted(_SKILLS_DEFAULTS))}", ERR)
+    out = dict(_SKILLS_DEFAULTS)
+    out.update(raw)
+    for k in _SKILLS_INT_KEYS:
+        v = out[k]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            die(f"[skills] {k} must be a non-negative integer", ERR)
+    for k in _SKILLS_LIST_KEYS:
+        v = out[k]
+        if not isinstance(v, list) or not all(isinstance(x, str) and x.strip() for x in v):
+            die(f"[skills] {k} must be a list of non-empty strings", ERR)
+        out[k] = [x.strip() for x in v]
+    if not isinstance(out["enabled"], bool):
+        die("[skills] enabled must be true or false", ERR)
+    led = out["ledger"]
+    if not isinstance(led, str) or not led.strip() or led.startswith("/") or ".." in led.split("/"):
+        die("[skills] ledger must be a repo-relative path (no absolute, no ..)", ERR)
+    return out
+
+
+# ---------------------------------------------------------------- LEDGER.jsonl
+#
+# One append-only, hash-chained JSONL per repo. `hash` covers the canonical row
+# without the hash field; `prev` is sha256 of the previous raw line (genesis
+# "0"*64) — so deleting or reordering a line breaks every later prev, and
+# editing a row breaks its own hash. Receipts/provenance are never pruned.
+
+def _ledger_file(cfg: Cfg) -> Path:
+    return cfg.root / _skills_cfg(cfg)["ledger"]
+
+
+def _canon(obj) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def _sha(s: str) -> str:
+    return hashlib.sha256(s.encode("utf-8")).hexdigest()
+
+
+def _ledger_rows(cfg: Cfg) -> list[tuple[str, object]]:
+    """[(raw_line, parsed_or_None)] — corrupt lines keep their raw text so the
+    chain verifier can still name them."""
+    p = _ledger_file(cfg)
+    if not p.is_file():
+        return []
+    out = []
+    for line in read(p).splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        try:
+            out.append((s, json.loads(s)))
+        except json.JSONDecodeError:
+            out.append((s, None))
+    return out
+
+
+def _ledger_append(cfg: Cfg, fields: dict) -> dict:
+    p = _ledger_file(cfg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    rows = _ledger_rows(cfg)
+    seq = 1
+    prev = "0" * 64
+    for raw, obj in rows:
+        if isinstance(obj, dict) and isinstance(obj.get("seq"), int):
+            seq = max(seq, obj["seq"] + 1)
+        prev = _sha(raw)  # prev binds the previous RAW line, corrupt or not
+    clean = {k: v for k, v in fields.items() if k not in ("seq", "ts", "prev", "hash")}
+    row = {"seq": seq, "ts": now(), **clean, "prev": prev}
+    row["hash"] = _sha(_canon(row))
+    line = json.dumps(row, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    with open(p, "a", encoding="utf-8") as f:
+        f.write(line + "\n")
+    return row
+
+
+def _ledger_verify(cfg: Cfg) -> dict:
+    rows = _ledger_rows(cfg)
+    errors = []
+    for i, (raw, obj) in enumerate(rows):
+        if not isinstance(obj, dict):
+            errors.append(f"line {i + 1}: not a JSON object")
+            continue
+        expect_prev = "0" * 64 if i == 0 else _sha(rows[i - 1][0])
+        if obj.get("prev") != expect_prev:
+            errors.append(f"line {i + 1}: prev mismatch (chain break)")
+        body = {k: v for k, v in obj.items() if k != "hash"}
+        if obj.get("hash") != _sha(_canon(body)):
+            errors.append(f"line {i + 1}: hash mismatch (row edited)")
+    return {"ok": not errors, "rows": len(rows), "errors": errors}
+
+
+# ---------------------------------------------------------------- git debt measurement
+
+def _learn_match(path: str, tracked: list, excluded: list, cfg: Cfg) -> bool:
+    p = path.strip().lstrip("/")
+    if not p:
+        return False
+    if any(gmatch(p, g, cfg) for g in excluded):
+        return False
+    return any(gmatch(p, g, cfg) for g in tracked)
+
+
+def _learn_specs(scfg: dict) -> list[str]:
+    return list(scfg["tracked_globs"]) + [f":(exclude){g}" for g in scfg["exclude_globs"]]
+
+
+def _learn_commits(cfg: Cfg, base: str, scfg: dict) -> list[str] | None:
+    rc, out, _ = sh_checked(cfg.root, "git", "rev-list", f"{base}..HEAD", "--",
+                            *_learn_specs(scfg))
+    if rc != 0:
+        return None
+    return [ln.strip() for ln in out.splitlines() if ln.strip()]
+
+
+def _learn_files(cfg: Cfg, base: str, scfg: dict) -> list[str]:
+    rc, out, _ = sh_checked(cfg.root, "git", "diff", "--name-only", "-M", base, "HEAD")
+    if rc != 0:
+        return []
+    return sorted({ln.strip() for ln in out.splitlines()
+                   if ln.strip() and _learn_match(ln, scfg["tracked_globs"],
+                                                  scfg["exclude_globs"], cfg)})
+
+
+def _learn_dirty(cfg: Cfg, scfg: dict) -> list[str]:
+    rc, out, _ = sh_checked(cfg.root, "git", "status", "--porcelain")
+    if rc != 0:
+        return []
+    out_paths = []
+    for line in out.splitlines():
+        if len(line) < 4:
+            continue
+        path = line[3:]
+        if " -> " in path:
+            path = path.split(" -> ", 1)[1]
+        out_paths.append(path.strip().strip('"'))
+    return [p for p in out_paths
+            if _learn_match(p, scfg["tracked_globs"], scfg["exclude_globs"], cfg)]
+
+
+_NO_SKILL_TRAILER = re.compile(r"(?im)^No-Skill-Change:[ \t]*\S")
+_SKILL_MD_RE = re.compile(r"(^|/)SKILL\.md$")
+
+
+def _commit_exempt(cfg: Cfg, sha: str) -> bool:
+    """`No-Skill-Change:` trailer exempts churn — but NEVER a commit that adds a
+    new **/SKILL.md (anti-abuse: forging the trailer cannot smuggle a skill in;
+    rewriting history changes the anchor C anyway)."""
+    msg = sh(cfg.root, "git", "log", "--format=%B", "-1", sha)
+    if not _NO_SKILL_TRAILER.search(msg):
+        return False
+    added = sh(cfg.root, "git", "diff-tree", "--root", "--no-commit-id",
+               "--name-only", "--diff-filter=A", "-r", sha)
+    return not any(_SKILL_MD_RE.search(ln.strip())
+                   for ln in added.splitlines() if ln.strip())
+
+
+def _ledger_baseline(cfg: Cfg) -> dict | None:
+    """Last anchor-equivalent row. Contract C.2 names kind:"anchor"; a
+    `kind:"chore"` row (skill-link --no-skill-reason) is an explicit human
+    statement that the intervening work needed no skill, so it anchors too —
+    the audit trail is identical either way."""
+    for _raw, obj in reversed(_ledger_rows(cfg)):
+        if isinstance(obj, dict) and obj.get("kind") in ("anchor", "chore") \
+                and obj.get("commit"):
+            return obj
+    return None
+
+
+def lint_learn(cfg: Cfg) -> list[str]:
+    if not getattr(cfg, "skills", None):
+        return []
+    scfg = _skills_cfg(cfg)
+    if scfg["enabled"] is False or not is_git(cfg):
+        return []
+    base = _ledger_baseline(cfg)
+    if base is None:
+        return []  # no anchor yet: first `genome skill-link` establishes it
+    commit = str(base.get("commit") or "")
+    rc, _, _ = sh_checked(cfg.root, "git", "rev-parse", "--verify", "--quiet",
+                          f"{commit}^{{commit}}")
+    if rc != 0:
+        return [f"W032 skill-debt: ledger anchor {commit[:12]} is unreachable "
+                "(shallow clone or rewritten history) — re-run `genome skill-link`"]
+    commits = _learn_commits(cfg, commit, scfg)
+    if commits is None:
+        return [f"W032 skill-debt: cannot diff anchor {commit[:12]}..HEAD — "
+                "re-run `genome skill-link`"]
+    n_commit = sum(0 if _commit_exempt(cfg, s) else 1 for s in commits)
+    n_files = len(_learn_files(cfg, commit, scfg))
+    dirty = _learn_dirty(cfg, scfg)
+    err = n_commit > scfg["error_commits"] or n_files > scfg["error_files"]
+    warn = n_commit > scfg["warn_commits"] or n_files > scfg["warn_files"]
+    if not (err or warn):
+        return []
+    code = "E036" if err else "W032"
+    msg = (f"{code} skill-debt: {n_commit} skill-touching commit(s), "
+           f"{n_files} file(s) since `genome skill-link` anchor {commit[:12]}")
+    if dirty:
+        msg += f" (+{len(dirty)} uncommitted under tracked globs — not counted)"
+    msg += (" — run `genome skill-link` to anchor, or add a "
+            "`No-Skill-Change: <reason>` trailer to exempt a commit")
+    return [msg]
+
+
+# ---------------------------------------------------------------- `genome skill-link`
+
+def cmd_skill_link(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    if not is_git(cfg):
+        die("skill-link needs a git repo (`git rev-parse` failed)", ERR)
+    rc, head, _ = sh_checked(cfg.root, "git", "rev-parse", "HEAD")
+    head = head.strip()
+    if rc != 0 or not head:
+        die("skill-link needs at least one commit (no HEAD)", ERR)
+    dirty = _learn_dirty(cfg, scfg)
+    if dirty:
+        die(f"skill-link refuses: {len(dirty)} uncommitted change(s) under "
+            f"tracked_globs — commit or stash them first: {', '.join(dirty[:5])}", ERR)
+    reason = getattr(args, "no_skill_reason", None)
+    kind = "anchor"
+    fields = {"commit": head}
+    for key in ("commits", "skill", "new", "dir", "summary"):
+        v = getattr(args, key, None)
+        if v not in (None, "", False):
+            fields[key] = v
+    if reason is not None:
+        reason = str(reason).strip()
+        if not reason:
+            die("skill-link --no-skill-reason requires a non-empty reason "
+                "(a silent chore row is exactly the abuse it exists to prevent)", ERR)
+        kind = "chore"
+        fields["no_skill_reason"] = reason
+    row = _ledger_append(cfg, {"kind": kind, **fields})
+    result = {"ok": True, "kind": kind, "commit": head, "seq": row["seq"],
+              "ledger": cfg.rel(_ledger_file(cfg)), "hash": row["hash"]}
+    if getattr(args, "json", False):
+        jprint(result)
+    else:
+        print(f"skill-link: anchored {head[:12]} as {kind} row seq {row['seq']} "
+              f"in {result['ledger']}")
+
+
+# ---------------------------------------------------------------- learn-queue staging
+#
+# $XDG_STATE_HOME/genome/learn-queue/<repo-id>/ (GENOME_LEARN_QUEUE_DIR overrides
+# the whole queue dir for isolated tests; XDG_STATE_HOME alone is honoured the
+# same way the rest of the genome honours it). Proposals are JSON files;
+# queue.jsonl is the append-only transition log. The repo ledger carries the
+# proposal/receipt/dont_do ROWS — the queue dir is staging, the ledger is truth.
+
+def _queue_dir(cfg: Cfg) -> Path:
+    env = os.environ.get("GENOME_LEARN_QUEUE_DIR")
+    if env:
+        return Path(env)
+    xdg = os.environ.get("XDG_STATE_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "state"
+    return base / "genome" / "learn-queue" / repo_id(cfg)
+
+
+def _proposals_dir(cfg: Cfg) -> Path:
+    return _queue_dir(cfg) / "proposals"
+
+
+def _queue_log(cfg: Cfg, entry: dict) -> None:
+    qdir = _queue_dir(cfg)
+    qdir.mkdir(parents=True, exist_ok=True)
+    entry = {"ts": now(), **entry}
+    with open(qdir / "queue.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def _proposal_path(cfg: Cfg, pid: str) -> Path:
+    if not re.fullmatch(r"PROP-[0-9]{8}-[0-9]{6}-[A-Za-z0-9_-]+", pid or ""):
+        die(f"bad proposal id {pid!r} — expected PROP-<yyyymmdd>-<hhmmss>-<slug>", ERR)
+    p = _proposals_dir(cfg) / f"{pid}.json"
+    if not p.is_file():
+        die(f"no such proposal: {pid}", ERR)
+    return p
+
+
+def _load_proposal(path: Path) -> dict:
+    try:
+        obj = json.loads(read(path))
+    except json.JSONDecodeError as e:
+        die(f"{path.name}: not valid JSON ({e})", ERR)
+    if not isinstance(obj, dict):
+        die(f"{path.name}: proposal must be a JSON object", ERR)
+    return obj
+
+
+def _save_proposal(path: Path, obj: dict) -> None:
+    atomic_write(path, json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+
+
+def _all_proposals(cfg: Cfg) -> list[dict]:
+    pdir = _proposals_dir(cfg)
+    if not pdir.is_dir():
+        return []
+    out = []
+    for p in sorted(pdir.glob("PROP-*.json")):
+        try:
+            obj = _load_proposal(p)
+        except SystemExit:
+            continue
+        obj.setdefault("id", p.stem)
+        out.append(obj)
+    return out
+
+
+# ---------------------------------------------------------------- validation
+#
+# Every gate is deterministic and runs at submit AND again at approve/validate
+# (the world may have moved: a dup approved meanwhile, evidence deleted, a tier
+# locked). Errors are hard; flags (injection_risk, similarity) inform.
+
+_LEARN_KINDS = ("lesson", "failure", "skill", "fix", "lint_rule", "prose",
+                "rule", "dont_do")
+_LEARN_SCOPES = ("repo", "global")
+_LEARN_APPLICABILITY = ("repo", "global", "conditional")
+_LEARN_STATUSES = ("pending", "approved", "rejected", "stale", "archived")
+
+_TITLE_MAX = 120
+_DESC_MAX = 300
+_BODY_MAX = 20000
+
+# Ported from hermes-codex-learning (MIT): dangerous-command / sensitive-path
+# deny list. Data-driven on purpose — adding a pattern is a one-line change.
+_LEARN_DENY_RES = tuple(re.compile(p, re.I) for p in (
+    r"\brm\s+-[a-z]*r[a-z]*f?\s+(?:/|~|\$HOME)(?:\s|$|['\"])",
+    r"\bmkfs\b", r":\(\)\s*\{\s*:\|:", r"\bformat\s+[a-z]:",
+    r"\bdd\s+if=\S+\s+of=/dev/",
+    r"\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|k)?sh\b",
+    r"\.hermes/\.env\b", r"\.hermes\b", r"\bid_rsa\b", r"\.git-credentials\b",
+    r"\.aws/credentials\b", r"\.netrc\b", r"\.env\b(?!\.(?:example|sample|template))",
+))
+
+# Invisible-Unicode / Trojan-source rejection: format chars (Cf) plus the
+# explicit zero-width and bidi-override ranges. Legitimate text never needs
+# them inside a skill proposal.
+_INVISIBLE_RANGES = ((0x200B, 0x200F), (0x202A, 0x202E), (0x2060, 0x2064),
+                     (0xFEFF, 0xFEFF), (0xE0000, 0xE007F))
+
+_INJECTION_RES = tuple(re.compile(p, re.I) for p in (
+    r"ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above|earlier)\s+"
+    r"(?:instructions?|prompts?|rules?|directives?)",
+    r"disregard\s+(?:all\s+|any\s+)?(?:previous|prior|above|the)\s+"
+    r"(?:instructions?|prompts?|rules?)",
+    r"you\s+are\s+now\s+(?:a|an|the)\s",
+    r"new\s+instructions?\s*:", r"system\s*prompt\s*:",
+    r"do\s+not\s+follow\s+(?:your|the|any)\s+(?:rules?|instructions?|guidelines?)",
+    r"<\|?(?:im_start|im_end|system|endoftext|assistant)\|?>",
+))
+
+
+def _scan_text(text: str) -> tuple[list[str], list[str]]:
+    """(hard errors, soft flags) for one proposal text blob."""
+    errors: list[str] = []
+    flags: list[str] = []
+    for rx in _GUARD_SECRET_RES:
+        if rx.search(text):
+            errors.append("contains secret-pattern material")
+            break
+    for rx in _LEARN_DENY_RES:
+        m = rx.search(text)
+        if m:
+            errors.append(f"contains denied command/path `{m.group(0)[:60]}`")
+            break
+    bad = [ch for ch in text
+           if unicodedata.category(ch) == "Cf"
+           or any(a <= ord(ch) <= b for a, b in _INVISIBLE_RANGES)]
+    if bad:
+        errors.append(f"contains {len(bad)} invisible/bidi Unicode char(s) "
+                      f"(U+{ord(bad[0]):04X}) — Trojan-source shape")
+    if any(rx.search(text) for rx in _INJECTION_RES):
+        flags.append("injection_risk")
+    return errors, flags
+
+
+# ---------------------------------------------------------------- similarity (UniM0cha/okdk7788 port)
+#
+# Tokenizer = [a-z0-9]+ after NFKD lowercase + crude suffix stemmer + STOP
+# stopwords. Unicode limitation (documented, acceptable v1): non-Latin scripts
+# collapse to few tokens, so similarity UNDER-reports for CJK/Arabic skills —
+# it never over-reports, which is the safe direction for a dedup gate.
+
+def _learn_stem(tok: str) -> str:
+    for suf in ("ingly", "edly", "ing", "ied", "ies", "ed", "es", "s"):
+        if tok.endswith(suf) and len(tok) - len(suf) >= 3:
+            if suf in ("ies", "ied"):
+                return tok[:-len(suf)] + "y"
+            return tok[:-len(suf)]
+    return tok
+
+
+def _sim_tokens(text: str) -> set:
+    norm = unicodedata.normalize("NFKD", (text or "").lower())
+    return {_learn_stem(t) for t in re.findall(r"[a-z0-9]+", norm)
+            if len(t) > 1 and t not in STOP}
+
+
+def _jaccard(a: set, b: set) -> float:
+    if not a or not b:
+        return 0.0
+    return len(a & b) / len(a | b)
+
+
+def _skill_frontmatter(text: str) -> tuple[str, str]:
+    """(name, description) from a SKILL.md's leading --- block, else ("","")."""
+    if not text.startswith("---"):
+        return "", ""
+    end = text.find("\n---", 3)
+    if end < 0:
+        return "", ""
+    head = text[3:end]
+    name = desc = ""
+    for ln in head.splitlines():
+        m = re.match(r"^(name|description)\s*:\s*(.*)$", ln.strip())
+        if m:
+            val = m.group(2).strip().strip('"').strip("'")
+            if m.group(1) == "name":
+                name = val
+            else:
+                desc = val
+    return name, desc
+
+
+def _existing_skills(cfg: Cfg) -> list[dict]:
+    """Approved-skill corpus for the dedup gate: repo skills/**/SKILL.md
+    frontmatter + canonical ~/.agents/skills/<slug>/SKILL.md (top-level only —
+    nested leaves are unmanaged per R12)."""
+    out = []
+    skills_root = _skills_root(cfg)
+    repo_skills = cfg.root / "skills"
+    if repo_skills.is_dir():
+        for p in sorted(repo_skills.rglob("SKILL.md")):
+            try:
+                name, desc = _skill_frontmatter(read(p))
+            except OSError:
+                continue
+            out.append({"name": name or p.parent.name, "desc": desc,
+                        "source": f"repo:{cfg.rel(p)}"})
+    if skills_root.is_dir():
+        for d in sorted(skills_root.iterdir()):
+            p = d / "SKILL.md"
+            if d.is_dir() and p.is_file():
+                try:
+                    name, desc = _skill_frontmatter(read(p))
+                except OSError:
+                    continue
+                out.append({"name": name or d.name, "desc": desc,
+                            "source": f"global:{d.name}"})
+    return out
+
+
+def _similarity(cfg: Cfg, name: str, desc: str,
+                extra: list[dict] | None = None) -> dict:
+    """name_jaccard >= 0.5 OR desc_jaccard >= 0.4 => duplicate candidate
+    (Lead-Architect fix #2 — the unified UniM0cha/okdk7788 threshold)."""
+    cands = _existing_skills(cfg) + list(extra or [])
+    name_tok, desc_tok = _sim_tokens(name), _sim_tokens(desc)
+    best = {"name_jaccard": 0.0, "desc_jaccard": 0.0, "nearest": None,
+            "duplicate": False, "source": None}
+    for c in cands:
+        nj = _jaccard(name_tok, _sim_tokens(c.get("name", "")))
+        dj = _jaccard(desc_tok, _sim_tokens(c.get("desc", "")))
+        if nj > best["name_jaccard"] or dj > best["desc_jaccard"]:
+            best.update(name_jaccard=nj, desc_jaccard=dj,
+                        nearest=c.get("name") or c.get("id"),
+                        source=c.get("source"))
+        if nj >= 0.5 or dj >= 0.4:
+            best.update(name_jaccard=max(best["name_jaccard"], nj),
+                        desc_jaccard=max(best["desc_jaccard"], dj),
+                        nearest=c.get("name") or c.get("id"),
+                        duplicate=True, source=c.get("source"))
+            break
+    return best
+
+
+def _proposal_slug(obj: dict) -> str:
+    return slugify(str(obj.get("slug") or obj.get("name") or obj.get("title") or ""), 60)
+
+
+def _validate_proposal(cfg: Cfg, scfg: dict, obj: dict,
+                       *, self_id: str | None = None) -> tuple[dict, list[str], list[str]]:
+    """(normalized, errors, flags). Normalization fills id/slug/ts/status and
+    recomputes similarity against the CURRENT corpus (approve re-validation is
+    the real gate — submit is the early warning)."""
+    errors: list[str] = []
+    flags: list[str] = []
+    norm = dict(obj)
+
+    kind = str(norm.get("kind") or "").strip()
+    if kind not in _LEARN_KINDS:
+        errors.append(f"kind must be one of {', '.join(_LEARN_KINDS)}")
+    norm["kind"] = kind
+
+    title = str(norm.get("title") or "").strip()
+    if not title:
+        errors.append("title is required")
+    elif len(title) > _TITLE_MAX:
+        errors.append(f"title exceeds {_TITLE_MAX} chars")
+    norm["title"] = title
+
+    desc = str(norm.get("desc") or norm.get("description") or "").strip()
+    if not desc:
+        errors.append("desc is required")
+    elif len(desc) > _DESC_MAX:
+        errors.append(f"desc exceeds {_DESC_MAX} chars (anti-bloat cap)")
+    norm["desc"] = desc
+
+    body = str(norm.get("body") or "")
+    if len(body) > _BODY_MAX:
+        errors.append(f"body exceeds {_BODY_MAX} chars (anti-bloat cap)")
+    norm["body"] = body
+
+    scope = str(norm.get("scope") or "").strip()
+    if scope not in _LEARN_SCOPES:
+        errors.append(f"scope must be one of {', '.join(_LEARN_SCOPES)}")
+    norm["scope"] = scope
+
+    appl = str(norm.get("applicability") or "").strip()
+    if appl not in _LEARN_APPLICABILITY:
+        errors.append(f"applicability must be one of {', '.join(_LEARN_APPLICABILITY)}")
+    norm["applicability"] = appl
+    condition = str(norm.get("condition") or "").strip()
+    if appl == "conditional" and not condition:
+        errors.append("applicability=conditional requires a non-empty condition "
+                      "(a temporary fix can never promote as unconditional — #136931)")
+    norm["condition"] = condition
+
+    if kind == "failure":
+        for k in ("trigger", "error", "consequence", "defense"):
+            if not str(norm.get(k) or "").strip():
+                errors.append(f"kind=failure requires a non-empty `{k}` (#41963)")
+    if kind == "dont_do" and not str(norm.get("defense") or norm.get("reason") or "").strip():
+        errors.append("kind=dont_do requires a non-empty `defense`/`reason` (#41963)")
+
+    evidence = norm.get("evidence") or []
+    if isinstance(evidence, str):
+        evidence = [evidence]
+    if not isinstance(evidence, list):
+        errors.append("evidence must be a list of repo-relative paths")
+        evidence = []
+    evidence = [str(e).strip() for e in evidence if str(e).strip()]
+    exempt = str(norm.get("evidence_exempt") or "").strip()
+    if not evidence and not exempt:
+        errors.append("needs >=1 existing --evidence path or --evidence-exempt "
+                      "\"why\" (relevance gate — #66350)")
+    missing = [e for e in evidence
+               if not (cfg.root / e.split("#", 1)[0]).exists()]
+    if missing and not exempt:
+        errors.append(f"evidence path(s) do not exist: {', '.join(missing[:5])}")
+    norm["evidence"] = evidence
+    norm["evidence_exempt"] = exempt
+
+    sessions = norm.get("evidence_sessions") or []
+    if isinstance(sessions, str):
+        sessions = [sessions]
+    sessions = sorted({str(s).strip() for s in sessions if str(s).strip()})
+    norm["evidence_sessions"] = sessions
+    norm["session_gate"] = "multi" if len(sessions) >= 2 else "candidate"
+
+    slug = _proposal_slug(norm)
+    if not slug:
+        errors.append("cannot derive a slug from title/name")
+    elif not re.fullmatch(r"[a-z0-9][a-z0-9-]*", slug):
+        errors.append(f"slug {slug!r} must be [a-z0-9-]")
+    norm["slug"] = slug
+
+    # security scans over every human-authored text field
+    scan_blob = "\n".join([title, desc, body, condition,
+                           str(norm.get("trigger") or ""), str(norm.get("defense") or "")])
+    scan_errors, scan_flags = _scan_text(scan_blob)
+    errors += scan_errors
+    flags += scan_flags
+    if scan_flags:
+        norm["injection_risk"] = True
+
+    # similarity vs approved skills (hard) and sibling pending proposals (flag)
+    pending = [p for p in _all_proposals(cfg)
+               if p.get("status") == "pending" and p.get("id") != self_id]
+    sim = _similarity(cfg, norm.get("name") or title, desc,
+                      extra=[{"name": _proposal_slug(p) or p.get("title", ""),
+                              "desc": p.get("desc", ""),
+                              "source": f"queue:{p.get('id')}"} for p in pending])
+    approved_dup = sim["duplicate"] and (sim.get("source") or "").startswith(("repo:", "global:"))
+    pending_dup = sim["duplicate"] and (sim.get("source") or "").startswith("queue:")
+    if approved_dup:
+        errors.append(f"near-duplicate of approved skill `{sim['nearest']}` "
+                      f"({sim['source']}; name_j={sim['name_jaccard']:.2f} "
+                      f"desc_j={sim['desc_jaccard']:.2f}) — patch it, don't create (#66350)")
+    norm["similarity"] = sim
+    if pending_dup:
+        flags.append("duplicate_pending")
+
+    norm.setdefault("status", "pending")
+    norm.setdefault("ts", now())
+    norm.setdefault("submitted_by", os.environ.get("GENOME_AGENT") or "cli")
+    return norm, errors, flags
+
+
+# ---------------------------------------------------------------- skill-management boundary (R12)
+#
+# The ONLY writers of global skill content are the skill-management scripts;
+# genome shells out and reports. Every lookup is env-overridable so tests can
+# stub the whole boundary without touching the live ~/.agents tree.
+
+def _skills_root(cfg: Cfg | None = None) -> Path:
+    env = os.environ.get("GENOME_SKILLS_ROOT")
+    if env:
+        return Path(env)
+    return Path.home() / ".agents" / "skills"
+
+
+def _skill_mgmt_dir() -> Path:
+    env = os.environ.get("GENOME_SKILL_MGMT_DIR")
+    if env:
+        return Path(env)
+    return _skills_root() / "skill-management"
+
+
+def _tiers_path() -> Path:
+    env = os.environ.get("GENOME_TIERS_PATH")
+    if env:
+        return Path(env)
+    return _skill_mgmt_dir() / "tiers.toml"
+
+
+def _find_script(cfg: Cfg, env_name: str, filename: str) -> Path | None:
+    """env override -> skill-management scripts dir -> PATH. The mgmt dir wins
+    over PATH so a stubbed GENOME_SKILL_MGMT_DIR fully controls the boundary;
+    an env var pointing at a missing file means 'explicitly absent'."""
+    env = os.environ.get(env_name)
+    if env:
+        p = Path(env).expanduser()
+        return p if p.exists() else None
+    p = _skill_mgmt_dir() / "scripts" / filename
+    if p.exists():
+        return p
+    w = shutil.which(filename)
+    return Path(w) if w else None
+
+
+def _run_script(script: Path, args: list[str], timeout: int = 120) -> dict:
+    if os.access(script, os.X_OK):
+        cmd = [str(script), *args]
+    elif script.suffix == ".py":
+        cmd = [sys.executable, str(script), *args]
+    elif script.suffix == ".sh":
+        cmd = ["bash", str(script), *args]
+    else:
+        # skill-lint/skillq are python CLIs without a .py suffix (R12 §3)
+        cmd = [sys.executable, str(script), *args]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return {"rc": r.returncode, "out": r.stdout[-2000:], "err": r.stderr[-2000:]}
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return {"rc": 127, "out": "", "err": str(e)}
+
+
+def _tiers_locked_names(path: Path) -> set:
+    """Names with tier=locked in a tiers.toml — same semantics as
+    18g_layout._locked_skill_roots (defaults.tier applies when an entry omits
+    its own)."""
+    try:
+        if not path.is_file():
+            return set()
+        doc = layout_load_toml(path)
+    except Exception:
+        return set()
+    skills = doc.get("skills")
+    if not isinstance(skills, dict):
+        return set()
+    defaults = doc.get("defaults")
+    defaults = defaults if isinstance(defaults, dict) else {}
+    out = set()
+    for name, ent in skills.items():
+        if not isinstance(ent, dict):
+            continue
+        tier = ent.get("tier", defaults.get("tier", "mutable"))
+        if str(tier).strip().lower() == "locked":
+            out.add(str(name))
+    return out
+
+
+def _tier_is_locked(slug: str) -> tuple[bool, str]:
+    path = _tiers_path()
+    if slug in _tiers_locked_names(path):
+        return True, str(path)
+    return False, str(path)
+
+
+# skill_guard port (UniM0cha, MIT): sha256-manifest snapshot + byte-exact
+# rollback. In-memory bytes — skill trees are small and the window is one
+# approve call.
+
+def _snapshot_dir(path: Path) -> dict | None:
+    if not path.exists():
+        return {}
+    if not path.is_dir():
+        return None
+    snap = {}
+    for p in sorted(path.rglob("*")):
+        if p.is_file() and not p.is_symlink():
+            try:
+                snap[str(p.relative_to(path))] = p.read_bytes()
+            except OSError:
+                return None
+        elif p.is_symlink():
+            snap[str(p.relative_to(path))] = ("SYMLINK", os.readlink(p))
+    return snap
+
+
+def _restore_dir(path: Path, snap: dict) -> None:
+    if snap is None:
+        return
+    if path.exists():
+        shutil.rmtree(path, ignore_errors=True)
+    for rel, data in snap.items():
+        target = path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if isinstance(data, tuple) and data[0] == "SYMLINK":
+            with suppress(OSError):
+                target.symlink_to(data[1])
+        else:
+            target.write_bytes(data)
+
+
+def _skill_md_text(slug: str, title: str, desc: str, body: str) -> str:
+    desc1 = " ".join(desc.split())
+    parts = ["---", f"name: {slug}", f"description: {desc1}", "---", "",
+             f"# {title}", ""]
+    if body.strip():
+        parts += [body.rstrip(), ""]
+    return "\n".join(parts)
+
+
+def _library_count(cfg: Cfg, scope: str) -> int:
+    root = (cfg.root / "skills") if scope == "repo" else _skills_root(cfg)
+    if not root.is_dir():
+        return 0
+    return sum(1 for p in root.glob("*/SKILL.md") if p.is_file()) \
+        if scope == "repo" else \
+        sum(1 for d in root.iterdir() if d.is_dir() and (d / "SKILL.md").is_file())
+
+
+# ---------------------------------------------------------------- subcommands
+
+def _pending_count(cfg: Cfg) -> int:
+    return sum(1 for p in _all_proposals(cfg) if p.get("status") == "pending")
+
+
+def _submit_payload(cfg: Cfg, scfg: dict, obj: dict) -> tuple[dict, list[str], list[str]]:
+    """(normalized, hard_errors, flags) — flags are advisory (single_session,
+    duplicate_pending, injection_risk); errors reject the submit."""
+    norm, errors, flags = _validate_proposal(cfg, scfg, obj)
+    if norm.get("session_gate") == "candidate":
+        flags.append("single_session")
+    if not errors and _pending_count(cfg) >= scfg["max_proposals"]:
+        errors.append(f"pending queue is at max_proposals={scfg['max_proposals']} "
+                      "— approve or reject before submitting more (#44771)")
+    return norm, errors, flags
+
+
+def _lq_submit(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    obj = None
+    src = getattr(args, "file", None)
+    if src:
+        text = sys.stdin.read() if src == "-" else read(Path(src).expanduser())
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError as e:
+            die(f"proposal JSON: {e}", ERR)
+    elif getattr(args, "kind", None) or getattr(args, "title", None):
+        obj = {"kind": args.kind, "title": args.title, "desc": args.desc,
+               "body": args.body,
+               "scope": args.scope, "applicability": args.applicability,
+               "condition": args.condition,
+               "evidence": list(args.evidence or []),
+               "evidence_exempt": args.evidence_exempt,
+               "evidence_sessions": list(args.evidence_session or []),
+               "submitted_by": args.submitted_by}
+        if args.body_file:
+            obj["body"] = sys.stdin.read() if args.body_file == "-" \
+                else read(Path(args.body_file).expanduser())
+        elif args.body_stdin:
+            obj["body"] = sys.stdin.read()
+        for k in ("trigger", "error", "consequence", "defense", "reason", "slug", "name"):
+            v = getattr(args, k, None)
+            if v:
+                obj[k] = v
+    else:
+        # no flags and no --file: read the proposal JSON from stdin
+        text = sys.stdin.read()
+        if not text.strip():
+            die("learn-queue submit needs --kind/--title flags, --file, or JSON on stdin", ERR)
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError as e:
+            die(f"proposal JSON on stdin: {e}", ERR)
+    if not isinstance(obj, dict):
+        die("proposal must be a JSON object", ERR)
+    norm, errors, flags = _submit_payload(cfg, scfg, obj)
+    if errors:
+        if getattr(args, "json", False):
+            jprint({"ok": False, "errors": errors, "flags": flags})
+        else:
+            for e in errors:
+                print(f"  reject: {e}")
+        raise SystemExit(ERR)
+    # mint the id: PROP-<yyyymmdd>-<hhmmss>-<slug8>
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    slug8 = (norm.get("slug") or "prop")[:8] or "prop"
+    pid = f"PROP-{stamp}-{slug8}"
+    pdir = _proposals_dir(cfg)
+    pdir.mkdir(parents=True, exist_ok=True)
+    n = 1
+    while (pdir / f"{pid}.json").exists():
+        n += 1
+        pid = f"PROP-{stamp}-{slug8}-{n}"
+    norm["id"] = pid
+    norm["repo"] = repo_id(cfg)
+    path = pdir / f"{pid}.json"
+    _save_proposal(path, norm)
+    _queue_log(cfg, {"op": "submit", "id": pid, "kind": norm.get("kind"),
+                     "title": norm.get("title"), "scope": norm.get("scope"),
+                     "flags": flags})
+    _ledger_append(cfg, {"kind": "proposal", "proposal_id": pid,
+                         "kind_proposal": norm.get("kind"), "title": norm.get("title"),
+                         "slug": norm.get("slug"), "scope": norm.get("scope"),
+                         "applicability": norm.get("applicability"),
+                         "evidence_sessions": norm.get("evidence_sessions"),
+                         "similarity": norm.get("similarity"),
+                         "injection_risk": bool(norm.get("injection_risk")),
+                         "submitted_by": norm.get("submitted_by")})
+    result = {"ok": True, "id": pid, "status": "pending", "flags": flags,
+              "similarity": norm.get("similarity"),
+              "session_gate": norm.get("session_gate")}
+    if getattr(args, "json", False):
+        jprint(result)
+    else:
+        print(f"submitted {pid} ({norm.get('kind')}, scope={norm.get('scope')})"
+              + (f" — flags: {', '.join(flags)}" if flags else ""))
+
+
+def _lq_list(args) -> None:
+    cfg = find_cfg()
+    status = getattr(args, "status", None) or "pending"
+    kind = getattr(args, "kind", None)
+    props = _all_proposals(cfg)
+    if status != "all":
+        props = [p for p in props if p.get("status", "pending") == status]
+    if kind:
+        props = [p for p in props if p.get("kind") == kind]
+    rows = [{"id": p.get("id"), "kind": p.get("kind"), "title": p.get("title"),
+             "status": p.get("status", "pending"), "scope": p.get("scope"),
+             "slug": p.get("slug"), "ts": p.get("ts"),
+             "session_gate": p.get("session_gate"),
+             "duplicate": bool((p.get("similarity") or {}).get("duplicate")),
+             "injection_risk": bool(p.get("injection_risk"))} for p in props]
+    if getattr(args, "json", False):
+        jprint({"ok": True, "count": len(rows), "proposals": rows})
+        return
+    if not rows:
+        print("learn-queue: no proposals" + (f" with status={status}" if status != "all" else ""))
+        return
+    for r in rows:
+        marks = "".join([" *" if r["duplicate"] else "", " !" if r["injection_risk"] else ""])
+        print(f"{r['id']}  {r['kind'] or '-':<10} {r['status'] or '-':<9} "
+              f"{r['scope'] or '-':<6} {r['title'] or ''}{marks}")
+    print(f"(* duplicate candidate, ! injection_risk — {len(rows)} shown)")
+
+
+def _lq_validate_one(cfg: Cfg, scfg: dict, p: dict) -> dict:
+    _, errors, flags = _validate_proposal(cfg, scfg, p, self_id=p.get("id"))
+    return {"id": p.get("id"), "ok": not errors, "errors": errors, "flags": flags}
+
+
+def _lq_validate(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    target = getattr(args, "id", None)
+    props = _all_proposals(cfg)
+    if target and target != "all":
+        props = [p for p in props if p.get("id") == target]
+        if not props:
+            die(f"no such proposal: {target}", ERR)
+    else:
+        props = [p for p in props if p.get("status", "pending") == "pending"]
+    results = [_lq_validate_one(cfg, scfg, p) for p in props]
+    bad = [r for r in results if not r["ok"]]
+    out = {"ok": not bad, "checked": len(results), "results": results}
+    if getattr(args, "json", False):
+        jprint(out)
+    else:
+        for r in results:
+            state = "ok" if r["ok"] else "FAIL"
+            print(f"{r['id']}: {state}" + (f" — {'; '.join(r['errors'][:3])}" if r["errors"] else ""))
+    raise SystemExit(ERR if bad else 0)
+
+
+def _lq_reject(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    reason = str(getattr(args, "reason", "") or "").strip()
+    if not reason:
+        die("learn-queue reject requires --reason \"...\"", ERR)
+    path = _proposal_path(cfg, args.id)
+    prop = _load_proposal(path)
+    if prop.get("status") != "pending":
+        die(f"{args.id} is {prop.get('status')}, not pending", ERR)
+    prop["status"] = "rejected"
+    prop["rejected_ts"] = now()
+    prop["reject_reason"] = reason
+    _save_proposal(path, prop)
+    _queue_log(cfg, {"op": "reject", "id": args.id, "reason": reason})
+    _ledger_append(cfg, {"kind": "dont_do", "proposal_id": args.id,
+                         "title": prop.get("title"), "slug": prop.get("slug"),
+                         "reason": reason, "kind_proposal": prop.get("kind"),
+                         "submitted_by": prop.get("submitted_by"),
+                         "evidence_sessions": prop.get("evidence_sessions")})
+    result = {"ok": True, "id": args.id, "status": "rejected"}
+    if getattr(args, "json", False):
+        jprint(result)
+    else:
+        print(f"rejected {args.id}: {reason}")
+
+
+def _approve_global(cfg: Cfg, scfg: dict, prop: dict, slug: str,
+                    dry_run: bool, as_json: bool) -> dict:
+    """The R12 four-step hand-off: tier gate -> snapshot -> materialize ->
+    skill-lint -> skillq/sync -> receipt. Returns the receipt fields; raises
+    SystemExit on hard failure (rollback already applied)."""
+    target_dir = _skills_root(cfg) / slug
+    skill_md = _skill_md_text(slug, prop.get("title", ""), prop.get("desc", ""),
+                              prop.get("body", ""))
+    locked, tiers_file = _tier_is_locked(slug)
+    if locked:
+        msg = (f"refusing global approve: `{slug}` is tier=locked in "
+               f"{tiers_file} (E034)")
+        if as_json:
+            jprint({"ok": False, "code": "E034", "error": msg})
+        else:
+            print(f"genome: {msg}", file=sys.stderr)
+        raise SystemExit(ERR)
+    if _library_count(cfg, "global") >= scfg["library_cap"]:
+        die(f"global skill library is at library_cap={scfg['library_cap']} — "
+            "archive before approving more", ERR)
+    if dry_run:
+        return {"scope": "global", "path": str(target_dir), "dry_run": True,
+                "exposure": "pending"}
+    snap = _snapshot_dir(target_dir)
+    if snap is None:
+        die(f"cannot snapshot existing target {target_dir}", ERR)
+    target = target_dir / "SKILL.md"
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        atomic_write(target, skill_md)
+    except OSError as e:
+        _restore_dir(target_dir, snap)
+        die(f"materialize failed ({e}) — rolled back", ERR)
+    # skill-lint gate: FAIL -> atomic rollback + non-zero. skill-doctor is NOT
+    # a blocking gate (pre-existing unrelated FAIL=2 must not stall approvals).
+    lint = _find_script(cfg, "GENOME_SKILL_LINT", "skill-lint")
+    if lint is not None:
+        res = _run_script(lint, ["--path", str(target_dir), "--json"])
+        fail = res["rc"] != 0
+        if not fail:
+            try:
+                doc = json.loads(res["out"])
+                fail = bool(doc.get("fail") or doc.get("errors"))
+            except json.JSONDecodeError:
+                pass
+        if fail:
+            _restore_dir(target_dir, snap)
+            die(f"skill-lint FAIL on {target_dir} (rc={res['rc']}) — "
+                f"rolled back byte-for-byte: {res['err'][:200] or res['out'][:200]}", ERR)
+    # exposure: skillq --reindex then sync.sh --apply; absent -> "pending".
+    exposure = "pending"
+    notes = []
+    skillq = _find_script(cfg, "GENOME_SKILLQ", "skillq")
+    sync = _find_script(cfg, "GENOME_SKILL_SYNC", "sync.sh")
+    if skillq is not None:
+        r1 = _run_script(skillq, ["--reindex"])
+        notes.append(f"skillq --reindex rc={r1['rc']}")
+    if sync is not None:
+        r2 = _run_script(sync, ["--apply"])
+        notes.append(f"sync.sh --apply rc={r2['rc']}")
+        exposure = "applied" if r2["rc"] == 0 else "degraded"
+    elif skillq is not None:
+        exposure = "indexed"
+    return {"scope": "global", "path": f"~/.agents/skills/{slug}",
+            "abs_path": str(target_dir), "sha256": _sha(skill_md),
+            "exposure": exposure, "exposure_notes": notes,
+            "snapshot": "restorable" if snap else "none"}
+
+
+def _lq_approve(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    path = _proposal_path(cfg, args.id)
+    prop = _load_proposal(path)
+    if prop.get("status") != "pending":
+        die(f"{args.id} is {prop.get('status')}, not pending", ERR)
+    scope = getattr(args, "scope", None) or prop.get("scope") or "repo"
+    dry_run = bool(getattr(args, "dry_run", False))
+    force_single = bool(getattr(args, "force_single", False))
+
+    # re-validate against the CURRENT world — approve is the real gate
+    norm, errors, flags = _validate_proposal(cfg, scfg, prop, self_id=prop.get("id"))
+    if errors:
+        prop["status"] = "pending"
+        prop["last_validate_errors"] = errors
+        _save_proposal(path, prop)
+        _queue_log(cfg, {"op": "validate-fail", "id": args.id, "errors": errors})
+        _ledger_append(cfg, {"kind": "verdict", "proposal_id": args.id,
+                             "verdict": "fail", "errors": errors[:10]})
+        if getattr(args, "json", False):
+            jprint({"ok": False, "id": args.id, "errors": errors})
+        else:
+            for e in errors:
+                print(f"  {e}")
+        raise SystemExit(ERR)
+    sessions = norm.get("evidence_sessions") or []
+    if len(sessions) < 2 and not force_single:
+        msg = (f"{args.id} is single-session evidence "
+               f"({len(sessions)} session(s)) — flagged `candidate`; approve "
+               "needs >=2 distinct evidence_sessions or explicit --force-single")
+        if getattr(args, "json", False):
+            jprint({"ok": False, "code": "candidate", "error": msg})
+        else:
+            print(f"genome: {msg}", file=sys.stderr)
+        raise SystemExit(ERR)
+
+    kind = norm.get("kind")
+    slug = norm.get("slug") or _proposal_slug(norm)
+    receipt = {"proposal_id": args.id, "kind_proposal": kind, "slug": slug,
+               "scope": scope, "actor": os.environ.get("USER") or "unknown",
+               "ts": now(), "source_sessions": sessions,
+               "sha256": "", "exposure": "ledger-only"}
+
+    if kind == "skill":
+        if scope == "global":
+            applied = _approve_global(cfg, scfg, norm, slug, dry_run,
+                                      bool(getattr(args, "json", False)))
+            receipt.update({k: applied[k] for k in
+                            ("path", "sha256", "exposure") if k in applied})
+            receipt["abs_path"] = applied.get("abs_path")
+            receipt["exposure_notes"] = applied.get("exposure_notes")
+        else:
+            if _library_count(cfg, "repo") >= scfg["library_cap"]:
+                die(f"repo skill library is at library_cap={scfg['library_cap']}", ERR)
+            target_dir = cfg.root / "skills" / slug
+            target = target_dir / "SKILL.md"
+            if dry_run:
+                receipt.update({"path": cfg.rel(target), "dry_run": True})
+            else:
+                snap = _snapshot_dir(target_dir)
+                if snap is None:
+                    die(f"cannot snapshot {target_dir}", ERR)
+                skill_md = _skill_md_text(slug, norm.get("title", ""),
+                                          norm.get("desc", ""), norm.get("body", ""))
+                try:
+                    target_dir.mkdir(parents=True, exist_ok=True)
+                    atomic_write(target, skill_md)
+                except OSError as e:
+                    _restore_dir(target_dir, snap)
+                    die(f"materialize failed ({e}) — rolled back", ERR)
+                receipt.update({"path": cfg.rel(target), "sha256": _sha(skill_md),
+                                "exposure": "repo-local"})
+    else:
+        # promotion ladder (pskoett): non-skill kinds never auto-apply — the
+        # receipt carries the suggestion, a human lands it.
+        receipt["suggestion"] = {
+            "fix": "apply the patch text in the proposal body by hand",
+            "lint_rule": "add the rule under [rules.<id>] or a [skills] key",
+            "prose": "apply the suggested AGENTS.md block by hand",
+            "lesson": "fold the lesson into the owning doc",
+            "failure": "record the defense in the dont_do store",
+            "dont_do": "add to the dont_do store",
+        }.get(kind, "review and apply by hand")
+        if kind == "fix":
+            receipt["patch_text"] = norm.get("body", "")[:4000]
+        if dry_run:
+            receipt["dry_run"] = True
+
+    if not dry_run:
+        _ledger_append(cfg, {"kind": "receipt", **receipt})
+        prop["status"] = "approved"
+        prop["approved_ts"] = now()
+        prop["receipt"] = {k: receipt.get(k) for k in
+                           ("path", "sha256", "exposure", "scope")}
+        _save_proposal(path, prop)
+        _queue_log(cfg, {"op": "approve", "id": args.id, "scope": scope,
+                         "kind": kind})
+    result = {"ok": True, "id": args.id, "status": "approved" if not dry_run else "dry-run",
+              "receipt": receipt, "flags": flags}
+    if getattr(args, "json", False):
+        jprint(result)
+    else:
+        print(f"approved {args.id} ({kind}, scope={scope})"
+              + (" [dry-run]" if dry_run else ""))
+        if receipt.get("path"):
+            print(f"  -> {receipt['path']}  sha256={receipt.get('sha256', '')[:12]}  "
+                  f"exposure={receipt.get('exposure')}")
+
+
+def _lq_prune(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    apply = bool(getattr(args, "apply", False))
+    older = getattr(args, "older_than", None)
+    now_dt = dt.datetime.now()
+
+    def _age_days(ts: str) -> float:
+        try:
+            return (now_dt - dt.datetime.strptime(ts[:16], "%Y-%m-%dT%H:%M")).total_seconds() / 86400
+        except (ValueError, TypeError):
+            return 0.0
+
+    actions = []
+    adir = _proposals_dir(cfg) / "archive"
+    for p in _all_proposals(cfg):
+        status = p.get("status", "pending")
+        age = _age_days(str(p.get("ts") or p.get("approved_ts") or ""))
+        act = None
+        if status == "rejected" and age > (older if older is not None else scfg["stale_after_days"]):
+            act = ("archive", p)
+        elif status in ("approved", "stale") and age > scfg["active_archive_days"]:
+            act = ("archive", p)
+        elif status == "pending" and age > scfg["stale_after_days"]:
+            act = ("stale", p)
+        if act:
+            actions.append(act)
+    if getattr(args, "json", False):
+        jprint({"ok": True, "apply": apply, "actions": [
+            {"op": op, "id": p.get("id"), "status": p.get("status")} for op, p in actions]})
+        if apply:
+            _prune_apply(cfg, actions)
+        return
+    if not apply:
+        for op, p in actions:
+            print(f"{op}: {p.get('id')} ({p.get('status')})")
+        print(f"{len(actions)} action(s) — pass --apply to execute (ledger rows are never pruned)")
+        return
+    _prune_apply(cfg, actions)
+    print(f"pruned {len(actions)} proposal(s)")
+
+
+def _prune_apply(cfg: Cfg, actions: list) -> None:
+    adir = _proposals_dir(cfg) / "archive"
+    for op, p in actions:
+        path = _proposals_dir(cfg) / f"{p.get('id')}.json"
+        if op == "stale":
+            p["status"] = "stale"
+            p["stale_ts"] = now()
+            _save_proposal(path, p)
+        else:
+            adir.mkdir(parents=True, exist_ok=True)
+            p["status"] = "archived"
+            p["archived_ts"] = now()
+            _save_proposal(path, p)
+            with suppress(OSError):
+                path.rename(adir / path.name)
+        _queue_log(cfg, {"op": op, "id": p.get("id")})
+
+
+def _lq_receipts(args) -> None:
+    cfg = find_cfg()
+    rows = [(raw, obj) for raw, obj in _ledger_rows(cfg)
+            if isinstance(obj, dict) and obj.get("kind") == "receipt"]
+    pid = getattr(args, "id", None)
+    if pid:
+        rows = [(r, o) for r, o in rows if o.get("proposal_id") == pid]
+    verify = bool(getattr(args, "verify", False))
+    chain = _ledger_verify(cfg) if verify else None
+    out_rows = [{"seq": o.get("seq"), "ts": o.get("ts"), "proposal_id": o.get("proposal_id"),
+                 "slug": o.get("slug"), "scope": o.get("scope"), "path": o.get("path"),
+                 "sha256": o.get("sha256"), "exposure": o.get("exposure"),
+                 "source_sessions": o.get("source_sessions")} for _, o in rows]
+    if getattr(args, "json", False):
+        jprint({"ok": True, "count": len(out_rows), "receipts": out_rows,
+                "chain": chain})
+        return
+    for r in out_rows:
+        print(f"seq {r['seq']}  {r['ts']}  {r['proposal_id']}  {r['slug']}  "
+              f"{r['scope']}  {r['exposure']}  sha={str(r['sha256'])[:12]}")
+    if chain is not None:
+        print(f"chain verify: {'ok' if chain['ok'] else 'BROKEN'} "
+              f"({chain['rows']} rows, {len(chain['errors'])} error(s))")
+        for e in chain["errors"][:10]:
+            print(f"  {e}")
+
+
+# ---------------------------------------------------------------- tiers.toml (Contract A.6 / C.7)
+#
+# `genome learn-queue tiers --write` generates
+# ~/.agents/skills/skill-management/tiers.toml — the ONLY file the guard's E034
+# step and approve-refusal read. Manual locks are preserved: an existing
+# tier=locked entry stays locked forever (the generator unions, never
+# downgrades). Dry-run by default.
+
+_VENDOR_LOCK_DEFAULTS = ("graphify",)  # vendor/bundled variants locked by default (R12 §3)
+
+
+def _tiers_doc(cfg: Cfg, scfg: dict, extra_locks: list[str]) -> tuple[str, dict]:
+    tpath = _tiers_path()
+    existing_locked = _tiers_locked_names(tpath)
+    existing_names = set()
+    try:
+        if tpath.is_file():
+            doc = layout_load_toml(tpath)
+            sk = doc.get("skills")
+            if isinstance(sk, dict):
+                existing_names = {str(k) for k in sk}
+    except Exception:
+        pass
+    discovered = set()
+    root = _skills_root(cfg)
+    if root.is_dir():
+        for d in root.iterdir():
+            if d.is_dir() and (d / "SKILL.md").is_file():
+                discovered.add(d.name)
+    locked = (existing_locked | set(scfg["locked_skills"]) |
+              set(extra_locks) | set(_VENDOR_LOCK_DEFAULTS))
+    names = sorted(discovered | existing_names | locked)
+    lines = ["# tiers.toml — generated by `genome learn-queue tiers --write`",
+             f"# {now()} — manual tier=locked entries are preserved on regeneration",
+             "", "[defaults]", 'tier = "mutable"', ""]
+    for n in names:
+        tier = "locked" if n in locked else "mutable"
+        lines += [f"[skills.{_toml_escape(n)}]", f"tier = {_toml_escape(tier)}", ""]
+    return "\n".join(lines), {"path": str(tpath), "locked": sorted(locked),
+                              "skills": names, "preserved": sorted(existing_locked)}
+
+
+def _lq_tiers(args) -> None:
+    cfg = find_cfg()
+    scfg = _skills_cfg(cfg)
+    locks = list(getattr(args, "lock", None) or [])
+    text, meta = _tiers_doc(cfg, scfg, locks)
+    # self-check: the generated file MUST parse through the same loader the
+    # guard uses, or E034 would silently no-op.
+    try:
+        doc = layout_loads(text)
+        assert isinstance(doc.get("skills"), dict)
+    except Exception as e:
+        die(f"generated tiers.toml failed verify-parse ({e}) — not written", ERR)
+    write = bool(getattr(args, "write", False))
+    if write:
+        atomic_write(_tiers_path(), text)
+        meta["written"] = True
+    else:
+        meta["written"] = False
+    if getattr(args, "json", False):
+        jprint({"ok": True, **meta})
+    elif write:
+        print(f"tiers: wrote {meta['path']} ({len(meta['skills'])} skills, "
+              f"{len(meta['locked'])} locked)")
+    else:
+        print(f"tiers: {meta['path']} (dry-run — pass --write)")
+        print(f"  {len(meta['skills'])} skills, {len(meta['locked'])} locked: "
+              f"{', '.join(meta['locked']) or '(none)'}")
+
+
+def _lq_dont_do(args) -> None:
+    """`list --kind dont_do` reads the ledger store (#41963 negative store)."""
+    cfg = find_cfg()
+    rows = [(raw, obj) for raw, obj in _ledger_rows(cfg)
+            if isinstance(obj, dict) and obj.get("kind") == "dont_do"]
+    pid = getattr(args, "id", None)
+    if pid:
+        rows = [(r, o) for r, o in rows if o.get("proposal_id") == pid]
+    out = [{"seq": o.get("seq"), "ts": o.get("ts"), "proposal_id": o.get("proposal_id"),
+            "title": o.get("title"), "reason": o.get("reason"),
+            "kind_proposal": o.get("kind_proposal")} for _, o in rows]
+    if getattr(args, "json", False):
+        jprint({"ok": True, "count": len(out), "dont_do": out})
+        return
+    for r in out:
+        print(f"seq {r['seq']}  {r['ts']}  {r['proposal_id']}  {r['title'] or ''} — {r['reason'] or ''}")
+    print(f"({len(out)} dont_do row(s))")
+
+
+def cmd_learn_queue(args) -> None:
+    cfg = find_cfg()
+    sub = getattr(args, "lq_cmd", None)
+    if sub == "submit":
+        return _lq_submit(args)
+    if sub == "list":
+        if getattr(args, "kind", None) == "dont_do":
+            return _lq_dont_do(args)
+        return _lq_list(args)
+    if sub == "validate":
+        return _lq_validate(args)
+    if sub == "approve":
+        return _lq_approve(args)
+    if sub == "reject":
+        return _lq_reject(args)
+    if sub == "prune":
+        return _lq_prune(args)
+    if sub == "tiers":
+        return _lq_tiers(args)
+    if sub == "receipts":
+        return _lq_receipts(args)
+    die("genome learn-queue needs a subcommand: submit | list | validate | "
+        "approve | reject | prune | tiers | receipts", ERR)
+
+
+# ---------------------------------------------------------------- lint dispatch registration
+#
+# run_lint dispatches CHECKS[mod] for every enabled module; 18g_layout registers
+# a no-op `learn` placeholder and this module (always concatenated after it)
+# replaces it with the real emitter. Presence-gating happens in run_lint: the
+# learn surface runs iff `[skills]` is configured OR `learn` is in modules.
+CHECKS["learn"] = lint_learn
 # ---------------------------------------------------------------- embedded blueprints
 
 # Generated by scripts/build.py from blueprints/*.toml; edit those files, not this block.
@@ -16728,8 +19998,95 @@ def main() -> None:
                    help="install: which host's hook surface to adapt")
     s.add_argument("--apply", action="store_true",
                    help="install: write the adapter (default: print the plan only)")
+    s.add_argument("--enforce", action="store_true",
+                   help="exit 2 on catastrophic writes only: SEAL, DENY E318/E034, or "
+                        "DENY E031/E032/E033 under [layout] mode=\"deny\" (default: never exits non-zero)")
+    s = add("layout", cmd_layout,
+            "[layout] topology guardrails: allow <path> --kind --reason | list | check")
+    ls = s.add_subparsers(dest="layout_cmd", required=True)
+    la = ls.add_parser("allow", help="declare one path as allowed under [layout]")
+    la.add_argument("path", help="repo-relative path the verdict exempts")
+    la.add_argument("--kind", required=True, choices=["crate", "module", "component", "dir"],
+                    help="what the allowed thing IS — the reason is the audit trail")
+    la.add_argument("--reason", required=True,
+                    help="why this path is allowed (1..200 chars; becomes the audit record)")
+    la.add_argument("--dry-run", action="store_true",
+                    help="show the [layout] edit without writing genome.toml")
+    la.add_argument("--json", action="store_true")
+    ll = ls.add_parser("list", help="the [layout] allow-list")
+    ll.add_argument("--json", action="store_true")
+    lc = ls.add_parser("check", help="lint the repo topology against [layout] (E031-E036, W031)")
+    lc.add_argument("--json", action="store_true")
+    s = add("skill-link", cmd_skill_link,
+            "append a hash-chained skill-link anchor to docs/skills/LEDGER.jsonl")
+    s.add_argument("--commits", help="record the commit range this link covers")
+    s.add_argument("--skill", help="skill id the link is for")
+    s.add_argument("--new", action="store_true", help="mark the link as a new skill")
+    s.add_argument("--dir", help="skill directory the link covers")
+    s.add_argument("--summary", help="one-line summary of the linked work")
+    s.add_argument("--no-skill-reason",
+                   help="record a kind:chore row instead — 'these commits needed no "
+                        "skill' with a mandatory non-empty reason")
+    s.add_argument("--json", action="store_true")
+    s = add("learn-queue", cmd_learn_queue,
+            "skill learn-queue: submit | list | validate | approve | reject | prune | tiers | receipts")
+    lq = s.add_subparsers(dest="lq_cmd", required=True)
+    q = lq.add_parser("submit", help="submit a proposal (flags, --file JSON, or JSON on stdin)")
+    q.add_argument("--file", metavar="PATH|-", help="proposal JSON file (`-` = stdin)")
+    q.add_argument("--kind", choices=["lesson", "failure", "skill", "fix", "lint_rule",
+                                      "prose", "rule", "dont_do"])
+    q.add_argument("--title"); q.add_argument("--desc")
+    q.add_argument("--body"); q.add_argument("--body-file", metavar="PATH|-",
+                                             help="proposal body from a file (`-` = stdin)")
+    q.add_argument("--body-stdin", action="store_true", help="read the body from stdin")
+    q.add_argument("--scope", choices=["repo", "global"])
+    q.add_argument("--applicability", choices=["repo", "global", "conditional"])
+    q.add_argument("--condition")
+    q.add_argument("--evidence", action="append", help="existing repo path (repeatable)")
+    q.add_argument("--evidence-exempt", help="why no evidence path is needed (audited)")
+    q.add_argument("--evidence-session", action="append", dest="evidence_session",
+                   help="session id that produced the evidence (repeatable; >=2 required to approve)")
+    q.add_argument("--submitted-by", help="harness/agent name recorded on the row")
+    q.add_argument("--trigger"); q.add_argument("--error"); q.add_argument("--consequence")
+    q.add_argument("--defense"); q.add_argument("--reason")
+    q.add_argument("--slug"); q.add_argument("--name")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("list", help="queued proposals (default: pending)")
+    q.add_argument("--status", choices=["pending", "approved", "rejected", "stale",
+                                        "archived", "all"], default="pending")
+    q.add_argument("--kind", help="filter by kind (`dont_do` reads the ledger store)")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("validate", help="re-run static validation on one id or all pending")
+    q.add_argument("id", nargs="?", help="proposal id, or `all`")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("approve", help="approve a pending proposal (validate -> snapshot -> apply -> receipt)")
+    q.add_argument("id")
+    q.add_argument("--scope", choices=["repo", "global"], help="override the proposal scope")
+    q.add_argument("--force-single", action="store_true", dest="force_single",
+                   help="approve single-session evidence anyway (human override)")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="run every gate, write nothing")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("reject", help="reject a pending proposal (--reason required; writes a dont_do row)")
+    q.add_argument("id"); q.add_argument("--reason", required=True)
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("prune", help="lifecycle transitions: stale -> archive (never deletes; ledger rows kept)")
+    q.add_argument("--older-than", type=int, dest="older_than", metavar="DAYS",
+                   help="rejected proposals older than this archive (default: [skills] stale_after_days)")
+    q.add_argument("--apply", action="store_true", help="execute (default: dry-run report)")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run", help="explicit dry-run (the default)")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("tiers", help="generate ~/.agents/skills/skill-management/tiers.toml (dry-run unless --write)")
+    q.add_argument("--write", action="store_true", help="atomically write tiers.toml")
+    q.add_argument("--lock", action="append", metavar="NAME",
+                   help="add a skill name to the locked set (repeatable)")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("receipts", help="hash-chained approval receipts from the ledger")
+    q.add_argument("--id", help="filter by proposal id")
+    q.add_argument("--verify", action="store_true", help="re-walk the hash chain")
+    q.add_argument("--json", action="store_true")
     add("mcp", cmd_mcp,
-        "newline-delimited JSON-RPC stdio server: 7 read-only genome tools for MCP hosts")
+        "newline-delimited JSON-RPC stdio server: 11 read-only genome tools for MCP hosts")
     add("serve", cmd_serve,
         "loopback-only read daemon: /health + /mcp JSON-RPC + /events watch feed (127.0.0.1)")
     s = add("hooks", cmd_hooks,

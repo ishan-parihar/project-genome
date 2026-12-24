@@ -282,6 +282,8 @@ MODULE_HELP = {
     "dept": "schema_version=3: PR-* department-process records and bindings lint (PR001-PR007)",
     "guard": "guard --json PreToolUse decisions + guard install host adapters (opt-in runtime)",
     "daemon": "mcp | serve | hooks install — JSON-RPC stdio, loopback HTTP, git-hook index refresh",
+    "layout": "layout allow|list|check — [layout] topology guardrails, E031-E036/W031 (presence opt-in)",
+    "learn": "skill-link + learn-queue — [skills] skill-debt gate and staged proposals, W032/E036 (presence opt-in)",
 }
 
 

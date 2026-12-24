@@ -1,9 +1,9 @@
 """Wave-3 runtime surfaces: `genome guard`, `genome mcp`, `genome serve`,
 `genome hooks install`, `genome graph` (Graphify wrapper + gap-fill).
 
-Every case runs the built CLI against a scratch repo with XDG_CACHE_HOME
-redirected into the temp dir, so the guard queue and the graph cache can
-never touch the live machine. Graphify-dependent cases skip cleanly when the
+Every case runs the built CLI against a scratch repo with XDG_CACHE_HOME and
+XDG_STATE_HOME redirected into the temp dir, so the guard queue and the graph
+state can never touch the live machine. Graphify-dependent cases skip cleanly when the
 `graphify` binary is absent.
 """
 from __future__ import annotations
@@ -27,6 +27,7 @@ from tests._harness import GENOME, ScratchRepo
 def _env(tmp: Path) -> dict:
     e = dict(os.environ)
     e["XDG_CACHE_HOME"] = str(tmp / "xdg-cache")
+    e["XDG_STATE_HOME"] = str(tmp / "xdg-state")
     return e
 
 
@@ -40,6 +41,7 @@ class IsolatedCache(ScratchRepo):
         self._ctmp = tempfile.TemporaryDirectory(prefix="genome-xdg-")
         self.cache_root = Path(self._ctmp.name)
         self.xdg_cache = self.cache_root / "xdg-cache"
+        self.xdg_state = self.cache_root / "xdg-state"
         self.env = _env(self.cache_root)
 
     def tearDown(self):
@@ -189,7 +191,8 @@ class McpWave3(IsolatedCache):
         self.assertEqual(names, {
             "genome_status", "genome_lint", "genome_typology_check",
             "genome_remediate_plan", "genome_card", "genome_index_status",
-            "genome_guard_decide"})
+            "genome_guard_decide", "genome_wake", "genome_ask",
+            "genome_context", "genome_place"})
 
     def test_status_and_guard_decide(self):
         out = self._rpc(
@@ -311,7 +314,7 @@ class GraphifyWave3(IsolatedCache):
     def setUp(self):
         super().setUp()
         self.config(modules=("core",))
-        self.graph_cache = self.xdg_cache / "genome" / "graphs"
+        self.graph_cache = self.xdg_state / "genome" / "graphify"
 
     def _fixture(self):
         self.write("README.md", "# repo\n")

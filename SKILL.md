@@ -52,6 +52,8 @@ The CLI is `scripts/genome`: one file, stdlib only, Python ≥ 3.11. It finds th
 
 Not modules, available in every repo: **blueprints** (ready-made and custom knowledge bases: `references/blueprints.md`), **kinds** (declare your own entity types with lifecycles and typed relations: `references/kinds.md`), the **index and graph** (`ask --index`, `graph`, `place`), and **federation and drift** (`card`, `federate`, `ask --all`, `covers`/`verified`, `upgrade`: `references/federation.md`).
 
+Two presence-gated opt-ins sit beside the modules: a `[layout]` table turns on the topology guardrails (E031–E036/W031 — `genome layout allow|list|check`, and `guard` step 7 shares the same verdict), and a `[skills]` table turns on the zero-LLM skill-debt gate (W032 warn / E036 error) plus the learn queue (`genome skill-link` anchors `docs/skills/LEDGER.jsonl`; `genome learn-queue submit|list|validate|approve|reject|prune|tiers|receipts` stages proposals a human approves — nothing self-applies). Neither is in any init profile; both stay silent until declared.
+
 **Profiles** (`genome init --profile …`):
 
 | Profile | Modules |
@@ -230,7 +232,8 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | kinds | `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
 | blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
 | index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `graph install\|update\|check-update\|status\|rollup` `place "<text>"` `atlas [--path P] [--depth N]` |
-| runtime (opt-in) | `guard --json` `guard install --host H [--apply]` `mcp` `serve` `hooks install [--apply]` |
+| runtime (opt-in) | `guard --json [--enforce]` `guard install --host H [--apply]` `mcp` (11 read-only tools) `serve` `hooks install [--apply]` |
+| layout, learn (opt-in) | `layout allow\|list\|check` `skill-link` `learn-queue submit\|list\|validate\|approve\|reject\|prune\|tiers\|receipts` |
 | federation | `card` `federate` `ask --all` `resolve repo:<n>#<class>` `verify <doc> --reviewed` `upgrade [--apply]` `migrate` |
 | outline | `outline` `outline-check` |
 | estate | `installs list\|verify\|register\|unregister\|scan\|relocate [--dry-run]\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |

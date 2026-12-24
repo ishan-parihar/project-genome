@@ -24,6 +24,8 @@ profile — a repo opts in when it wants the runtime surface.
 
 ```
 genome guard --json        # read one tool-call JSON on stdin, print one decision
+genome guard --enforce     # same decision document; exit 2 only on SEAL or
+                           # DENY E318/E034/E031/E032/E033 (the CI/hook gate)
 genome guard install --host claude-code|codex|cursor|opencode|pi [--apply]
 ```
 
@@ -52,16 +54,30 @@ The pipeline, first match wins:
    settings and the like, single source of truth in `09_lint_checks.py`) →
    `REDIRECT` to `[guard] residue_dir` when declared, else `WARN` in warn mode
    / `DENY` in enforce mode.
-5. **Typology zone** — a `.md` whose class (read from the *incoming* content,
+5. **Managed-skill tier** — the absolute target resolves under a
+   `tier = "locked"` skill in `~/.agents/skills/skill-management/tiers.toml` →
+   unconditional `DENY` (`E034`), evaluated before repo binding: a locked skill
+   is written through its own workflow, never by an agent tool call.
+6. **Typology zone** — a `.md` whose class (read from the *incoming* content,
    falling back to disk for partial edits) lands outside its `allowed_dirs` →
    `REDIRECT` when the canonical home is unambiguous, else `DENY` (enforce) or
    `WARN` (warn). Same gate `lint_typology` uses, so guard and lint agree.
-6. **Budget pre-check** — a write that would exceed `[code_budgets]` → `WARN`
+7. **Layout topology** — the `[layout]` verdict (`layout_verdict`, the same
+   predicate `genome layout check` runs) on the repo-relative target → `DENY`
+   under `mode = "deny"`, `WARN`/`REDIRECT` under `mode = "warn"`. No `[layout]`
+   table → the step does not exist.
+8. **Budget pre-check** — a write that would exceed `[code_budgets]` → `WARN`
    (`W030`). Advisory only; the lint still owns the verdict.
-7. Default → `ALLOW`.
+9. Default → `ALLOW`.
 
 `[guard] mode = "warn"` is the **default**; `"enforce"` turns the advisory
-decisions into `DENY`. Every non-ALLOW decision is appended to an offline
+decisions into `DENY`. `--enforce` is a different, narrower thing: the decision
+document on stdout is identical either way, and the flag only changes the exit
+code — 2 iff the decision is `SEAL`, or `DENY` carrying `E318`, `E034`, or a
+`[layout] mode="deny"` code (`E031`/`E032`/`E033`). Residue DENY, WARN,
+REDIRECT and silent-ALLOW internal errors still exit 0, so a hook installer
+must not assume `--enforce` parity with `mode = "enforce"`. Every non-ALLOW
+decision is appended to an offline
 JSONL queue at `$XDG_CACHE_HOME/genome/guard-queue/<repo-id>/decisions.jsonl`
 (24 h TTL, dedup on decision+reason+path, capped). The queue is a review
 surface — nothing reads it back into the repo, and X-class findings are
@@ -79,7 +95,7 @@ host config.
 ## `genome mcp`
 
 Newline-delimited JSON-RPC 2.0 over stdio — the transport MCP hosts already
-speak. Seven read-only/plan-only tools:
+speak. Eleven read-only/plan-only tools:
 
 | tool | returns |
 |---|---|
@@ -90,6 +106,10 @@ speak. Seven read-only/plan-only tools:
 | `genome_card` | the repo's federation card |
 | `genome_index_status` | `.genome/index.db` presence, size, row counts (sqlite `mode=ro`) |
 | `genome_guard_decide` | the guard verdict for one tool-call payload (`{tool_call: {...}}`, a bare payload is accepted too) |
+| `genome_wake` | the orientation document (`wake --json` fields + worklog tail), 16 KB cap |
+| `genome_ask` | a question → pointer hits `{score, path, start, end, heading}` — no bodies, 32 KB cap |
+| `genome_context` | a question or path → budget-packed section text, 24 KB text cap |
+| `genome_place` | text or a file name → candidate kinds/entities/edges, or a directory placement |
 
 Errors are data — `{"error": {"code", "message"}}` inside the tool result, or a
 JSON-RPC error object — never a traceback on the wire.

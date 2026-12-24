@@ -28,29 +28,34 @@ renamed here without the config is **E654**, which is how the two stay honest.
 | `integrity` | E6xx/W6xx/I6xx | the app, its docs, its dirs |
 | `objective` | OB001–OB009 | schema_version-3 `OB-*` objective records — opt-in only |
 | `dept` | PR001–PR007 | schema_version-3 `PR-*` process records — opt-in only |
+| `layout` | E031–E033/E035, W031 | declared-directory topology (`[layout]` opt-in); E034 is guard-only |
+| `learn` | W032, E036 | skill-debt gate + learn queue (`[skills]` opt-in) |
 
 `core` always runs: it is what makes a repo a genome rather than a folder with a
 `genome.toml` in it. `objective` and `dept` are schema_version-3 opt-ins — a repo
 opts in by BOTH `schema_version = 3` and the module name in `[genome] modules`, and
-a version-2 repo sees zero v3 findings (`references/v3.md`).
+a version-2 repo sees zero v3 findings (`references/v3.md`). `layout` and `learn`
+are presence-gated opt-ins: a `[layout]` or `[skills]` table in `genome.toml`
+turns them on, and no init profile writes either table.
 
 Outside the module gate, `run_lint` always adds the unconditional layer when its
 config declares it: kinds (E5xx/W5xx) and doc-drift (W4xx) when `[kinds]`/`covers`
 exist, `[typology]` document classes (E601–E606/W603–W606), `[code_budgets]`
 polyglot source caps (E030/W030), and the sensitive-file check (E310).
 
-## The runtime surface (wave 3)
+## The runtime surface
 
-Three more `src/` parts are not lint modules — they are surfaces a host calls
-*while an agent works*, all opt-in via `[genome] modules` (`guard`, `daemon`)
-or a subcommand (`graph`):
+Five more `src/` parts are not lint modules — they are surfaces a host calls
+*while an agent works*, all opt-in via `[genome] modules` (`guard`, `daemon`),
+a subcommand (`graph`), or a presence-gated config table (`layout`, `learn`):
 
 - `src/16g_guard.py` — `genome guard`: the stateless PreToolUse pipeline. One
-  tool-call JSON on stdin, one decision document on stdout, exit 0 always.
-  Steps 2–6 reuse the lint's own constants (`SENSITIVE_*`, the `E316` residue
-  list, `_doc_class`, `_code_budget_cfg`), so a guard verdict and the lint
-  verdict cannot disagree about what a path is.
-- `src/16h_daemon.py` — `genome mcp` (JSON-RPC stdio, seven read-only tools),
+  tool-call JSON on stdin, one decision document on stdout, exit 0 always
+  (`--enforce` narrows the exit-2 set to SEAL and DENY E318/E034/E031–E033).
+  Steps 2–7 reuse the lint's own constants (`SENSITIVE_*`, the `E316` residue
+  list, `_doc_class`, `_code_budget_cfg`, `layout_verdict`), so a guard verdict
+  and the lint verdict cannot disagree about what a path is.
+- `src/16h_daemon.py` — `genome mcp` (JSON-RPC stdio, eleven read-only tools),
   `genome serve` (loopback HTTP: `/health`, `/mcp`, `/events`), and
   `genome hooks install` (post-commit/post-checkout index refresh, dry-run by
   default). The daemon opens `.genome/index.db` `mode=ro` and writes nothing
@@ -62,8 +67,18 @@ or a subcommand (`graph`):
   gap-fill extractors that emit `graph-patch.json` in graph.json's own
   node-link shape for `.mq4/.mq5`, `.ipynb`, `.tex`, `Dockerfile`, `.csv` and
   Markdown wikilinks/frontmatter.
+- `src/18g_layout.py` — `genome layout allow|list|check` plus `layout_verdict`,
+  the `[layout]`-gated topology predicate the guard's step 7 shares: declared
+  dirs, allow-globs, and `mode = "warn"|"deny"`.
+- `src/18h_learn.py` — the `[skills]` opt-in: a zero-LLM skill-debt gate
+  (W032 warn / E036 error over commit and file-count budgets), `genome
+  skill-link` anchoring `docs/skills/LEDGER.jsonl`, and `genome learn-queue`
+  (submit/list/validate/approve/reject/prune/tiers/receipts) staging proposals
+  a human approves — nothing self-applies, and `tiers` only writes
+  `~/.agents/skills/skill-management/tiers.toml` under `--write`.
 
-`references/runtime.md` is the operator-facing manual for all three.
+`references/runtime.md` is the operator-facing manual for the first three;
+`references/lint-rules.md` owns the wave-5 codes (E031–E036, W031–W032).
 
 ## Build
 
@@ -149,7 +164,9 @@ that must not stop to fix things.
 | `ask <question>` | retrieve an answer without reading the tree |
 | `doctor` | health: tracked size, records, unmet roles |
 | `kb lint` | the estate: every registered repo, its own CLI's own rules |
-| `guard --json` / `guard install --host H [--apply]` | the PreToolUse decision pipeline and its dry-run host adapters |
+| `guard --json [--enforce]` / `guard install --host H [--apply]` | the PreToolUse decision pipeline and its dry-run host adapters |
+| `layout allow\|list\|check` | the `[layout]` topology surface (`[layout]`-gated) |
+| `skill-link` / `learn-queue submit\|list\|validate\|approve\|reject\|prune\|tiers\|receipts` | the `[skills]` learn queue (`[skills]`-gated) |
 | `mcp` / `serve` / `hooks install [--apply]` | the daemon surfaces: JSON-RPC stdio, loopback HTTP, git-hook index refresh |
 | `graph install\|update\|check-update\|status\|rollup` | the cache-strict Graphify wrapper and gap-fill extractors |
 
