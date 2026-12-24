@@ -290,6 +290,23 @@ def ask_rank(cfg: Cfg, question: str, k: int = 6, *, include_archive: bool = Fal
     return scored[:k]
 
 
+def _context_repo_file(cfg: Cfg, rel: str) -> Path | None:
+    """Resolve a caller-supplied path inside the repo, or None when it is
+    absolute or escapes `cfg.root`. `cfg.root / "/etc/passwd"` used to discard
+    the root entirely (Path division semantics) and `..` segments were left
+    for the OS to resolve, so containment is checked on the RESOLVED path —
+    which also follows a symlinked in-repo file back out of the tree."""
+    p = Path(str(rel))
+    if p.is_absolute():
+        return None
+    try:
+        rp = (cfg.root / p).resolve()
+        root = cfg.root.resolve()
+    except OSError:
+        return None
+    return rp if rp.is_relative_to(root) else None
+
+
 def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
     """The `context` document: ranked sections packed under a byte budget.
 
@@ -322,14 +339,18 @@ def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
     for_tab = cfg.get("core", "context_for", {}) or {}
     for_pats = for_tab.get(for_name) or [] if for_name else []
     hits, ents = [], []
+    file_mode = False
     if path and ":" in path:
         # a named range: pack exactly those lines and nothing else. The reader already
         # knows what they want, so any ranking here is a second opinion they did not ask
         # for — and a retrieval that ignored the range was the defect before this branch.
         fp, _, rng = path.partition(":")
-        f = cfg.root / fp
+        f = _context_repo_file(cfg, fp)
+        if f is None:
+            die(f"context: {fp} is outside this repo")
         if not f.is_file():
             die(f"context: {fp} is not a file in this repo")
+        file_mode = True
         a = b = None
         if rng:
             try:
@@ -343,13 +364,17 @@ def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
         b = min(b, len(lines))
         head = next((f"{fp}: " + ln.lstrip("# ").strip() for ln in lines[a - 1:a] if ln), f"{fp}")
         hits = [(1.0, f, head, a, b, chr(10).join(lines[a - 1:b]))]
-    elif path and (cfg.root / path).is_file():
-        # a known file: pack ITS sections in file order, heading-first, not a retrieval of
-        # the repo. One score (1.0) for all of them, because nothing was ranked relative
-        # to anything else: the file order already knows what comes before what.
-        f = cfg.root / path
-        hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:int(_arg(args, "k", 6) or 6)]
-    else:
+    elif path:
+        f = _context_repo_file(cfg, path)
+        if f is None:
+            die(f"context: {path} is outside this repo")
+        if f.is_file():
+            file_mode = True
+            # a known file: pack ITS sections in file order, heading-first, not a retrieval of
+            # the repo. One score (1.0) for all of them, because nothing was ranked relative
+            # to anything else: the file order already knows what comes before what.
+            hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:int(_arg(args, "k", 6) or 6)]
+    if not file_mode:
         inc_arch = bool(_arg(args, "include_archive", False))
         k = int(_arg(args, "k", 6) or 6)
         idx = bool(_arg(args, "index", False)) or bool(_arg(args, "_index", False)) \

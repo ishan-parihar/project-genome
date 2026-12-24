@@ -914,8 +914,11 @@ def cmd_layout(args) -> None:
 
 def _layout_allow(cfg: Cfg, args) -> None:
     path = _norm_rel(str(getattr(args, "path", "") or ""))
-    if not path or path == ".." or path.startswith("../") or path.startswith("/"):
-        die("layout allow needs a repo-relative path (posix, no leading ./ or ..)", ERR)
+    # `..` is rejected as a SEGMENT anywhere (`foo/../bar` escapes just as
+    # surely as `../bar`); _norm_rel strips leading `./` and `/` but never
+    # collapses dotdot, so the check must see every segment.
+    if not path or ".." in path.split("/") or path.startswith("/"):
+        die("layout allow needs a repo-relative path (posix, no `..` segments, no leading /)", ERR)
     kind = str(getattr(args, "kind", "") or "")
     if kind not in _ALLOW_KINDS:
         die(f"layout allow --kind must be one of {', '.join(_ALLOW_KINDS)}", ERR)
@@ -1028,17 +1031,40 @@ def _layout_check(cfg: Cfg, args) -> None:
 # unparsable file no-ops: the guard never fails on absent telemetry.
 
 def _guard_skill_tier_path() -> Path:
+    # GENOME_TIERS_PATH mirrors the override `genome learn-queue` honors
+    # (src/18h_learn.py::_tiers_path), so guard and learn-queue always read the
+    # same file — including under test redirection.
+    env = os.environ.get("GENOME_TIERS_PATH")
+    if env:
+        return Path(env)
     return Path.home() / ".agents" / "skills" / "skill-management" / "tiers.toml"
+
+
+def tiers_toml_status() -> tuple[str, str]:
+    """("missing"|"ok"|"corrupt", detail) for the tiers.toml the guard reads.
+    Missing is normal (step 5 no-ops); corrupt silently disables every E034
+    locked-skill denial because the guard's never-fail contract turns a parse
+    failure into ALLOW — `genome doctor` is where that degradation surfaces."""
+    try:
+        tpath = _guard_skill_tier_path()
+        if not tpath.exists():
+            return ("missing", "")
+        if not tpath.is_file():
+            return ("corrupt", f"{tpath} is not a regular file")
+        layout_load_toml(tpath)
+    except Exception as e:
+        return ("corrupt", f"{tpath}: {e}")
+    return ("ok", "")
 
 
 def _locked_skill_roots() -> list[tuple[str, Path]]:
     """[(skill_name, install_root)] for every tier="locked" entry, or [] —
     missing/unparsable tiers.toml yields [] (step 5 no-ops)."""
+    status, _detail = tiers_toml_status()
+    if status != "ok":
+        return []
     try:
-        tpath = _guard_skill_tier_path()
-        if not tpath.is_file():
-            return []
-        doc = layout_load_toml(tpath)
+        doc = layout_load_toml(_guard_skill_tier_path())
     except Exception:
         return []
     skills = doc.get("skills")
@@ -1056,22 +1082,28 @@ def _locked_skill_roots() -> list[tuple[str, Path]]:
             # `root`/`path` key wins when the generator records a non-default
             # install location (skill-sync layouts differ per host).
             home = ent.get("root") or ent.get("path")
-            root = Path(str(home)).expanduser() if home else \
-                Path.home() / ".agents" / "skills" / str(name)
+            if home:
+                root = Path(str(home)).expanduser()
+            else:
+                sroot = os.environ.get("GENOME_SKILLS_ROOT")
+                base = Path(sroot) if sroot else Path.home() / ".agents" / "skills"
+                root = base / str(name)
             out.append((str(name), root))
     return out
 
 
-def skill_tier_verdict(raw_path) -> dict | None:
+def skill_tier_verdict(raw_path, base=None) -> dict | None:
     """The E034 decision for a write target, or None. `raw_path` may be
-    relative (resolved against cwd) — callers pass the guard's raw target so
-    the check runs before repo binding, on absolute paths only."""
+    relative — resolved against `base` (the caller's repo root / cwd hint)
+    when given, else the process cwd — so the guard's `_guard_rel` and this
+    check resolve against the exact same root."""
     locked = _locked_skill_roots()
     if not locked:
         return None
     p = Path(str(raw_path)).expanduser()
     try:
-        rp = p.resolve() if p.is_absolute() else (Path.cwd() / p).resolve()
+        bp = Path(base) if base is not None else Path.cwd()
+        rp = p.resolve() if p.is_absolute() else (bp / p).resolve()
     except OSError:
         return None
     for name, root in locked:

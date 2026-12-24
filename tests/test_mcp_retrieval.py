@@ -257,6 +257,51 @@ class TestRetrievalTools(RetrievalMcp):
         self.assertEqual(doc["error"]["code"], "E001")
 
 
+class TestContextContainment(RetrievalMcp):
+    """F1: `genome_context --path` rejects absolute paths and `..` escapes —
+    the CLI dies non-zero, the MCP tool returns isError bad_params — while
+    in-repo FILE and FILE:START-END keep working identically."""
+
+    def setUp(self):
+        super().setUp()
+        self.populate()
+
+    def test_mcp_rejects_escape_paths(self):
+        for bad in ("/etc/passwd", "../outside.md", "docs/../../etc/passwd",
+                    "/etc/passwd:1-2", "docs/../../../etc/passwd:1-2"):
+            res, doc = self.call("genome_context", {"path": bad})
+            self.assertTrue(res["isError"], bad)
+            self.assertIn(doc["error"]["code"],
+                          ("bad_params", "tool_failed"), bad)
+
+    def test_mcp_rejects_symlink_escape(self):
+        outside = Path(tempfile.mkdtemp(prefix="genome-out-"))
+        self.addCleanup(lambda: shutil.rmtree(outside, True))
+        (outside / "secret.md").write_text("# secret\n")
+        (self.repo / "link.md").symlink_to(outside / "secret.md")
+        res, doc = self.call("genome_context", {"path": "link.md"})
+        self.assertTrue(res["isError"], doc)
+
+    def test_cli_rejects_escape_paths(self):
+        for bad in ("/etc/passwd", "../outside.md"):
+            r = self.cli("context", "--path", bad)
+            self.assertNotEqual(r.returncode, 0, bad)
+            self.assertIn("outside this repo", r.stderr)
+
+    def test_in_repo_paths_still_work(self):
+        res, doc = self.call("genome_context",
+                             {"path": "docs/ARCHITECTURE.md:3-8"})
+        self.assertFalse(res["isError"], doc)
+        self.assertEqual(len(doc["hits"]), 1)
+        self.assertEqual((doc["hits"][0]["start"], doc["hits"][0]["end"]),
+                         (3, 8))
+        res, doc = self.call("genome_context", {"path": "README.md"})
+        self.assertFalse(res["isError"], doc)
+        self.assertTrue(doc["hits"])
+        r = self.cli("context", "--path", "README.md")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class TestTelemetry(RetrievalMcp):
     def setUp(self):
         super().setUp()

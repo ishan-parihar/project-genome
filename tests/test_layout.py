@@ -18,6 +18,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -287,6 +288,18 @@ class LayoutCmd(IsolatedCache):
         self.assertNotEqual(r.returncode, 0)
         self.assertEqual(cfg.read_bytes(), before)
 
+    def test_allow_rejects_dotdot_segments(self):
+        # F8: `..` is rejected as a SEGMENT anywhere, not only as a prefix.
+        for p in ("foo/../bar.py", "a/b/../c.py", "..", "../x.py", "x/..",
+                  "x/./../y"):
+            r = _run(self.repo, "layout", "allow", p, "--kind", "dir",
+                     "--reason", "x", env=self.env)
+            self.assertNotEqual(r.returncode, 0, p)
+        # a legitimate nested path still works
+        r = _run(self.repo, "layout", "allow", "docs/sub/dir", "--kind", "dir",
+                 "--reason", "x", "--json", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_allow_dry_run_writes_nothing(self):
         before = (self.repo / "genome.toml").read_bytes()
         r = _run(self.repo, "layout", "allow", "stray.py", "--kind", "dir",
@@ -390,6 +403,186 @@ class GuardEnforce(IsolatedCache):
         (skills / "skill-management" / "tiers.toml").unlink()
         rc3, doc3 = _guard(self.repo, payload, self.env, "--enforce")
         self.assertNotEqual(doc3.get("code"), "E034")
+
+
+class GuardShellTargets(IsolatedCache):
+    """F2: `command` payloads contribute the obvious shell write targets
+    (`>`, `>>`, `>|`, `&>`, `&>>`, `tee [-a]`) to the path pipeline — and
+    benign commands extract nothing."""
+
+    def setUp(self):
+        super().setUp()
+        _layout_cfg(self, extra=LAYOUT_PY + 'mode = "deny"\n')
+
+    def _bash(self, command: str, cwd: str | None = None) -> dict:
+        return {"tool_name": "Bash",
+                "tool_input": {"command": command},
+                "cwd": cwd or str(self.repo)}
+
+    def test_redirect_into_denied_dir(self):
+        rc, doc = _guard(self.repo, self._bash("echo x > weird/x.py"),
+                         self.env, "--enforce")
+        self.assertEqual(rc, 2, doc)
+        self.assertEqual(doc["decision"], "DENY")
+        self.assertEqual(doc["code"], "E031")
+
+    def test_redirect_variants_and_tee(self):
+        for cmd in ("echo x >> weird/x.py", "echo x >| weird/x.py",
+                    "echo x &> weird/x.py", "echo x | tee weird/x.py",
+                    "echo x | sudo tee -a weird/x.py",
+                    'echo x > "weird/x.py"'):
+            rc, doc = _guard(self.repo, self._bash(cmd), self.env, "--enforce")
+            self.assertEqual(doc.get("code"), "E031", (cmd, doc))
+            self.assertEqual(rc, 2, (cmd, doc))
+
+    def test_benign_commands_extract_nothing(self):
+        for cmd in ("ls -la", "git status", "echo hi", "cat foo > /dev/null",
+                    "echo x >&2", "make test 2>&1 | tee /dev/null",
+                    "echo x > $OUT", "ls > *.log", "(( a >= b )) && echo ok",
+                    "cat <<'EOF'\nfoo > bar\nEOF"):
+            rc, doc = _guard(self.repo, self._bash(cmd), self.env, "--enforce")
+            self.assertNotEqual(doc.get("code"), "E031", (cmd, doc))
+            self.assertEqual(rc, 0, (cmd, doc))
+
+    def test_heredoc_body_is_data_not_redirects(self):
+        # the `>` inside the heredoc body must not become a target; only
+        # `notes.md` (a doc ext, allowed at root) is written -> ALLOW
+        cmd = "cat > notes.md <<'EOF'\nfoo > bar\nbaz >> qux\nEOF\necho done"
+        rc, doc = _guard(self.repo, self._bash(cmd), self.env, "--enforce")
+        self.assertEqual(doc["decision"], "ALLOW", doc)
+        self.assertEqual(rc, 0, doc)
+
+    def test_relative_target_resolves_against_cwd_hint(self):
+        # `cd`-style: the harness cwd points into a subdir, so `> x.py` lands
+        # under it — a denied nested dir still denies.
+        sub = self.repo / "weird"
+        sub.mkdir()
+        rc, doc = _guard(self.repo, self._bash("echo x > x.py", cwd=str(sub)),
+                         self.env, "--enforce")
+        self.assertEqual(doc.get("code"), "E031", doc)
+        self.assertEqual(rc, 2, doc)
+
+
+class GuardNoRepoTier(IsolatedCache):
+    """F3: a tier=locked managed skill denies E034 even with NO genome.toml
+    upward — tiers.toml is host state, not repo state."""
+
+    def _tiers(self) -> Path:
+        skills = self.home / ".agents" / "skills"
+        (skills / "skill-management").mkdir(parents=True)
+        (skills / "locked-one").mkdir(parents=True)
+        tpath = skills / "skill-management" / "tiers.toml"
+        tpath.write_text(
+            '[defaults]\ntier = "mutable"\n\n'
+            '[skills."locked-one"]\ntier = "locked"\n')
+        return skills
+
+    def test_locked_skill_denies_outside_any_repo(self):
+        skills = self._tiers()
+        plain = Path(tempfile.mkdtemp(prefix="genome-plain-"))
+        self.addCleanup(lambda: shutil.rmtree(plain, True))
+        payload = {"tool_name": "Write",
+                   "tool_input": {"file_path": str(skills / "locked-one" / "SKILL.md"),
+                                  "content": "x"},
+                   "cwd": str(plain)}
+        rc, doc = _guard(plain, payload, self.env, "--enforce")
+        self.assertEqual(rc, 2, doc)
+        self.assertEqual(doc["decision"], "DENY")
+        self.assertEqual(doc["code"], "E034")
+        # mutable/absent target outside any repo still ALLOWs (never-fail)
+        payload["tool_input"]["file_path"] = str(skills / "free-one" / "SKILL.md")
+        rc2, doc2 = _guard(plain, payload, self.env, "--enforce")
+        self.assertEqual(rc2, 0, doc2)
+        self.assertNotEqual(doc2.get("code"), "E034")
+
+    def test_relative_target_resolves_against_cwd_hint(self):
+        # F3+F11: with no repo, a RELATIVE target resolves against the harness
+        # cwd hint — `locked-one/SKILL.md` under the skills root denies.
+        skills = self._tiers()
+        plain = Path(tempfile.mkdtemp(prefix="genome-plain-"))
+        self.addCleanup(lambda: shutil.rmtree(plain, True))
+        payload = {"tool_name": "Write",
+                   "tool_input": {"file_path": "locked-one/SKILL.md",
+                                  "content": "x"},
+                   "cwd": str(skills)}
+        rc, doc = _guard(plain, payload, self.env, "--enforce")
+        self.assertEqual(rc, 2, doc)
+        self.assertEqual(doc["code"], "E034")
+
+
+class GuardTiersStatus(IsolatedCache):
+    """F4: corrupt tiers.toml warns in `genome doctor` while the guard keeps
+    its never-fail contract (missing = silent no-op, corrupt = ALLOW + warn)."""
+
+    def _write_tiers(self, text: str) -> Path:
+        tdir = self.home / ".agents" / "skills" / "skill-management"
+        tdir.mkdir(parents=True, exist_ok=True)
+        tpath = tdir / "tiers.toml"
+        tpath.write_text(text)
+        return tpath
+
+    def test_corrupt_tiers_warns_doctor_guard_allows(self):
+        _layout_cfg(self, extra="", modules=("core",))
+        self._write_tiers("this is = not = toml = [[[\n")
+        r = _run(self.repo, "doctor", "--json", env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("tiers.toml is corrupt", json.dumps(_doc(r)))
+        # the guard never crashes on it — decision stays ALLOW
+        rc, doc = _guard(self.repo, _payload(str(self.repo / "x.py")),
+                         self.env, "--enforce")
+        self.assertEqual(doc["decision"], "ALLOW", doc)
+        self.assertEqual(rc, 0, doc)
+
+    def test_missing_and_valid_tiers_do_not_warn(self):
+        _layout_cfg(self, extra="", modules=("core",))
+        r = _run(self.repo, "doctor", "--json", env=self.env)
+        self.assertNotIn("tiers.toml is corrupt", json.dumps(_doc(r)))
+        self._write_tiers('[defaults]\ntier = "mutable"\n')
+        r = _run(self.repo, "doctor", "--json", env=self.env)
+        self.assertNotIn("tiers.toml is corrupt", json.dumps(_doc(r)))
+
+
+class SkillTierVerdictBase(IsolatedCache):
+    """F11: `skill_tier_verdict(raw, base=...)` resolves relative targets
+    against the caller's root — the same base `_guard_rel` uses — exercised
+    on the built module directly."""
+
+    def _module(self):
+        loader = importlib.machinery.SourceFileLoader("genome_w5b", str(GENOME))
+        spec = importlib.util.spec_from_loader("genome_w5b", loader)
+        mod = importlib.util.module_from_spec(spec)
+        loader.exec_module(mod)
+        return mod
+
+    def test_base_param_resolution(self):
+        mod = self._module()
+        skills = self.home / ".agents" / "skills"
+        (skills / "skill-management").mkdir(parents=True)
+        (skills / "locked-one").mkdir(parents=True)
+        tiers = skills / "skill-management" / "tiers.toml"
+        tiers.write_text('[skills."locked-one"]\ntier = "locked"\n')
+        saved = {k: os.environ.get(k) for k in
+                 ("GENOME_TIERS_PATH", "GENOME_SKILLS_ROOT")}
+        os.environ["GENOME_TIERS_PATH"] = str(tiers)
+        os.environ["GENOME_SKILLS_ROOT"] = str(skills)
+        try:
+            hit = mod.skill_tier_verdict("SKILL.md",
+                                         base=skills / "locked-one")
+            self.assertIsNotNone(hit)
+            self.assertEqual(hit["code"], "E034")
+            # same relative name under a different base does not match
+            (skills / "free-one").mkdir()
+            self.assertIsNone(mod.skill_tier_verdict(
+                "SKILL.md", base=skills / "free-one"))
+            # absolute paths ignore base entirely
+            self.assertIsNotNone(mod.skill_tier_verdict(
+                str(skills / "locked-one" / "SKILL.md"), base=self.repo))
+        finally:
+            for k, v in saved.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
 
 
 class DoctorTelemetry(IsolatedCache):

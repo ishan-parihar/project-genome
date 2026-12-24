@@ -83,6 +83,16 @@ JSONL queue at `$XDG_CACHE_HOME/genome/guard-queue/<repo-id>/decisions.jsonl`
 surface — nothing reads it back into the repo, and X-class findings are
 recorded, never auto-applied.
 
+**Scope limit — shell write extraction is deliberately conservative.** Path
+keys (`file_path`, `path`, …) are checked directly, and `command` payloads
+contribute only the obvious write targets: `>`, `>>`, `>|`, `&>`, `&>>`
+redirections and `tee [-a]` operands — quoted or bare, `~/` expanded, `/dev/*`
+and anything not statically resolvable (variables, globs, substitutions, fd
+duplication, here-doc bodies) skipped. Writes a command performs *indirectly* —
+`cp`/`mv` destinations, writes inside a script, `eval`, computed redirects —
+are **out of scope** of this static pre-tool inspection; the lint codes and
+review remain the backstop.
+
 ### `genome guard install`
 
 Prints the host adapter plan by default — **dry-run, zero writes**. `--apply`

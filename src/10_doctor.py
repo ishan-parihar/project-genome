@@ -402,6 +402,17 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
     if silent:
         info.append(f"guard pipeline: {silent} silent_allow row(s) in the last 24h — "
                     f"decisions may be silently permissive (guard internal errors)")
+    # A corrupt tiers.toml silently disables every E034 locked-skill denial —
+    # the guard's never-fail contract turns a parse failure into ALLOW, so the
+    # degradation must be visible here. A missing file is normal (step 5
+    # no-ops); only "corrupt" warns.
+    try:
+        _tstatus, _tdetail = tiers_toml_status()
+        if _tstatus == "corrupt":
+            info.append(f"guard tiers.toml is corrupt ({_tdetail}) — E034 "
+                        "locked-skill protection is OFF until it parses again")
+    except Exception:
+        pass
     idx = index_path(cfg)
     if idx.exists():
         # The index is a cache that refresh_index rebuilds on the next indexed command, so a

@@ -308,12 +308,16 @@ def _mcp_context(cfg: Cfg, args: dict) -> dict:
     if err:
         return _tool_error("bad_params", err)
     path = p.strip() if has_p else ""
+    fpath = None
     if path:
         fp = path.split(":", 1)[0]
-        if ":" in path and not (cfg.root / fp).is_file():
+        fpath = _context_repo_file(cfg, fp)
+        if fpath is None:
+            return _tool_error("bad_params", f"{fp} is outside this repo")
+        if ":" in path and not fpath.is_file():
             return _tool_error("bad_params", f"{fp} is not a file in this repo")
     range_mode = ":" in path
-    file_mode = bool(path) and not range_mode and (cfg.root / path).is_file()
+    file_mode = bool(path) and not range_mode and fpath is not None and fpath.is_file()
     need_index = not (range_mode or file_mode)
     query = q.strip() if has_q else ""
     if need_index and _mcp_index_con(cfg) is None:

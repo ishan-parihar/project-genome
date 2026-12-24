@@ -188,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.25-2"
+VERSION = "2026.12.25-3"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -2460,6 +2460,23 @@ def ask_rank(cfg: Cfg, question: str, k: int = 6, *, include_archive: bool = Fal
     return scored[:k]
 
 
+def _context_repo_file(cfg: Cfg, rel: str) -> Path | None:
+    """Resolve a caller-supplied path inside the repo, or None when it is
+    absolute or escapes `cfg.root`. `cfg.root / "/etc/passwd"` used to discard
+    the root entirely (Path division semantics) and `..` segments were left
+    for the OS to resolve, so containment is checked on the RESOLVED path —
+    which also follows a symlinked in-repo file back out of the tree."""
+    p = Path(str(rel))
+    if p.is_absolute():
+        return None
+    try:
+        rp = (cfg.root / p).resolve()
+        root = cfg.root.resolve()
+    except OSError:
+        return None
+    return rp if rp.is_relative_to(root) else None
+
+
 def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
     """The `context` document: ranked sections packed under a byte budget.
 
@@ -2492,14 +2509,18 @@ def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
     for_tab = cfg.get("core", "context_for", {}) or {}
     for_pats = for_tab.get(for_name) or [] if for_name else []
     hits, ents = [], []
+    file_mode = False
     if path and ":" in path:
         # a named range: pack exactly those lines and nothing else. The reader already
         # knows what they want, so any ranking here is a second opinion they did not ask
         # for — and a retrieval that ignored the range was the defect before this branch.
         fp, _, rng = path.partition(":")
-        f = cfg.root / fp
+        f = _context_repo_file(cfg, fp)
+        if f is None:
+            die(f"context: {fp} is outside this repo")
         if not f.is_file():
             die(f"context: {fp} is not a file in this repo")
+        file_mode = True
         a = b = None
         if rng:
             try:
@@ -2513,13 +2534,17 @@ def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
         b = min(b, len(lines))
         head = next((f"{fp}: " + ln.lstrip("# ").strip() for ln in lines[a - 1:a] if ln), f"{fp}")
         hits = [(1.0, f, head, a, b, chr(10).join(lines[a - 1:b]))]
-    elif path and (cfg.root / path).is_file():
-        # a known file: pack ITS sections in file order, heading-first, not a retrieval of
-        # the repo. One score (1.0) for all of them, because nothing was ranked relative
-        # to anything else: the file order already knows what comes before what.
-        f = cfg.root / path
-        hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:int(_arg(args, "k", 6) or 6)]
-    else:
+    elif path:
+        f = _context_repo_file(cfg, path)
+        if f is None:
+            die(f"context: {path} is outside this repo")
+        if f.is_file():
+            file_mode = True
+            # a known file: pack ITS sections in file order, heading-first, not a retrieval of
+            # the repo. One score (1.0) for all of them, because nothing was ranked relative
+            # to anything else: the file order already knows what comes before what.
+            hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:int(_arg(args, "k", 6) or 6)]
+    if not file_mode:
         inc_arch = bool(_arg(args, "include_archive", False))
         k = int(_arg(args, "k", 6) or 6)
         idx = bool(_arg(args, "index", False)) or bool(_arg(args, "_index", False)) \
@@ -5581,6 +5606,17 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
     if silent:
         info.append(f"guard pipeline: {silent} silent_allow row(s) in the last 24h — "
                     f"decisions may be silently permissive (guard internal errors)")
+    # A corrupt tiers.toml silently disables every E034 locked-skill denial —
+    # the guard's never-fail contract turns a parse failure into ALLOW, so the
+    # degradation must be visible here. A missing file is normal (step 5
+    # no-ops); only "corrupt" warns.
+    try:
+        _tstatus, _tdetail = tiers_toml_status()
+        if _tstatus == "corrupt":
+            info.append(f"guard tiers.toml is corrupt ({_tdetail}) — E034 "
+                        "locked-skill protection is OFF until it parses again")
+    except Exception:
+        pass
     idx = index_path(cfg)
     if idx.exists():
         # The index is a cache that refresh_index rebuilds on the next indexed command, so a
@@ -10354,6 +10390,170 @@ def _guard_mode(cfg: Cfg) -> str:
     return m if m in GUARD_MODES else "warn"
 
 
+# ---------------------------------------------------------------- shell write targets
+#
+# A Bash-style tool call carries its write target inside `command`, not under a
+# path key, so `_guard_extract` also pulls the OBVIOUS cases out of the command
+# string: `>`, `>>`, `>|`, `&>`, `&>>` redirections and `tee [-a] FILE`
+# operands — quoted or bare, `~/` expanded later by Path.expanduser, `/dev/*`
+# skipped, and anything the shell would expand at run time (variables, globs,
+# command/process substitution, fd duplication `>&2`, here-doc bodies,
+# `[[ ]]`/`(( ))` comparisons) skipped rather than guessed. Everything else a
+# shell can do — `cp`/`mv` destinations, writes inside a script, `eval`,
+# indirect redirects — is OUT OF SCOPE of this static pre-tool inspection; the
+# lint codes and human review remain the backstop (see references/runtime.md).
+
+_GUARD_CMD_PREFIXES = ("sudo", "doas", "env", "nice", "ionice", "time",
+                       "command", "builtin", "nohup", "stdbuf")
+
+
+def _guard_scrub_shell(cmd: str) -> str:
+    """Blank the spans where a `>` is NOT a redirect: `[[ ... ]]` and `(( ... ))`
+    comparisons/arithmetic, and here-document bodies (whose lines are data, not
+    commands). Length-preserving so positions stay meaningful."""
+    cmd = re.sub(r"\[\[.*?\]\]", lambda m: " " * len(m.group(0)), cmd, flags=re.S)
+    cmd = re.sub(r"\(\(.*?\)\)", lambda m: " " * len(m.group(0)), cmd, flags=re.S)
+    lines = cmd.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        delims = re.findall(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
+        i += 1
+        for _q, d in delims:
+            while i < len(lines):
+                cur = lines[i]
+                i += 1
+                if cur.strip() == d:
+                    break
+                out.append("")
+    return "\n".join(out)
+
+
+def _guard_shell_target_ok(t: str) -> bool:
+    t = t.strip()
+    if not t or t == "-" or t.startswith(("&", "(", "<")):
+        return False
+    if t == "/dev/null" or t.startswith("/dev/"):
+        return False
+    # anything the shell expands at run time is not a static path
+    if any(c in t for c in "$`*?[]{}"):
+        return False
+    return True
+
+
+def _guard_redir_target(cmd: str, i: int) -> tuple[str, int] | None:
+    """(target, next_index) when cmd[i] == '>' opens a file redirect, else None.
+    `>&`-style fd duplication, `>=` comparisons and targets that cannot be
+    resolved statically are skipped, never guessed."""
+    n = len(cmd)
+    j = i + 1
+    if j < n and cmd[j] == "=":
+        return None                       # `>=` — a comparison, not a redirect
+    while j < n and cmd[j] in ">|":
+        j += 1
+    k = j
+    while k < n and cmd[k] in " \t":
+        k += 1
+    if k >= n or cmd[k] in "\n;|&":
+        return None
+    if cmd[k] in "'\"":
+        q = cmd[k]
+        e = cmd.find(q, k + 1)
+        if e < 0:
+            return None
+        tgt, k = cmd[k + 1:e], e + 1
+    else:
+        e = k
+        while e < n and cmd[e] not in " \t\n;|&<>()'\"`":
+            e += 1
+        tgt, k = cmd[k:e], e
+    if not _guard_shell_target_ok(tgt):
+        return None
+    return tgt, k
+
+
+def _guard_cmd_pos(cmd: str, i: int) -> bool:
+    """True when position i begins a command word: start of string, just after
+    a command separator, or just after a sudo/env-style prefix. `echo tee f`
+    is NOT a tee invocation; `| tee f` is."""
+    j = i - 1
+    while j >= 0 and cmd[j] in " \t":
+        j -= 1
+    if j < 0 or cmd[j] in ";\n|&()":
+        return True
+    e = j + 1
+    while j >= 0 and cmd[j] not in " \t\n;|&()":
+        j -= 1
+    return cmd[j + 1:e] in _GUARD_CMD_PREFIXES
+
+
+def _guard_tee_args(cmd: str, i: int, out: list[str]) -> int:
+    """Collect `tee [-a] FILE...` operands starting after the `tee` word.
+    Stops at the next command separator or redirect; returns the new index."""
+    n = len(cmd)
+    k = i
+    while k < n:
+        while k < n and cmd[k] in " \t":
+            k += 1
+        if k >= n or cmd[k] in "\n;|&<>":
+            break
+        if cmd[k] in "'\"":
+            q = cmd[k]
+            e = cmd.find(q, k + 1)
+            if e < 0:
+                break
+            tok, k = cmd[k + 1:e], e + 1
+        else:
+            e = k
+            while e < n and cmd[e] not in " \t\n;|&'\"<>":
+                e += 1
+            tok, k = cmd[k:e], e
+        if not tok:
+            break
+        if tok.startswith("-") or tok.isdigit():
+            continue                       # flags; a bare fd number is not a file
+        if _guard_shell_target_ok(tok):
+            out.append(tok)
+    return k
+
+
+def _guard_shell_writes(cmd: str) -> list[str]:
+    """Write targets a shell command string obviously performs: `>`/`>>`/`>|`/
+    `&>`/`&>>` redirections and `tee [-a] FILE` operands. Conservative — see
+    the block comment above; anything not statically resolvable is skipped."""
+    try:
+        cmd = _guard_scrub_shell(cmd)
+    except Exception:
+        return []
+    out: list[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch in "'\"":
+            j = cmd.find(ch, i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == ">":
+            hit = _guard_redir_target(cmd, i)
+            if hit is not None:
+                out.append(hit[0])
+                i = hit[1]
+                continue
+            i += 1
+            continue
+        if ch == "t" and cmd.startswith("tee", i) and _guard_cmd_pos(cmd, i) \
+                and (i + 3 >= n or cmd[i + 3] in " \t\n;|&()"):
+            i = _guard_tee_args(cmd, i + 3, out)
+            continue
+        i += 1
+    return out
+
+
 def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
     """(candidate repo-relative-or-absolute paths, content blobs, cwd hint) from a
     tool-call payload. Harnesses disagree on the envelope; the union of known key
@@ -10363,6 +10563,7 @@ def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
         ti = {}
     paths: list[str] = []
     contents: list[str] = []
+    shell_raw: list[str] = []
 
     def _walk(obj, depth=0):
         if depth > 4:
@@ -10375,8 +10576,11 @@ def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
                         paths.append(v)
                     elif kl in _GUARD_CONTENT_KEYS:
                         contents.append(v)
+                        if kl == "command" or kl.endswith("_command"):
+                            shell_raw.extend(_guard_shell_writes(v))
                     elif kl == "command" or kl.endswith("_command"):
                         contents.append(v)
+                        shell_raw.extend(_guard_shell_writes(v))
                 else:
                     _walk(v, depth + 1)
         elif isinstance(obj, list):
@@ -10389,8 +10593,31 @@ def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
         v = payload.get(k)
         if isinstance(v, str):
             paths.append(v)
+    v = payload.get("command")
+    if isinstance(v, str):
+        contents.append(v)
+        shell_raw.extend(_guard_shell_writes(v))
     cwd = payload.get("cwd") or payload.get("workdir") or ""
-    return paths, contents, str(cwd)
+    cwd = str(cwd)
+    # Shell write targets resolve against the harness's cwd hint when it is
+    # absolute — `cd sub && echo x > f` writes under sub, not the repo root.
+    base = None
+    if cwd:
+        try:
+            cp = Path(cwd).expanduser()
+            if cp.is_absolute():
+                base = cp
+        except Exception:
+            base = None
+    for t in shell_raw:
+        try:
+            p = Path(t).expanduser()
+            if base is not None and not p.is_absolute():
+                p = base / p
+            paths.append(str(p))
+        except Exception:
+            continue
+    return paths, contents, cwd
 
 
 def _guard_rel(cfg: Cfg, raw: str) -> str | None:
@@ -10592,7 +10819,7 @@ def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str], raw_path: str = 
     hit = _guard_residue(cfg, rel)
     if hit:
         return hit
-    hit = skill_tier_verdict(raw_path or rel)
+    hit = skill_tier_verdict(raw_path or rel, base=cfg.root)
     if hit:
         return hit
     hit = _guard_zone(cfg, rel, contents)
@@ -10700,7 +10927,21 @@ def guard_decide(payload: dict) -> dict:
                 if cfg is not None:
                     break
             if cfg is None:
-                out["reason"] = "no genome.toml upward — not a genome repo"
+                # Step 5 needs no repo: tiers.toml is host state, so a locked
+                # managed skill denies even with no genome.toml upward. Relative
+                # targets resolve against the harness cwd hint — the same base
+                # `_guard_extract` used for shell write targets.
+                tbase = Path(cwd_hint).expanduser() if cwd_hint else Path.cwd()
+                for raw_p in paths:
+                    hit = skill_tier_verdict(raw_p, base=tbase)
+                    if hit:
+                        out = dict(hit)
+                        out["path"] = str(raw_p)
+                        out["tool"] = str(payload.get("tool_name")
+                                          or payload.get("name") or "")
+                        break
+                if out["decision"] == "ALLOW":
+                    out["reason"] = "no genome.toml upward — not a genome repo"
             elif "guard" not in getattr(cfg, "modules", set()):
                 out["reason"] = "guard module not enabled in genome.toml"
             else:
@@ -10711,7 +10952,7 @@ def guard_decide(payload: dict) -> dict:
                     if rel is None:
                         # Step 5 runs on the ABSOLUTE path before repo binding:
                         # a locked managed skill denies even outside the repo.
-                        hit = skill_tier_verdict(raw_p)
+                        hit = skill_tier_verdict(raw_p, base=cfg.root)
                         if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
                                 GUARD_SEVERITY.get(best["decision"], 0):
                             best = dict(hit)
@@ -11187,12 +11428,16 @@ def _mcp_context(cfg: Cfg, args: dict) -> dict:
     if err:
         return _tool_error("bad_params", err)
     path = p.strip() if has_p else ""
+    fpath = None
     if path:
         fp = path.split(":", 1)[0]
-        if ":" in path and not (cfg.root / fp).is_file():
+        fpath = _context_repo_file(cfg, fp)
+        if fpath is None:
+            return _tool_error("bad_params", f"{fp} is outside this repo")
+        if ":" in path and not fpath.is_file():
             return _tool_error("bad_params", f"{fp} is not a file in this repo")
     range_mode = ":" in path
-    file_mode = bool(path) and not range_mode and (cfg.root / path).is_file()
+    file_mode = bool(path) and not range_mode and fpath is not None and fpath.is_file()
     need_index = not (range_mode or file_mode)
     query = q.strip() if has_q else ""
     if need_index and _mcp_index_con(cfg) is None:
@@ -18268,8 +18513,11 @@ def cmd_layout(args) -> None:
 
 def _layout_allow(cfg: Cfg, args) -> None:
     path = _norm_rel(str(getattr(args, "path", "") or ""))
-    if not path or path == ".." or path.startswith("../") or path.startswith("/"):
-        die("layout allow needs a repo-relative path (posix, no leading ./ or ..)", ERR)
+    # `..` is rejected as a SEGMENT anywhere (`foo/../bar` escapes just as
+    # surely as `../bar`); _norm_rel strips leading `./` and `/` but never
+    # collapses dotdot, so the check must see every segment.
+    if not path or ".." in path.split("/") or path.startswith("/"):
+        die("layout allow needs a repo-relative path (posix, no `..` segments, no leading /)", ERR)
     kind = str(getattr(args, "kind", "") or "")
     if kind not in _ALLOW_KINDS:
         die(f"layout allow --kind must be one of {', '.join(_ALLOW_KINDS)}", ERR)
@@ -18382,17 +18630,40 @@ def _layout_check(cfg: Cfg, args) -> None:
 # unparsable file no-ops: the guard never fails on absent telemetry.
 
 def _guard_skill_tier_path() -> Path:
+    # GENOME_TIERS_PATH mirrors the override `genome learn-queue` honors
+    # (src/18h_learn.py::_tiers_path), so guard and learn-queue always read the
+    # same file — including under test redirection.
+    env = os.environ.get("GENOME_TIERS_PATH")
+    if env:
+        return Path(env)
     return Path.home() / ".agents" / "skills" / "skill-management" / "tiers.toml"
+
+
+def tiers_toml_status() -> tuple[str, str]:
+    """("missing"|"ok"|"corrupt", detail) for the tiers.toml the guard reads.
+    Missing is normal (step 5 no-ops); corrupt silently disables every E034
+    locked-skill denial because the guard's never-fail contract turns a parse
+    failure into ALLOW — `genome doctor` is where that degradation surfaces."""
+    try:
+        tpath = _guard_skill_tier_path()
+        if not tpath.exists():
+            return ("missing", "")
+        if not tpath.is_file():
+            return ("corrupt", f"{tpath} is not a regular file")
+        layout_load_toml(tpath)
+    except Exception as e:
+        return ("corrupt", f"{tpath}: {e}")
+    return ("ok", "")
 
 
 def _locked_skill_roots() -> list[tuple[str, Path]]:
     """[(skill_name, install_root)] for every tier="locked" entry, or [] —
     missing/unparsable tiers.toml yields [] (step 5 no-ops)."""
+    status, _detail = tiers_toml_status()
+    if status != "ok":
+        return []
     try:
-        tpath = _guard_skill_tier_path()
-        if not tpath.is_file():
-            return []
-        doc = layout_load_toml(tpath)
+        doc = layout_load_toml(_guard_skill_tier_path())
     except Exception:
         return []
     skills = doc.get("skills")
@@ -18410,22 +18681,28 @@ def _locked_skill_roots() -> list[tuple[str, Path]]:
             # `root`/`path` key wins when the generator records a non-default
             # install location (skill-sync layouts differ per host).
             home = ent.get("root") or ent.get("path")
-            root = Path(str(home)).expanduser() if home else \
-                Path.home() / ".agents" / "skills" / str(name)
+            if home:
+                root = Path(str(home)).expanduser()
+            else:
+                sroot = os.environ.get("GENOME_SKILLS_ROOT")
+                base = Path(sroot) if sroot else Path.home() / ".agents" / "skills"
+                root = base / str(name)
             out.append((str(name), root))
     return out
 
 
-def skill_tier_verdict(raw_path) -> dict | None:
+def skill_tier_verdict(raw_path, base=None) -> dict | None:
     """The E034 decision for a write target, or None. `raw_path` may be
-    relative (resolved against cwd) — callers pass the guard's raw target so
-    the check runs before repo binding, on absolute paths only."""
+    relative — resolved against `base` (the caller's repo root / cwd hint)
+    when given, else the process cwd — so the guard's `_guard_rel` and this
+    check resolve against the exact same root."""
     locked = _locked_skill_roots()
     if not locked:
         return None
     p = Path(str(raw_path)).expanduser()
     try:
-        rp = p.resolve() if p.is_absolute() else (Path.cwd() / p).resolve()
+        bp = Path(base) if base is not None else Path.cwd()
+        rp = p.resolve() if p.is_absolute() else (bp / p).resolve()
     except OSError:
         return None
     for name, root in locked:
@@ -19070,8 +19347,27 @@ def _validate_proposal(cfg: Cfg, scfg: dict, obj: dict,
     if not evidence and not exempt:
         errors.append("needs >=1 existing --evidence path or --evidence-exempt "
                       "\"why\" (relevance gate — #66350)")
-    missing = [e for e in evidence
-               if not (cfg.root / e.split("#", 1)[0]).exists()]
+    # Evidence paths must stay inside the repo: `cfg.root / "/etc/passwd"`
+    # discards the root entirely and `..` segments resolve outside — reject
+    # absolute paths and anything whose RESOLVED path escapes cfg.root.
+    bad_ev = []
+    for e in evidence:
+        ep = e.split("#", 1)[0].strip()
+        p = Path(ep)
+        try:
+            rp = (cfg.root / p).resolve()
+            contained = (not p.is_absolute()
+                         and rp.is_relative_to(cfg.root.resolve()))
+        except OSError:
+            contained = False
+        if not contained:
+            bad_ev.append(e)
+    if bad_ev:
+        errors.append("evidence path(s) must be repo-relative and stay inside "
+                      "the repo (no absolute paths, no `..` escapes): "
+                      f"{', '.join(bad_ev[:5])}")
+    missing = [e for e in evidence if e not in bad_ev
+               and not (cfg.root / e.split("#", 1)[0]).exists()]
     if missing and not exempt:
         errors.append(f"evidence path(s) do not exist: {', '.join(missing[:5])}")
     norm["evidence"] = evidence
@@ -19457,9 +19753,30 @@ def _approve_global(cfg: Cfg, scfg: dict, prop: dict, slug: str,
     """The R12 four-step hand-off: tier gate -> snapshot -> materialize ->
     skill-lint -> skillq/sync -> receipt. Returns the receipt fields; raises
     SystemExit on hard failure (rollback already applied)."""
-    target_dir = _skills_root(cfg) / slug
+    skills_root = _skills_root(cfg)
+    target_dir = skills_root / slug
+    target = target_dir / "SKILL.md"
     skill_md = _skill_md_text(slug, prop.get("title", ""), prop.get("desc", ""),
                               prop.get("body", ""))
+    # Containment before ANY write: a pre-planted symlink at
+    # <skills-root>/<slug> — or a SKILL.md link pointing outside the canonical
+    # root — must never be written through. Both sides resolve, so a symlinked
+    # skills_root itself stays consistent.
+    try:
+        root_r = skills_root.resolve()
+        tdir_r = target_dir.resolve()
+        tfile_r = target.resolve()
+    except OSError as e:
+        die(f"refusing global approve: cannot resolve {target_dir} ({e})", ERR)
+    if target_dir.is_symlink() or target.is_symlink() or \
+            not tdir_r.is_relative_to(root_r) or not tfile_r.is_relative_to(root_r):
+        msg = (f"refusing global approve: `{slug}` is a symlink or resolves "
+               f"outside the canonical skills root {skills_root}")
+        if as_json:
+            jprint({"ok": False, "error": msg})
+        else:
+            print(f"genome: {msg}", file=sys.stderr)
+        raise SystemExit(ERR)
     locked, tiers_file = _tier_is_locked(slug)
     if locked:
         msg = (f"refusing global approve: `{slug}` is tier=locked in "
@@ -19478,7 +19795,6 @@ def _approve_global(cfg: Cfg, scfg: dict, prop: dict, slug: str,
     snap = _snapshot_dir(target_dir)
     if snap is None:
         die(f"cannot snapshot existing target {target_dir}", ERR)
-    target = target_dir / "SKILL.md"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         atomic_write(target, skill_md)
@@ -19560,10 +19876,27 @@ def _lq_approve(args) -> None:
 
     kind = norm.get("kind")
     slug = norm.get("slug") or _proposal_slug(norm)
+    force_injection = bool(getattr(args, "force_injection", False))
+    # A skill approve writes agent-loaded content, so an injection_risk flag
+    # is a hard gate, not a warning: re-submit clean text or pass the explicit
+    # human override --force-injection (recorded in the ledger receipt).
+    # Non-skill kinds never materialize content — the flag stays informational.
+    if kind == "skill" and not force_injection and \
+            (norm.get("injection_risk") or "injection_risk" in flags):
+        msg = (f"{args.id} is flagged `injection_risk` — approving a skill "
+               "writes agent-loaded content, so it needs an explicit human "
+               "override: re-submit clean text or pass --force-injection")
+        if getattr(args, "json", False):
+            jprint({"ok": False, "code": "injection_risk", "error": msg})
+        else:
+            print(f"genome: {msg}", file=sys.stderr)
+        raise SystemExit(ERR)
     receipt = {"proposal_id": args.id, "kind_proposal": kind, "slug": slug,
                "scope": scope, "actor": os.environ.get("USER") or "unknown",
                "ts": now(), "source_sessions": sessions,
                "sha256": "", "exposure": "ledger-only"}
+    if force_injection:
+        receipt["force_injection"] = True
 
     if kind == "skill":
         if scope == "global":
@@ -19675,8 +20008,26 @@ def _lq_prune(args) -> None:
 
 def _prune_apply(cfg: Cfg, actions: list) -> None:
     adir = _proposals_dir(cfg) / "archive"
+    pdir = _proposals_dir(cfg)
     for op, p in actions:
-        path = _proposals_dir(cfg) / f"{p.get('id')}.json"
+        pid = str(p.get("id") or "")
+        # The id comes from proposal JSON CONTENT, not the filename — re-validate
+        # before it becomes a path: strict charset, no `..`, and both the source
+        # and the archive destination must resolve inside the queue dirs.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", pid) or ".." in pid:
+            _queue_log(cfg, {"op": op, "id": pid, "skipped": "invalid proposal id"})
+            continue
+        path = pdir / f"{pid}.json"
+        try:
+            rp = path.resolve()
+            rd = (adir / path.name).resolve()
+            if not rp.is_relative_to(pdir.resolve()) or \
+                    not rd.is_relative_to(adir.resolve()):
+                raise ValueError("escapes proposals dir")
+        except (OSError, ValueError):
+            _queue_log(cfg, {"op": op, "id": pid,
+                             "skipped": "path escapes proposals dir"})
+            continue
         if op == "stale":
             p["status"] = "stale"
             p["stale_ts"] = now()
@@ -19729,16 +20080,47 @@ def _lq_receipts(args) -> None:
 _VENDOR_LOCK_DEFAULTS = ("graphify",)  # vendor/bundled variants locked by default (R12 §3)
 
 
+def _toml_out_scalar(v) -> str | None:
+    """stdlib-safe TOML scalar for tiers.toml sibling keys, or None when the
+    value is a shape we refuse to guess at (nested tables, mixed arrays)."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return _toml_escape(v)
+    return None
+
+
+def _toml_out_val(v) -> str | None:
+    s = _toml_out_scalar(v)
+    if s is not None:
+        return s
+    if isinstance(v, list):
+        parts = [_toml_out_scalar(x) for x in v]
+        if all(p is not None for p in parts):
+            return "[" + ", ".join(parts) + "]"
+    return None
+
+
+def _toml_out_key(k: str) -> str:
+    """TOML key: bare when it matches the bare-key charset, quoted otherwise."""
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else _toml_escape(k)
+
+
 def _tiers_doc(cfg: Cfg, scfg: dict, extra_locks: list[str]) -> tuple[str, dict]:
     tpath = _tiers_path()
     existing_locked = _tiers_locked_names(tpath)
     existing_names = set()
+    existing_entries: dict[str, dict] = {}
     try:
         if tpath.is_file():
             doc = layout_load_toml(tpath)
             sk = doc.get("skills")
             if isinstance(sk, dict):
                 existing_names = {str(k) for k in sk}
+                existing_entries = {str(k): v for k, v in sk.items()
+                                    if isinstance(v, dict)}
     except Exception:
         pass
     discovered = set()
@@ -19751,11 +20133,22 @@ def _tiers_doc(cfg: Cfg, scfg: dict, extra_locks: list[str]) -> tuple[str, dict]
               set(extra_locks) | set(_VENDOR_LOCK_DEFAULTS))
     names = sorted(discovered | existing_names | locked)
     lines = ["# tiers.toml — generated by `genome learn-queue tiers --write`",
-             f"# {now()} — manual tier=locked entries are preserved on regeneration",
+             f"# {now()} — manual tier=locked entries and their metadata are preserved on regeneration",
              "", "[defaults]", 'tier = "mutable"', ""]
     for n in names:
         tier = "locked" if n in locked else "mutable"
-        lines += [f"[skills.{_toml_escape(n)}]", f"tier = {_toml_escape(tier)}", ""]
+        lines += [f"[skills.{_toml_escape(n)}]", f"tier = {_toml_escape(tier)}"]
+        # Preserve sibling metadata (`reason`, `locked_by`, `root`, custom
+        # keys) on existing entries — regeneration must not flatten a hand-
+        # curated lock down to `tier` only. `tier` itself is always rewritten
+        # from the computed lock set (union semantics, never a downgrade).
+        for k, v in (existing_entries.get(n) or {}).items():
+            if k == "tier":
+                continue
+            s = _toml_out_val(v)
+            if s is not None:
+                lines.append(f"{_toml_out_key(str(k))} = {s}")
+        lines.append("")
     return "\n".join(lines), {"path": str(tpath), "locked": sorted(locked),
                               "skills": names, "preserved": sorted(existing_locked)}
 
@@ -20064,6 +20457,9 @@ def main() -> None:
     q.add_argument("--scope", choices=["repo", "global"], help="override the proposal scope")
     q.add_argument("--force-single", action="store_true", dest="force_single",
                    help="approve single-session evidence anyway (human override)")
+    q.add_argument("--force-injection", action="store_true", dest="force_injection",
+                   help="approve an injection_risk-flagged skill proposal anyway "
+                        "(explicit human override; recorded in the receipt)")
     q.add_argument("--dry-run", action="store_true", dest="dry_run",
                    help="run every gate, write nothing")
     q.add_argument("--json", action="store_true")

@@ -70,7 +70,7 @@ def check_guard_shape(sh: str, ps1: str) -> list[str]:
     pairs = [
         ("bash", sh, 'CANON_DEST="$SKILL_CANON_ROOT/$TARGET_NAME"',
          '[ -n "$GENOME_BIN" ]', 'if [ -L "$CANON_DEST" ]; then',
-         'elif [ -d "$CANON_DEST/.git" ]; then',
+         'elif [ -e "$CANON_DEST/.git" ]; then',
          '$(git -C "$CANON_DEST" status --porcelain', 'git -C "$CANON_DEST" reset --hard'),
         ("PowerShell", ps1, '$canonDest = Join-Path $script:SkillCanonRoot $TargetName',
          'if ($genomeCmd) { reg_install \'skill\' $canonDest',

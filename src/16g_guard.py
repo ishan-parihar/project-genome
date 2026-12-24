@@ -66,6 +66,170 @@ def _guard_mode(cfg: Cfg) -> str:
     return m if m in GUARD_MODES else "warn"
 
 
+# ---------------------------------------------------------------- shell write targets
+#
+# A Bash-style tool call carries its write target inside `command`, not under a
+# path key, so `_guard_extract` also pulls the OBVIOUS cases out of the command
+# string: `>`, `>>`, `>|`, `&>`, `&>>` redirections and `tee [-a] FILE`
+# operands — quoted or bare, `~/` expanded later by Path.expanduser, `/dev/*`
+# skipped, and anything the shell would expand at run time (variables, globs,
+# command/process substitution, fd duplication `>&2`, here-doc bodies,
+# `[[ ]]`/`(( ))` comparisons) skipped rather than guessed. Everything else a
+# shell can do — `cp`/`mv` destinations, writes inside a script, `eval`,
+# indirect redirects — is OUT OF SCOPE of this static pre-tool inspection; the
+# lint codes and human review remain the backstop (see references/runtime.md).
+
+_GUARD_CMD_PREFIXES = ("sudo", "doas", "env", "nice", "ionice", "time",
+                       "command", "builtin", "nohup", "stdbuf")
+
+
+def _guard_scrub_shell(cmd: str) -> str:
+    """Blank the spans where a `>` is NOT a redirect: `[[ ... ]]` and `(( ... ))`
+    comparisons/arithmetic, and here-document bodies (whose lines are data, not
+    commands). Length-preserving so positions stay meaningful."""
+    cmd = re.sub(r"\[\[.*?\]\]", lambda m: " " * len(m.group(0)), cmd, flags=re.S)
+    cmd = re.sub(r"\(\(.*?\)\)", lambda m: " " * len(m.group(0)), cmd, flags=re.S)
+    lines = cmd.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        delims = re.findall(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1", line)
+        i += 1
+        for _q, d in delims:
+            while i < len(lines):
+                cur = lines[i]
+                i += 1
+                if cur.strip() == d:
+                    break
+                out.append("")
+    return "\n".join(out)
+
+
+def _guard_shell_target_ok(t: str) -> bool:
+    t = t.strip()
+    if not t or t == "-" or t.startswith(("&", "(", "<")):
+        return False
+    if t == "/dev/null" or t.startswith("/dev/"):
+        return False
+    # anything the shell expands at run time is not a static path
+    if any(c in t for c in "$`*?[]{}"):
+        return False
+    return True
+
+
+def _guard_redir_target(cmd: str, i: int) -> tuple[str, int] | None:
+    """(target, next_index) when cmd[i] == '>' opens a file redirect, else None.
+    `>&`-style fd duplication, `>=` comparisons and targets that cannot be
+    resolved statically are skipped, never guessed."""
+    n = len(cmd)
+    j = i + 1
+    if j < n and cmd[j] == "=":
+        return None                       # `>=` — a comparison, not a redirect
+    while j < n and cmd[j] in ">|":
+        j += 1
+    k = j
+    while k < n and cmd[k] in " \t":
+        k += 1
+    if k >= n or cmd[k] in "\n;|&":
+        return None
+    if cmd[k] in "'\"":
+        q = cmd[k]
+        e = cmd.find(q, k + 1)
+        if e < 0:
+            return None
+        tgt, k = cmd[k + 1:e], e + 1
+    else:
+        e = k
+        while e < n and cmd[e] not in " \t\n;|&<>()'\"`":
+            e += 1
+        tgt, k = cmd[k:e], e
+    if not _guard_shell_target_ok(tgt):
+        return None
+    return tgt, k
+
+
+def _guard_cmd_pos(cmd: str, i: int) -> bool:
+    """True when position i begins a command word: start of string, just after
+    a command separator, or just after a sudo/env-style prefix. `echo tee f`
+    is NOT a tee invocation; `| tee f` is."""
+    j = i - 1
+    while j >= 0 and cmd[j] in " \t":
+        j -= 1
+    if j < 0 or cmd[j] in ";\n|&()":
+        return True
+    e = j + 1
+    while j >= 0 and cmd[j] not in " \t\n;|&()":
+        j -= 1
+    return cmd[j + 1:e] in _GUARD_CMD_PREFIXES
+
+
+def _guard_tee_args(cmd: str, i: int, out: list[str]) -> int:
+    """Collect `tee [-a] FILE...` operands starting after the `tee` word.
+    Stops at the next command separator or redirect; returns the new index."""
+    n = len(cmd)
+    k = i
+    while k < n:
+        while k < n and cmd[k] in " \t":
+            k += 1
+        if k >= n or cmd[k] in "\n;|&<>":
+            break
+        if cmd[k] in "'\"":
+            q = cmd[k]
+            e = cmd.find(q, k + 1)
+            if e < 0:
+                break
+            tok, k = cmd[k + 1:e], e + 1
+        else:
+            e = k
+            while e < n and cmd[e] not in " \t\n;|&'\"<>":
+                e += 1
+            tok, k = cmd[k:e], e
+        if not tok:
+            break
+        if tok.startswith("-") or tok.isdigit():
+            continue                       # flags; a bare fd number is not a file
+        if _guard_shell_target_ok(tok):
+            out.append(tok)
+    return k
+
+
+def _guard_shell_writes(cmd: str) -> list[str]:
+    """Write targets a shell command string obviously performs: `>`/`>>`/`>|`/
+    `&>`/`&>>` redirections and `tee [-a] FILE` operands. Conservative — see
+    the block comment above; anything not statically resolvable is skipped."""
+    try:
+        cmd = _guard_scrub_shell(cmd)
+    except Exception:
+        return []
+    out: list[str] = []
+    i, n = 0, len(cmd)
+    while i < n:
+        ch = cmd[i]
+        if ch in "'\"":
+            j = cmd.find(ch, i + 1)
+            i = n if j < 0 else j + 1
+            continue
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == ">":
+            hit = _guard_redir_target(cmd, i)
+            if hit is not None:
+                out.append(hit[0])
+                i = hit[1]
+                continue
+            i += 1
+            continue
+        if ch == "t" and cmd.startswith("tee", i) and _guard_cmd_pos(cmd, i) \
+                and (i + 3 >= n or cmd[i + 3] in " \t\n;|&()"):
+            i = _guard_tee_args(cmd, i + 3, out)
+            continue
+        i += 1
+    return out
+
+
 def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
     """(candidate repo-relative-or-absolute paths, content blobs, cwd hint) from a
     tool-call payload. Harnesses disagree on the envelope; the union of known key
@@ -75,6 +239,7 @@ def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
         ti = {}
     paths: list[str] = []
     contents: list[str] = []
+    shell_raw: list[str] = []
 
     def _walk(obj, depth=0):
         if depth > 4:
@@ -87,8 +252,11 @@ def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
                         paths.append(v)
                     elif kl in _GUARD_CONTENT_KEYS:
                         contents.append(v)
+                        if kl == "command" or kl.endswith("_command"):
+                            shell_raw.extend(_guard_shell_writes(v))
                     elif kl == "command" or kl.endswith("_command"):
                         contents.append(v)
+                        shell_raw.extend(_guard_shell_writes(v))
                 else:
                     _walk(v, depth + 1)
         elif isinstance(obj, list):
@@ -101,8 +269,31 @@ def _guard_extract(payload: dict) -> tuple[list[str], list[str], str]:
         v = payload.get(k)
         if isinstance(v, str):
             paths.append(v)
+    v = payload.get("command")
+    if isinstance(v, str):
+        contents.append(v)
+        shell_raw.extend(_guard_shell_writes(v))
     cwd = payload.get("cwd") or payload.get("workdir") or ""
-    return paths, contents, str(cwd)
+    cwd = str(cwd)
+    # Shell write targets resolve against the harness's cwd hint when it is
+    # absolute — `cd sub && echo x > f` writes under sub, not the repo root.
+    base = None
+    if cwd:
+        try:
+            cp = Path(cwd).expanduser()
+            if cp.is_absolute():
+                base = cp
+        except Exception:
+            base = None
+    for t in shell_raw:
+        try:
+            p = Path(t).expanduser()
+            if base is not None and not p.is_absolute():
+                p = base / p
+            paths.append(str(p))
+        except Exception:
+            continue
+    return paths, contents, cwd
 
 
 def _guard_rel(cfg: Cfg, raw: str) -> str | None:
@@ -304,7 +495,7 @@ def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str], raw_path: str = 
     hit = _guard_residue(cfg, rel)
     if hit:
         return hit
-    hit = skill_tier_verdict(raw_path or rel)
+    hit = skill_tier_verdict(raw_path or rel, base=cfg.root)
     if hit:
         return hit
     hit = _guard_zone(cfg, rel, contents)
@@ -412,7 +603,21 @@ def guard_decide(payload: dict) -> dict:
                 if cfg is not None:
                     break
             if cfg is None:
-                out["reason"] = "no genome.toml upward — not a genome repo"
+                # Step 5 needs no repo: tiers.toml is host state, so a locked
+                # managed skill denies even with no genome.toml upward. Relative
+                # targets resolve against the harness cwd hint — the same base
+                # `_guard_extract` used for shell write targets.
+                tbase = Path(cwd_hint).expanduser() if cwd_hint else Path.cwd()
+                for raw_p in paths:
+                    hit = skill_tier_verdict(raw_p, base=tbase)
+                    if hit:
+                        out = dict(hit)
+                        out["path"] = str(raw_p)
+                        out["tool"] = str(payload.get("tool_name")
+                                          or payload.get("name") or "")
+                        break
+                if out["decision"] == "ALLOW":
+                    out["reason"] = "no genome.toml upward — not a genome repo"
             elif "guard" not in getattr(cfg, "modules", set()):
                 out["reason"] = "guard module not enabled in genome.toml"
             else:
@@ -423,7 +628,7 @@ def guard_decide(payload: dict) -> dict:
                     if rel is None:
                         # Step 5 runs on the ABSOLUTE path before repo binding:
                         # a locked managed skill denies even outside the repo.
-                        hit = skill_tier_verdict(raw_p)
+                        hit = skill_tier_verdict(raw_p, base=cfg.root)
                         if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
                                 GUARD_SEVERITY.get(best["decision"], 0):
                             best = dict(hit)

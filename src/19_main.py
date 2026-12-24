@@ -210,6 +210,9 @@ def main() -> None:
     q.add_argument("--scope", choices=["repo", "global"], help="override the proposal scope")
     q.add_argument("--force-single", action="store_true", dest="force_single",
                    help="approve single-session evidence anyway (human override)")
+    q.add_argument("--force-injection", action="store_true", dest="force_injection",
+                   help="approve an injection_risk-flagged skill proposal anyway "
+                        "(explicit human override; recorded in the receipt)")
     q.add_argument("--dry-run", action="store_true", dest="dry_run",
                    help="run every gate, write nothing")
     q.add_argument("--json", action="store_true")

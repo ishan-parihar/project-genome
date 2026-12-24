@@ -617,8 +617,27 @@ def _validate_proposal(cfg: Cfg, scfg: dict, obj: dict,
     if not evidence and not exempt:
         errors.append("needs >=1 existing --evidence path or --evidence-exempt "
                       "\"why\" (relevance gate — #66350)")
-    missing = [e for e in evidence
-               if not (cfg.root / e.split("#", 1)[0]).exists()]
+    # Evidence paths must stay inside the repo: `cfg.root / "/etc/passwd"`
+    # discards the root entirely and `..` segments resolve outside — reject
+    # absolute paths and anything whose RESOLVED path escapes cfg.root.
+    bad_ev = []
+    for e in evidence:
+        ep = e.split("#", 1)[0].strip()
+        p = Path(ep)
+        try:
+            rp = (cfg.root / p).resolve()
+            contained = (not p.is_absolute()
+                         and rp.is_relative_to(cfg.root.resolve()))
+        except OSError:
+            contained = False
+        if not contained:
+            bad_ev.append(e)
+    if bad_ev:
+        errors.append("evidence path(s) must be repo-relative and stay inside "
+                      "the repo (no absolute paths, no `..` escapes): "
+                      f"{', '.join(bad_ev[:5])}")
+    missing = [e for e in evidence if e not in bad_ev
+               and not (cfg.root / e.split("#", 1)[0]).exists()]
     if missing and not exempt:
         errors.append(f"evidence path(s) do not exist: {', '.join(missing[:5])}")
     norm["evidence"] = evidence
@@ -1004,9 +1023,30 @@ def _approve_global(cfg: Cfg, scfg: dict, prop: dict, slug: str,
     """The R12 four-step hand-off: tier gate -> snapshot -> materialize ->
     skill-lint -> skillq/sync -> receipt. Returns the receipt fields; raises
     SystemExit on hard failure (rollback already applied)."""
-    target_dir = _skills_root(cfg) / slug
+    skills_root = _skills_root(cfg)
+    target_dir = skills_root / slug
+    target = target_dir / "SKILL.md"
     skill_md = _skill_md_text(slug, prop.get("title", ""), prop.get("desc", ""),
                               prop.get("body", ""))
+    # Containment before ANY write: a pre-planted symlink at
+    # <skills-root>/<slug> — or a SKILL.md link pointing outside the canonical
+    # root — must never be written through. Both sides resolve, so a symlinked
+    # skills_root itself stays consistent.
+    try:
+        root_r = skills_root.resolve()
+        tdir_r = target_dir.resolve()
+        tfile_r = target.resolve()
+    except OSError as e:
+        die(f"refusing global approve: cannot resolve {target_dir} ({e})", ERR)
+    if target_dir.is_symlink() or target.is_symlink() or \
+            not tdir_r.is_relative_to(root_r) or not tfile_r.is_relative_to(root_r):
+        msg = (f"refusing global approve: `{slug}` is a symlink or resolves "
+               f"outside the canonical skills root {skills_root}")
+        if as_json:
+            jprint({"ok": False, "error": msg})
+        else:
+            print(f"genome: {msg}", file=sys.stderr)
+        raise SystemExit(ERR)
     locked, tiers_file = _tier_is_locked(slug)
     if locked:
         msg = (f"refusing global approve: `{slug}` is tier=locked in "
@@ -1025,7 +1065,6 @@ def _approve_global(cfg: Cfg, scfg: dict, prop: dict, slug: str,
     snap = _snapshot_dir(target_dir)
     if snap is None:
         die(f"cannot snapshot existing target {target_dir}", ERR)
-    target = target_dir / "SKILL.md"
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         atomic_write(target, skill_md)
@@ -1107,10 +1146,27 @@ def _lq_approve(args) -> None:
 
     kind = norm.get("kind")
     slug = norm.get("slug") or _proposal_slug(norm)
+    force_injection = bool(getattr(args, "force_injection", False))
+    # A skill approve writes agent-loaded content, so an injection_risk flag
+    # is a hard gate, not a warning: re-submit clean text or pass the explicit
+    # human override --force-injection (recorded in the ledger receipt).
+    # Non-skill kinds never materialize content — the flag stays informational.
+    if kind == "skill" and not force_injection and \
+            (norm.get("injection_risk") or "injection_risk" in flags):
+        msg = (f"{args.id} is flagged `injection_risk` — approving a skill "
+               "writes agent-loaded content, so it needs an explicit human "
+               "override: re-submit clean text or pass --force-injection")
+        if getattr(args, "json", False):
+            jprint({"ok": False, "code": "injection_risk", "error": msg})
+        else:
+            print(f"genome: {msg}", file=sys.stderr)
+        raise SystemExit(ERR)
     receipt = {"proposal_id": args.id, "kind_proposal": kind, "slug": slug,
                "scope": scope, "actor": os.environ.get("USER") or "unknown",
                "ts": now(), "source_sessions": sessions,
                "sha256": "", "exposure": "ledger-only"}
+    if force_injection:
+        receipt["force_injection"] = True
 
     if kind == "skill":
         if scope == "global":
@@ -1222,8 +1278,26 @@ def _lq_prune(args) -> None:
 
 def _prune_apply(cfg: Cfg, actions: list) -> None:
     adir = _proposals_dir(cfg) / "archive"
+    pdir = _proposals_dir(cfg)
     for op, p in actions:
-        path = _proposals_dir(cfg) / f"{p.get('id')}.json"
+        pid = str(p.get("id") or "")
+        # The id comes from proposal JSON CONTENT, not the filename — re-validate
+        # before it becomes a path: strict charset, no `..`, and both the source
+        # and the archive destination must resolve inside the queue dirs.
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", pid) or ".." in pid:
+            _queue_log(cfg, {"op": op, "id": pid, "skipped": "invalid proposal id"})
+            continue
+        path = pdir / f"{pid}.json"
+        try:
+            rp = path.resolve()
+            rd = (adir / path.name).resolve()
+            if not rp.is_relative_to(pdir.resolve()) or \
+                    not rd.is_relative_to(adir.resolve()):
+                raise ValueError("escapes proposals dir")
+        except (OSError, ValueError):
+            _queue_log(cfg, {"op": op, "id": pid,
+                             "skipped": "path escapes proposals dir"})
+            continue
         if op == "stale":
             p["status"] = "stale"
             p["stale_ts"] = now()
@@ -1276,16 +1350,47 @@ def _lq_receipts(args) -> None:
 _VENDOR_LOCK_DEFAULTS = ("graphify",)  # vendor/bundled variants locked by default (R12 §3)
 
 
+def _toml_out_scalar(v) -> str | None:
+    """stdlib-safe TOML scalar for tiers.toml sibling keys, or None when the
+    value is a shape we refuse to guess at (nested tables, mixed arrays)."""
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    if isinstance(v, str):
+        return _toml_escape(v)
+    return None
+
+
+def _toml_out_val(v) -> str | None:
+    s = _toml_out_scalar(v)
+    if s is not None:
+        return s
+    if isinstance(v, list):
+        parts = [_toml_out_scalar(x) for x in v]
+        if all(p is not None for p in parts):
+            return "[" + ", ".join(parts) + "]"
+    return None
+
+
+def _toml_out_key(k: str) -> str:
+    """TOML key: bare when it matches the bare-key charset, quoted otherwise."""
+    return k if re.fullmatch(r"[A-Za-z0-9_-]+", k) else _toml_escape(k)
+
+
 def _tiers_doc(cfg: Cfg, scfg: dict, extra_locks: list[str]) -> tuple[str, dict]:
     tpath = _tiers_path()
     existing_locked = _tiers_locked_names(tpath)
     existing_names = set()
+    existing_entries: dict[str, dict] = {}
     try:
         if tpath.is_file():
             doc = layout_load_toml(tpath)
             sk = doc.get("skills")
             if isinstance(sk, dict):
                 existing_names = {str(k) for k in sk}
+                existing_entries = {str(k): v for k, v in sk.items()
+                                    if isinstance(v, dict)}
     except Exception:
         pass
     discovered = set()
@@ -1298,11 +1403,22 @@ def _tiers_doc(cfg: Cfg, scfg: dict, extra_locks: list[str]) -> tuple[str, dict]
               set(extra_locks) | set(_VENDOR_LOCK_DEFAULTS))
     names = sorted(discovered | existing_names | locked)
     lines = ["# tiers.toml — generated by `genome learn-queue tiers --write`",
-             f"# {now()} — manual tier=locked entries are preserved on regeneration",
+             f"# {now()} — manual tier=locked entries and their metadata are preserved on regeneration",
              "", "[defaults]", 'tier = "mutable"', ""]
     for n in names:
         tier = "locked" if n in locked else "mutable"
-        lines += [f"[skills.{_toml_escape(n)}]", f"tier = {_toml_escape(tier)}", ""]
+        lines += [f"[skills.{_toml_escape(n)}]", f"tier = {_toml_escape(tier)}"]
+        # Preserve sibling metadata (`reason`, `locked_by`, `root`, custom
+        # keys) on existing entries — regeneration must not flatten a hand-
+        # curated lock down to `tier` only. `tier` itself is always rewritten
+        # from the computed lock set (union semantics, never a downgrade).
+        for k, v in (existing_entries.get(n) or {}).items():
+            if k == "tier":
+                continue
+            s = _toml_out_val(v)
+            if s is not None:
+                lines.append(f"{_toml_out_key(str(k))} = {s}")
+        lines.append("")
     return "\n".join(lines), {"path": str(tpath), "locked": sorted(locked),
                               "skills": names, "preserved": sorted(existing_locked)}
 
