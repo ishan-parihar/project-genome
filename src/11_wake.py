@@ -213,8 +213,26 @@ def cmd_wake(args) -> None:
           "owning sections AND their text, up to core.context_bytes.")
 
 
-def _wake_doc(cfg: Cfg) -> dict:
-    """The one wake document every machine form shares: git identity, health, app cache."""
+def _worklog_tail(cfg: Cfg, n: int = 20) -> list[str]:
+    """The last `n` worklog entries as one-line strings — the MCP `genome_wake`
+    tail. Read-only: numbered worklogs read their latest file, file-form
+    worklogs read the one append-only file. A repo with no worklog gets []."""
+    if worklog_numbered(cfg):
+        wf = worklog_files(cfg)
+        lines = read(wf[-1]).splitlines() if wf else []
+    elif cfg.has("worklog"):
+        lines = read(cfg.path("worklog")).splitlines()
+    else:
+        return []
+    entries = [ln for ln in lines if ln.strip().startswith("- ")] or \
+        [ln for ln in lines if ln.strip()]
+    return [ln.strip()[:400] for ln in entries[-n:]]
+
+
+def _wake_doc(cfg: Cfg, args=None) -> dict:
+    """The one wake document every machine form shares: git identity, health, app cache.
+    `args` is the CLI namespace (unused today) or an MCP arguments dict; passing one
+    adds `worklog_tail` (last 20 entries) for the retrieval surface."""
     rc, br, _ = sh_checked(cfg.root, "git", "rev-parse", "--abbrev-ref", "HEAD")
     rc2, head, _ = sh_checked(cfg.root, "git", "rev-parse", "--short", "HEAD")
     br, head = br.strip(), head.strip()
@@ -235,6 +253,8 @@ def _wake_doc(cfg: Cfg) -> dict:
     d = read_app_cache(cfg)
     if d:
         doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"), "at": d.get("at")}
+    if args is not None:
+        doc["worklog_tail"] = _worklog_tail(cfg, 20)
     return doc
 
 

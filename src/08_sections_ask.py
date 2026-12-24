@@ -1,6 +1,29 @@
 import sys
 # ---------------------------------------------------------------- sections / ask
 
+
+def _arg(args, name: str, default=None):
+    """One argument off an argparse Namespace OR a plain dict (the MCP surface
+    passes dicts). getattr on a dict would silently return the default for every
+    key, so the two shapes are told apart here once."""
+    if isinstance(args, dict):
+        return args.get(name, default)
+    return getattr(args, name, default)
+
+
+def _join_query(v) -> str:
+    """`question` arrives as a list from argparse (nargs) and as a string from MCP."""
+    if isinstance(v, (list, tuple)):
+        return " ".join(str(x) for x in v if x)
+    return str(v or "")
+
+
+def _public_doc(doc: dict) -> dict:
+    """The JSON-visible half of a *_doc: private `_`-keys carry the raw tuples the
+    text printers need (bodies, Paths) and never reach the wire."""
+    return {k: v for k, v in doc.items() if not k.startswith("_")}
+
+
 LEDGER_ENTRY_RE = re.compile(r"^- \*\*(?P<id>\[[A-Za-z]?\d+\])?\**\s*"
                              r"(?P<ts>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}|"
                              r"\d{4}-\d{2}-\d{2})(?P<rest>.*)")
@@ -267,37 +290,43 @@ def ask_rank(cfg: Cfg, question: str, k: int = 6, *, include_archive: bool = Fal
     return scored[:k]
 
 
-def cmd_context(args) -> None:
-    """The packed context for one job: ranked sections, then their text, bounded by bytes.
+def _context_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
+    """The `context` document: ranked sections packed under a byte budget.
 
-    `ask` answers "who owns this" and stops, because an agent's next read should be a
-    decision, not a document. `context` answers "and what does it say": it prints the
-    sections `ask` would name, with their text, up to `--budget` bytes, so one call
-    replaces a rank-and-then-read loop. Two inputs, one command: a question, or a path
-    (a section range, a doc, a record) that is already known and only needs packing.
+    Same computation `cmd_context` always ran, returned as a dict so the MCP
+    `genome_context` tool shares it. Private `_`-keys carry what the text
+    printer needs (packed bodies, the unraveled hits, the unmatched `--for`
+    profile); `_public_doc` strips them for JSON/MCP. `_index_ask`
+    is injectable so the read-only MCP path can swap in a no-refresh index query
+    (it may return None to signal a missing index). Default None resolves
+    `index_ask` lazily: this module is concatenated before 18b_index.py, so the
+    name does not exist yet at def time.
     """
-    cfg = find_cfg()
-    q = " ".join(args.query)
-    budget = int(args.budget if args.budget is not None else cfg.get("core", "context_bytes", 6000))
-    if args.path:
-        q = " ".join([x for x in args.query if x] + [args.path])
+    query = _arg(args, "query", None)
+    if query is None:
+        query = []
+    elif isinstance(query, str):
+        query = [query]
+    q = " ".join(str(x) for x in query)
+    qq = _arg(args, "question", "")
+    if qq and not q:
+        q = str(qq)
+    path = str(_arg(args, "path", "") or "")
+    budget = int(_arg(args, "budget", None) if _arg(args, "budget", None) is not None
+                 else cfg.get("core", "context_bytes", 6000))
+    if path:
+        q = " ".join([x for x in query if x] + [path])
     # `--for <task profile>` reweights authority rather than filtering: a research task
     # should be handed the research surface even when a core doc scores closer.
-    for_name = (args.for_name or "").strip().lower()
+    for_name = str(_arg(args, "for_name", _arg(args, "for", "")) or "").strip().lower()
     for_tab = cfg.get("core", "context_for", {}) or {}
     for_pats = for_tab.get(for_name) or [] if for_name else []
-    if for_name and not for_pats:
-        # A profile that matches nothing must SAY so. `--for research` on a repo that
-        # declared no `context_for_research` returned the unweighted answer, so the
-        # caller read a reweighting that never happened. Measured 2026-12-02.
-        print(f"context: `--for {for_name}` matches nothing in core.context_for — "
-              f"this answer is unweighted, not weighted", file=sys.stderr)
     hits, ents = [], []
-    if args.path and ":" in args.path:
+    if path and ":" in path:
         # a named range: pack exactly those lines and nothing else. The reader already
         # knows what they want, so any ranking here is a second opinion they did not ask
         # for — and a retrieval that ignored the range was the defect before this branch.
-        fp, _, rng = args.path.partition(":")
+        fp, _, rng = path.partition(":")
         f = cfg.root / fp
         if not f.is_file():
             die(f"context: {fp} is not a file in this repo")
@@ -314,21 +343,29 @@ def cmd_context(args) -> None:
         b = min(b, len(lines))
         head = next((f"{fp}: " + ln.lstrip("# ").strip() for ln in lines[a - 1:a] if ln), f"{fp}")
         hits = [(1.0, f, head, a, b, chr(10).join(lines[a - 1:b]))]
-    elif args.path and (cfg.root / args.path).is_file():
+    elif path and (cfg.root / path).is_file():
         # a known file: pack ITS sections in file order, heading-first, not a retrieval of
         # the repo. One score (1.0) for all of them, because nothing was ranked relative
         # to anything else: the file order already knows what comes before what.
-        f = cfg.root / args.path
-        hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:args.k]
+        f = cfg.root / path
+        hits = [(1.0, f, h, a, b, body) for h, a, b, body in chunks(f)][:int(_arg(args, "k", 6) or 6)]
     else:
-        inc_arch = bool(getattr(args, "include_archive", False))
-        if args.index or cfg.get("core", "ask_index", False):
-            hits, ents = index_ask(cfg, q, args.k)
-            if inc_arch:
-                arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
-                hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
+        inc_arch = bool(_arg(args, "include_archive", False))
+        k = int(_arg(args, "k", 6) or 6)
+        idx = bool(_arg(args, "index", False)) or bool(_arg(args, "_index", False)) \
+            or cfg.get("core", "ask_index", False)
+        if idx:
+            res = (_index_ask or index_ask)(cfg, q, k)
+            if res is None:
+                hits, ents = [], []
+            else:
+                hits, ents = res
+                if inc_arch:
+                    arch_hits = [h for h in ask_rank(cfg, q, k, include_archive=True)
+                                 if is_archived(cfg, cfg.rel(h[1]))]
+                    hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:k]
         else:
-            hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
+            hits = ask_rank(cfg, q, k, include_archive=inc_arch)
     if for_pats:
         bump = []
         for s, f, h, a, b, body in hits:
@@ -337,12 +374,35 @@ def cmd_context(args) -> None:
                 bump.append((s * 2, f, h, a, b, body))
         if bump:
             hits = bump + [t for t in hits if t not in bump]
-    if args.json:
-        jprint({"query": q, "budget": budget, "entities": ents,
-                "sections": [{"path": cfg.rel(f), "start": a, "end": b, "heading": h,
-                              "bytes": len(body)} for _, f, h, a, b, body in _context_pack(cfg, hits, budget)]})
-        return
     out = _context_pack(cfg, hits, budget)
+    return {"query": q, "budget": budget, "entities": ents,
+            "sections": [{"path": cfg.rel(f), "start": a, "end": b, "heading": h,
+                          "bytes": len(body)} for _, f, h, a, b, body in out],
+            "_raw": out, "_hits": hits,
+            "_for_unmatched": for_name if (for_name and not for_pats) else None}
+
+
+def cmd_context(args) -> None:
+    """The packed context for one job: ranked sections, then their text, bounded by bytes.
+
+    `ask` answers "who owns this" and stops, because an agent's next read should be a
+    decision, not a document. `context` answers "and what does it say": it prints the
+    sections `ask` would name, with their text, up to `--budget` bytes, so one call
+    replaces a rank-and-then-read loop. Two inputs, one command: a question, or a path
+    (a section range, a doc, a record) that is already known and only needs packing.
+    """
+    cfg = find_cfg()
+    doc = _context_doc(cfg, args)
+    q, budget, hits, out = doc["query"], doc["budget"], doc["_hits"], doc["_raw"]
+    if doc["_for_unmatched"]:
+        # A profile that matches nothing must SAY so. `--for research` on a repo that
+        # declared no `context_for_research` returned the unweighted answer, so the
+        # caller read a reweighting that never happened. Measured 2026-12-02.
+        print(f"context: `--for {doc['_for_unmatched']}` matches nothing in core.context_for — "
+              f"this answer is unweighted, not weighted", file=sys.stderr)
+    if _arg(args, "json", False):
+        jprint(_public_doc(doc))
+        return
     if not out:
         # Two different reasons, two different answers. "Nothing matched" and "the
         # best section is bigger than your budget" look identical from the empty
@@ -446,10 +506,61 @@ def routing_rows(cfg: Cfg, question: str, k: int = 3) -> list[tuple[str, str]]:
     return [(qq, aa) for _, qq, aa in sorted(out, key=lambda t: -t[0])[:k]]
 
 
+def _ask_doc(cfg: Cfg, args, *, _index_ask=None) -> dict:
+    """The `ask` document: routing rows, entities, and pointer hits (never bodies).
+
+    Same computation `cmd_ask` always ran, returned as a dict so the MCP
+    `genome_ask` tool shares it. `_raw` carries the hit tuples (score, Path,
+    heading, start, end, body) the text printer and `--show` need; `_index_ask`
+    is injectable so the read-only MCP path swaps in a no-refresh index query
+    (it may return None to signal a missing index). Default None resolves
+    `index_ask` lazily for the same concatenation-order reason as _context_doc.
+    """
+    q = _join_query(_arg(args, "question", _arg(args, "query", "")))
+    k = int(_arg(args, "k", 6) or 6)
+    if _arg(args, "all", False):  # across every repo that has published a card
+        return {"question": q, "hits": cards_ask(q, k, cfg)}
+    route = routing_rows(cfg, q)
+    ents: list[dict] = []
+    inc_arch = bool(_arg(args, "include_archive", False))
+    idx = bool(_arg(args, "index", False)) or bool(_arg(args, "_index", False)) \
+        or cfg.get("core", "ask_index", False)
+    if idx:  # BM25 from the rebuildable index; also finds entities
+        res = (_index_ask or index_ask)(cfg, q, k)
+        if res is None:
+            hits = []
+        else:
+            hits, ents = res
+            if inc_arch:
+                arch_hits = [h for h in ask_rank(cfg, q, k, include_archive=True)
+                             if is_archived(cfg, cfg.rel(h[1]))]
+                hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:k]
+    else:
+        hits = ask_rank(cfg, q, k, include_archive=inc_arch)
+    return {"question": q,
+            "routing": [{"question": a, "answer": b} for a, b in route],
+            "entities": ents,
+            "hits": [{"score": round(s, 1), "path": cfg.rel(f), "start": a, "end": b,
+                      "heading": h} for s, f, h, a, b, _ in hits],
+            "_raw": hits, "_route": route}
+
+
 def cmd_ask(args) -> None:
     cfg = find_cfg()
-    q = " ".join(args.question)
-    _inject(cfg, "ask", q, stream=sys.stderr if getattr(args, "json", False) else None)
+    _inject(cfg, "ask", _join_query(_arg(args, "question", args.question)),
+            stream=sys.stderr if _arg(args, "json", False) else None)
+    doc = _ask_doc(cfg, args)
+    if _arg(args, "all", False):
+        hits_ = doc["hits"]
+        if _arg(args, "json", False):
+            jprint({"question": doc["question"], "hits": hits_})
+            return
+        for h in hits_:
+            print(f"{h['score']:5.1f}  {h['pointer']}  {h['where']}  § {h['match']}")
+        if not hits_:
+            print(f"ask --all: no card matches in {cards_dir(cfg)} — `genome federate` at the meta root builds them")
+        return
+    route, ents, hits = doc["_route"], doc["entities"], doc["_raw"]
     # Two SHARED tokens is not an overlap. Measured 2026-12-02: "where does a new
     # script belong" matched the routing row "where does the project stand right now"
     # on `where` + `does` — both stopwords the old guard counted, because `toks()`
@@ -459,30 +570,8 @@ def cmd_ask(args) -> None:
     # answer. The guard now counts only CONTENT tokens, and additionally requires
     # Jaccard >= 0.35 of the cells' own words, so a two-word question cannot match
     # a six-word row by sharing one subject noun.
-    route = routing_rows(cfg, q)
-    if args.all:  # across every repo that has published a card
-        hits_ = cards_ask(q, args.k, cfg)
-        if args.json:
-            jprint({"question": q, "hits": hits_})
-            return
-        for h in hits_:
-            print(f"{h['score']:5.1f}  {h['pointer']}  {h['where']}  § {h['match']}")
-        if not hits_:
-            print(f"ask --all: no card matches in {cards_dir(cfg)} — `genome federate` at the meta root builds them")
-        return
-    ents: list[dict] = []
-    inc_arch = bool(getattr(args, "include_archive", False))
-    if args.index or cfg.get("core", "ask_index", False):  # BM25 from the rebuildable index; also finds entities
-        hits, ents = index_ask(cfg, q, args.k)
-        if inc_arch:
-            arch_hits = [h for h in ask_rank(cfg, q, args.k, include_archive=True) if is_archived(cfg, cfg.rel(h[1]))]
-            hits = sorted(hits + arch_hits, key=lambda x: -x[0])[:args.k]
-    else:
-        hits = ask_rank(cfg, q, args.k, include_archive=inc_arch)
-    if args.json:
-        jprint({"question": q, "routing": [{"question": a, "answer": b} for a, b in route], "entities": ents,
-                "hits": [{"score": round(s, 1), "path": cfg.rel(f), "start": a, "end": b, "heading": h}
-                         for s, f, h, a, b, _ in hits]})
+    if _arg(args, "json", False):
+        jprint(_public_doc(doc))
         return
     for a, b in route:  # routing-table rows whose question cell matches
         print(f"routing  {a[:70]} → {b[:90]}")
@@ -494,18 +583,19 @@ def cmd_ask(args) -> None:
     if not hits and not ents:
         print("ask: no section matches — try other words, or `genome ask --k 12`")
         return
-    qt = toks(q)
+    qt = toks(doc["question"])
     for s, f, h, a, b, _ in hits:
         head, _, leads = h.partition(" › ")
         if leads:  # show the merged lead the question matched, not merely the first
             h = f"{head[:50]} › " + max(leads.split(" · "), key=lambda ld: len(qt & toks(ld)))
         print(f"{s:6.1f}  {cfg.rel(f)}:{a}-{b}  § {h[:100]}  ({b - a + 1} lines)")
-    if args.show:
+    show = int(_arg(args, "show", 0) or 0)
+    if show:
         _, f, h, a, b, body = hits[0]
         lines = body.splitlines()
         print(f"\n--- {cfg.rel(f)}:{a}-{b} ---")
-        print("\n".join(lines[:args.show]))
-        if len(lines) > args.show:
-            print(f"... {len(lines) - args.show} more lines (Read {cfg.rel(f)} offset {a + args.show})")
+        print("\n".join(lines[:show]))
+        if len(lines) > show:
+            print(f"... {len(lines) - show} more lines (Read {cfg.rel(f)} offset {a + show})")
 
 
