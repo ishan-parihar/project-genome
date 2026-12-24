@@ -1544,8 +1544,14 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
     _v3s = globals().get("V3_STRUCTURED")   # schema_version=3 findings channel (18f_v3)
     if _v3s is not None:
         _v3s.clear()
+    # `learn` is presence-gated on `[skills]` (Contract C): the section opts the
+    # repo into the skill-debt surface without a modules-list edit, the same
+    # shape `[layout]` uses — `enabled = false` still resolves `--only learn`
+    # while the emitter itself stays silent.
+    learn_on = bool(getattr(cfg, "skills", None))
     for mod in MODULES:
-        if mod in cfg.modules and (only is None or only == mod):
+        if (mod in cfg.modules or (mod == "learn" and learn_on)) \
+                and (only is None or only == mod):
             # `integrity` is the module that owns lint_app; skipping it skips the app
             # phases, and nothing else in that module is app-relative.
             if mod == "integrity" and not include_app:
@@ -1594,7 +1600,10 @@ def cmd_lint(args) -> None:
     cfg = find_cfg()
     fast = getattr(args, "fast", False)
     if args.only:
-        cfg.need(args.only)
+        # `learn` resolves on `[skills]` presence even when it is not in
+        # [genome] modules — same presence-gate run_lint applies.
+        if not (args.only == "learn" and getattr(cfg, "skills", None)):
+            cfg.need(args.only)
     found = run_lint(cfg, args.only, include_app=not fast)
     unfiltered_n = len(found)  # pre-filter total; a --code filter must not be able to claim "clean"
     hidden_counts = None      # set only when a filter hid actionable findings; carried in --json

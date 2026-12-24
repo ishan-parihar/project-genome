@@ -163,8 +163,76 @@ def main() -> None:
     ll.add_argument("--json", action="store_true")
     lc = ls.add_parser("check", help="lint the repo topology against [layout] (E031-E036, W031)")
     lc.add_argument("--json", action="store_true")
+    s = add("skill-link", cmd_skill_link,
+            "append a hash-chained skill-link anchor to docs/skills/LEDGER.jsonl")
+    s.add_argument("--commits", help="record the commit range this link covers")
+    s.add_argument("--skill", help="skill id the link is for")
+    s.add_argument("--new", action="store_true", help="mark the link as a new skill")
+    s.add_argument("--dir", help="skill directory the link covers")
+    s.add_argument("--summary", help="one-line summary of the linked work")
+    s.add_argument("--no-skill-reason",
+                   help="record a kind:chore row instead — 'these commits needed no "
+                        "skill' with a mandatory non-empty reason")
+    s.add_argument("--json", action="store_true")
+    s = add("learn-queue", cmd_learn_queue,
+            "skill learn-queue: submit | list | validate | approve | reject | prune | tiers | receipts")
+    lq = s.add_subparsers(dest="lq_cmd", required=True)
+    q = lq.add_parser("submit", help="submit a proposal (flags, --file JSON, or JSON on stdin)")
+    q.add_argument("--file", metavar="PATH|-", help="proposal JSON file (`-` = stdin)")
+    q.add_argument("--kind", choices=["lesson", "failure", "skill", "fix", "lint_rule",
+                                      "prose", "rule", "dont_do"])
+    q.add_argument("--title"); q.add_argument("--desc")
+    q.add_argument("--body"); q.add_argument("--body-file", metavar="PATH|-",
+                                             help="proposal body from a file (`-` = stdin)")
+    q.add_argument("--body-stdin", action="store_true", help="read the body from stdin")
+    q.add_argument("--scope", choices=["repo", "global"])
+    q.add_argument("--applicability", choices=["repo", "global", "conditional"])
+    q.add_argument("--condition")
+    q.add_argument("--evidence", action="append", help="existing repo path (repeatable)")
+    q.add_argument("--evidence-exempt", help="why no evidence path is needed (audited)")
+    q.add_argument("--evidence-session", action="append", dest="evidence_session",
+                   help="session id that produced the evidence (repeatable; >=2 required to approve)")
+    q.add_argument("--submitted-by", help="harness/agent name recorded on the row")
+    q.add_argument("--trigger"); q.add_argument("--error"); q.add_argument("--consequence")
+    q.add_argument("--defense"); q.add_argument("--reason")
+    q.add_argument("--slug"); q.add_argument("--name")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("list", help="queued proposals (default: pending)")
+    q.add_argument("--status", choices=["pending", "approved", "rejected", "stale",
+                                        "archived", "all"], default="pending")
+    q.add_argument("--kind", help="filter by kind (`dont_do` reads the ledger store)")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("validate", help="re-run static validation on one id or all pending")
+    q.add_argument("id", nargs="?", help="proposal id, or `all`")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("approve", help="approve a pending proposal (validate -> snapshot -> apply -> receipt)")
+    q.add_argument("id")
+    q.add_argument("--scope", choices=["repo", "global"], help="override the proposal scope")
+    q.add_argument("--force-single", action="store_true", dest="force_single",
+                   help="approve single-session evidence anyway (human override)")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="run every gate, write nothing")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("reject", help="reject a pending proposal (--reason required; writes a dont_do row)")
+    q.add_argument("id"); q.add_argument("--reason", required=True)
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("prune", help="lifecycle transitions: stale -> archive (never deletes; ledger rows kept)")
+    q.add_argument("--older-than", type=int, dest="older_than", metavar="DAYS",
+                   help="rejected proposals older than this archive (default: [skills] stale_after_days)")
+    q.add_argument("--apply", action="store_true", help="execute (default: dry-run report)")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run", help="explicit dry-run (the default)")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("tiers", help="generate ~/.agents/skills/skill-management/tiers.toml (dry-run unless --write)")
+    q.add_argument("--write", action="store_true", help="atomically write tiers.toml")
+    q.add_argument("--lock", action="append", metavar="NAME",
+                   help="add a skill name to the locked set (repeatable)")
+    q.add_argument("--json", action="store_true")
+    q = lq.add_parser("receipts", help="hash-chained approval receipts from the ledger")
+    q.add_argument("--id", help="filter by proposal id")
+    q.add_argument("--verify", action="store_true", help="re-walk the hash chain")
+    q.add_argument("--json", action="store_true")
     add("mcp", cmd_mcp,
-        "newline-delimited JSON-RPC stdio server: 7 read-only genome tools for MCP hosts")
+        "newline-delimited JSON-RPC stdio server: 11 read-only genome tools for MCP hosts")
     add("serve", cmd_serve,
         "loopback-only read daemon: /health + /mcp JSON-RPC + /events watch feed (127.0.0.1)")
     s = add("hooks", cmd_hooks,

@@ -128,8 +128,8 @@ row) and `genome layout list` shows it. The guard's step-7 verdict uses the same
 | E034 | guard-only: a write target resolves under a `tier = "locked"` managed skill in `~/.agents/skills/skill-management/tiers.toml` — unconditional DENY, evaluated before repo binding | write the skill through its own workflow, not a genome-managed path |
 | E035 | `graphify-out/` (or `.graphify*`) is tracked in git — regenerable output that dirties every diff | `git rm -r --cached <dir>` and add it to `.gitignore` |
 | W031 | a directory's child-directory count exceeds `[layout] max_children_per_dir` (default 12; dot-children and ignored dirs exempt), or a `Cargo.toml` member glob matches no directory, or the layout TOML parser cannot verify `Cargo.toml` | group children into sub-trees; fix the stale member glob; simplify the TOML the subset parser cannot read |
-| W032 | skill-debt warn (Contract C) — reserved for `lint_learn` (E21) | (reserved — no emitter yet) |
-| E036 | skill-debt error (Contract C) — reserved for `lint_learn` (E21) | (reserved — no emitter yet) |
+| W032 | skill-debt warn (Contract C, `learn` module): commits or changed files under `[skills] tracked_globs` since the last `docs/skills/LEDGER.jsonl` anchor exceed `warn_commits`/`warn_files` — or the anchor commit is unreachable (shallow clone, rewritten history) | run `genome skill-link` to anchor the surface, or add a `No-Skill-Change: <reason>` trailer to exempt a commit (never exempts a new `**/SKILL.md`) |
+| E036 | skill-debt error (Contract C, `learn` module): the same counters cross `error_commits`/`error_files` — the churn surface is outgrowing its skill coverage | same as W032; the error means the debt is now gate-failing, not advisory |
 
 ## agents
 
