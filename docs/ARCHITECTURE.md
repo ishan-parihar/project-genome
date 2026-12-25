@@ -1,5 +1,5 @@
 ---
-verified: "69a95ac"
+verified: "a447a9a"
 covers: "src/**,scripts/genome,scripts/build.py,project_genome/**"
 ---
 
@@ -159,6 +159,13 @@ put its worklog wherever it likes. `[kinds]` and `[views]` declare entity schema
 because a mismatched dialect reads the wrong patterns rather than none.
 `schema_version = 3` opts the repo into the `objective` and `dept` modules
 (`references/v3.md`); lower versions see none of their findings.
+
+Two opt-in surfaces sit beside the modules. `core.transients_mode = "warn"` demotes only
+the unadopted-dated-file finding from E020 to W020 — every file is still named, register
+defects stay errors (`references/lint-rules.md`). `[extensions] lint_module`/`wake_module`
+name repo-local `.py` checks that run only under `GENOME_ALLOW_EXTENSIONS=1`, confined to
+the repo root with a read-only context; failures surface as E023, never a crash
+(`references/core.md` § Extensions).
 
 ## Severity and exit
 

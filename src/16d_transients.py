@@ -157,6 +157,13 @@ def cmd_tadopt(args) -> None:
     return 0
 
 
+# `core.transients_mode = "warn"` demotes ONLY the unadopted-dated-file finding to
+# W020 — the per-file triage noise a repo with a large backlog cannot clear at once
+# (operant measured 173, 2026-12-26). Register defects stay E020 in both modes:
+# warn covers the backlog, never a lie in the register itself.
+TRANSIENTS_MODES = ("error", "warn")
+
+
 def lint_transients(cfg) -> list[str]:
     """The E020 findings: a dated file with no row, a row with no file, a terminal row
     with no disposition.
@@ -165,8 +172,14 @@ def lint_transients(cfg) -> list[str]:
     them through the normal per-code cap. `cmd_transients lint` wraps this, so the two
     cannot disagree — there is one implementation.
     """
-    rows = load_transients(cfg)
+    mode = cfg.get("core", "transients_mode", "error")
     out = []
+    if mode not in TRANSIENTS_MODES:
+        out.append(f"E017 genome.toml: [core] transients_mode = `{mode}` is not one of "
+                   f"{', '.join(TRANSIENTS_MODES)} — a mistyped mode silently picks a severity")
+    warn = mode == "warn"
+    unadopted = "W020" if warn else "E020"
+    rows = load_transients(cfg)
     seen = set()
     for r in rows:
         seen.add(r["path"])
@@ -181,7 +194,7 @@ def lint_transients(cfg) -> list[str]:
                        f"target and no evidence — a file deleted without saying what it knew")
     for rel in dated_transients(cfg):
         if rel not in seen:
-            out.append(f"E020 dated file `{rel}` has no transients row — "
+            out.append(f"{unadopted} dated file `{rel}` has no transients row — "
                        f"`genome tadopt {rel}` to adopt it, or delete it")
     return out
 

@@ -196,3 +196,29 @@ but a contents line helps a human, and an agent reading by offset.
 
 W008 fires when a README heading and a docs page heading match. W009 fires when a docs page is reachable from
 neither the README nor another page. Internal genome roles under `docs/` are exempt from both.
+
+## Extensions — repo-local checks behind an explicit trust flag
+
+`[extensions]` names `.py` files inside the repo that may add findings the kernel does not own —
+a domain gate, a bespoke register check — so a repo does not have to fork the CLI for them.
+
+```toml
+[extensions]
+lint_module = "scripts/genome_ext.py"   # optional: lint(ctx) -> iterable of "X### ..." strings
+wake_module = "scripts/genome_ext.py"   # optional: wake(ctx) -> dict, merged into wake's doc
+```
+
+**Nothing runs by default.** A declared module executes only when `GENOME_ALLOW_EXTENSIONS=1`
+is set for that invocation — a committed `genome.toml` alone can never turn repo-local code on.
+Without the flag, `lint` emits one W021 naming what was skipped; `wake` adds nothing.
+
+When trusted, the path must be repo-relative, end in `.py`, resolve inside the repo root, and
+escape no symlink; `ctx` is a read-only dict (`root`, `repo`, `version`, `config_get`). A module
+that fails to load, raises, or returns the wrong shape is one E023 — never a crash, never a
+silent pass. `wake(ctx)` output lands under `extensions.<path>` in `wake --json`/`--compact`
+and as an `## EXTENSIONS` block in text wake.
+
+pioneer-qf's domain checks map onto this as: `rg092_gate` → `lint(ctx)` returning its E-code
+findings (its `research.artefact_globs` data stays declarative config upstream needs nothing
+for), `prereg_gate_criterion` → `lint(ctx)`, and the wake `frontier`/`open_cycles`/`untouched`
+fields → `wake(ctx)` returning them as a dict.
