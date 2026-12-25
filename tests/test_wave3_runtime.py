@@ -162,7 +162,8 @@ class GuardWave3(IsolatedCache):
         r = _run(self.repo, "guard", "install", "--host", "claude-code", env=self.env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("dry-run", r.stdout)
-        self.assertIn("genome guard --json", r.stdout)
+        self.assertIn("genome-hook", r.stdout)
+        self.assertNotIn("genome guard --json", r.stdout)
         self.assertEqual(set(self.repo.rglob("*")), before)
 
 

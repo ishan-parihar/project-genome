@@ -439,6 +439,85 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
                             "`ask --index`/`graph` rebuilds it incrementally")
         except OSError:
             pass
+    ah_finds, ah_info = _guard_hook_audit()
+    finds += ah_finds
+    info += ah_info
+    return finds, info
+
+
+def _guard_hook_audit() -> tuple[list[str], list[str]]:
+    """Read-only audit of host hook configs for the genome guard surface.
+
+    The 2026-12-25 outage was a raw `genome guard --json` hook command meeting
+    a CLI that predated `guard`: argparse's exit 2 IS the harness block
+    signal, and Devin imports ~/.claude/settings.json so every harness felt
+    it. This audit names what each host config actually runs, whether it is
+    the canonical fail-open `genome-hook` wrapper, and whether the resolved
+    binary can answer `guard` — skew becomes visible BEFORE it is an outage.
+    Never raises: a missing or malformed config is a note, not a crash."""
+    finds: list[str] = []
+    info: list[str] = []
+    home = Path.home()
+    cmds: list[tuple[str, str]] = []  # (config path, command string)
+    for cfgp in (home / ".claude" / "settings.json", home / ".codex" / "hooks.json"):
+        try:
+            if not cfgp.is_file():
+                continue
+            doc = json.loads(cfgp.read_text(errors="replace") or "{}")
+        except (OSError, json.JSONDecodeError):
+            info.append(f"guard hook audit: {cfgp} unreadable or not JSON — hook commands not inspected")
+            continue
+        stack = [doc]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                c = node.get("command")
+                if isinstance(c, str) and "genome" in c:
+                    cmds.append((str(cfgp), c))
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+    if not cmds:
+        return finds, info
+    # The binary the hooks will actually reach: same resolution order as
+    # scripts/genome-hook — explicit override, then ~/.local/bin, then PATH.
+    bin_path = os.environ.get("GENOME_HOOK_BIN") or ""
+    if not (bin_path and os.access(bin_path, os.X_OK)):
+        cand = home / ".local" / "bin" / "genome"
+        bin_path = str(cand) if cand.is_file() and os.access(cand, os.X_OK) \
+            else (shutil.which("genome") or "")
+    ver = ""
+    guard_ok = "NO"
+    if bin_path:
+        try:
+            r = subprocess.run([bin_path, "--version"], capture_output=True,
+                               text=True, timeout=5)
+            ver = (r.stdout or r.stderr).splitlines()[0] if (r.stdout or r.stderr).splitlines() else ""
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            pass
+        try:
+            r = subprocess.run([bin_path, "guard", "--json"], input="{}",
+                               capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                d = json.loads(r.stdout[r.stdout.index("{"):])
+                guard_ok = "yes" if isinstance(d, dict) and "decision" in d else "NO"
+        except Exception:
+            pass
+    for cfgp, cmd in cmds:
+        kind = ("canonical genome-hook wrapper" if "genome-hook" in cmd
+                else "RAW `genome guard` — skew-prone (2026-12-25 outage shape)"
+                if "genome guard" in cmd else "genome-related, unclassified")
+        info.append(f"guard hook: {cfgp} runs `{cmd}` ({kind})")
+        if "genome-hook" not in cmd and "genome guard" in cmd:
+            finds.append(f"guard hook skew risk: {cfgp} runs a raw `genome guard` command — "
+                         f"replace it with the canonical wrapper (`genome guard install --host "
+                         f"claude-code --apply` writes `{home}/.local/bin/genome-hook` and merges it)")
+    info.append(f"guard hook audit: genome bin={bin_path or '(none on PATH)'} "
+                f"version={ver or '?'} guard={'yes' if guard_ok == 'yes' else 'NO'}")
+    if guard_ok == "NO" and bin_path:
+        finds.append(f"guard hook skew risk: resolved genome `{bin_path}` ({ver or 'unknown'}) "
+                     f"does not answer `guard --json` — every hook call will fail open at best, "
+                     f"block everything at worst; reinstall a current genome")
     return finds, info
 
 

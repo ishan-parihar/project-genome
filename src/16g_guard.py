@@ -618,33 +618,51 @@ def guard_decide(payload: dict) -> dict:
                         break
                 if out["decision"] == "ALLOW":
                     out["reason"] = "no genome.toml upward — not a genome repo"
-            elif "guard" not in getattr(cfg, "modules", set()):
-                out["reason"] = "guard module not enabled in genome.toml"
             else:
-                best = dict(out)
-                best["path"] = ""
+                # Step 5 (E034) is host state, not repo policy: tiers.toml
+                # applies unconditionally and runs BEFORE the "guard" module
+                # gate — the bound genome.toml may be a managed skill's own
+                # copy (which ships no "guard" module) and must not unlock
+                # writes inside a locked skill (E29 §6 / 2026-12-25 incident).
+                tier_hit = None
                 for raw_p in paths:
-                    rel = _guard_rel(cfg, raw_p)
-                    if rel is None:
-                        # Step 5 runs on the ABSOLUTE path before repo binding:
-                        # a locked managed skill denies even outside the repo.
-                        hit = skill_tier_verdict(raw_p, base=cfg.root)
-                        if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
-                                GUARD_SEVERITY.get(best["decision"], 0):
-                            best = dict(hit)
-                            best["path"] = str(raw_p)
-                        continue
-                    d = _guard_decide_path(cfg, rel, contents, raw_p)
-                    if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
-                        best = dict(d)
-                        best["path"] = rel
-                if not paths or (best["decision"] == "ALLOW" and not best.get("reason")):
-                    best["reason"] = best.get("reason") or \
-                        ("no write target inside the repo" if not paths else "allowed")
-                out = best
-                out["tool"] = str(payload.get("tool_name") or payload.get("name") or "")
-                if out["decision"] != "ALLOW":
+                    hit = skill_tier_verdict(raw_p, base=cfg.root)
+                    if hit:
+                        tier_hit = dict(hit)
+                        tier_hit["path"] = str(raw_p)
+                        break
+                if tier_hit is not None:
+                    out = tier_hit
+                    out["tool"] = str(payload.get("tool_name")
+                                      or payload.get("name") or "")
                     _guard_queue(cfg, out)
+                elif "guard" not in getattr(cfg, "modules", set()):
+                    out["reason"] = "guard module not enabled in genome.toml"
+                else:
+                    best = dict(out)
+                    best["path"] = ""
+                    for raw_p in paths:
+                        rel = _guard_rel(cfg, raw_p)
+                        if rel is None:
+                            # Step 5 runs on the ABSOLUTE path before repo binding:
+                            # a locked managed skill denies even outside the repo.
+                            hit = skill_tier_verdict(raw_p, base=cfg.root)
+                            if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
+                                    GUARD_SEVERITY.get(best["decision"], 0):
+                                best = dict(hit)
+                                best["path"] = str(raw_p)
+                            continue
+                        d = _guard_decide_path(cfg, rel, contents, raw_p)
+                        if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
+                            best = dict(d)
+                            best["path"] = rel
+                    if not paths or (best["decision"] == "ALLOW" and not best.get("reason")):
+                        best["reason"] = best.get("reason") or \
+                            ("no write target inside the repo" if not paths else "allowed")
+                    out = best
+                    out["tool"] = str(payload.get("tool_name") or payload.get("name") or "")
+                    if out["decision"] != "ALLOW":
+                        _guard_queue(cfg, out)
     except Exception as e:  # never-fail contract: any internal error is an ALLOW
         out = {"decision": "ALLOW", "reason": f"guard internal error (allowed): {e}",
                "redirect_to": "", "code": None}
@@ -688,17 +706,81 @@ def cmd_guard(args) -> None:
 # ---------------------------------------------------------------- guard install (P2-2)
 
 # The hook snippet each host runs on every tool call. It is deliberately
-# minimal: pipe the harness's tool-call JSON to `genome guard --json` and, for
-# the blocking decisions, surface `reason` to the agent. Hosts without a
-# PreToolUse-equivalent get the same snippet plus manual wiring notes — genome
-# never edits a host config schema it cannot verify.
+# minimal: delegate to the canonical `genome-hook` wrapper, which resolves the
+# genome binary, parses the decision JSON itself, and NEVER exits non-zero on
+# skew — the 2026-12-25 outage was a bare `genome guard --json` inheriting
+# argparse's exit 2 when the installed CLI predated the subcommand. Hosts
+# without a PreToolUse-equivalent get the same snippet plus manual wiring
+# notes — genome never edits a host config schema it cannot verify.
 
 _GUARD_SNIPPET = (
     "#!/bin/sh\n"
-    "# genome guard adapter — pipes the tool-call JSON on stdin to `genome guard --json`.\n"
+    "# genome guard adapter — canonical fail-open wrapper.\n"
+    "# `genome-hook guard` resolves the genome binary, parses the decision\n"
+    "# JSON itself, and fails OPEN on every skew (missing binary, argparse\n"
+    "# error, crash, malformed JSON). Only GENOME_GUARD_ENFORCE=1 + a real\n"
+    "# DENY/SEAL decision blocks the call. Skew breadcrumbs land in\n"
+    "# ${XDG_STATE_HOME:-~/.local/state}/genome/hook.log.\n"
     "# Install: genome guard install --host <host> --apply\n"
-    "genome guard --json\n"
+    "HOOK=\"\"\n"
+    "for c in \"$(command -v genome-hook 2>/dev/null)\" \"$HOME/.local/bin/genome-hook\" \"$HOME/.config/genome/genome-hook\"; do\n"
+    "  [ -n \"$c\" ] && [ -x \"$c\" ] && { HOOK=\"$c\"; break; }\n"
+    "done\n"
+    "[ -z \"$HOOK\" ] && exit 0\n"
+    "exec \"$HOOK\" guard\n"
 )
+
+
+def _guard_hook_script() -> str:
+    """The canonical wrapper's bytes: GENOME_HOOK_SCRIPT is embedded at build
+    time from scripts/genome-hook (see scripts/build.py); a src-tree run
+    without the embedded part falls back to the file beside this one."""
+    script = globals().get("GENOME_HOOK_SCRIPT")
+    if script:
+        return script
+    here = Path(__file__).resolve().parent
+    for cand in (here / "genome-hook", here.parent / "scripts" / "genome-hook"):
+        try:
+            if cand.is_file():
+                return cand.read_text()
+        except OSError:
+            continue
+    return ""
+
+
+def _guard_install_hook() -> Path:
+    """Install/refresh the canonical `genome-hook` wrapper and return the path
+    hook commands should name. Prefers ~/.local/bin (next to `genome`, on
+    every harness PATH); ~/.config/genome/ is the fallback. Returns the
+    intended path even when the write fails — `genome-hook doctor` and the
+    hook.log breadcrumbs are how a failed install stays visible."""
+    cands = [Path.home() / ".local" / "bin" / "genome-hook",
+             Path.home() / ".config" / "genome" / "genome-hook"]
+    target = next((c for c in cands if c.parent.is_dir() and os.access(c.parent, os.W_OK)), cands[1])
+    content = _guard_hook_script()
+    if content:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.is_file() or target.read_text() != content:
+                tmp = target.with_name(f".{target.name}.genome-tmp.{os.getpid()}")
+                tmp.write_text(content)
+                os.chmod(tmp, 0o755)
+                os.replace(tmp, target)
+        except OSError:
+            pass
+    return target
+
+
+def _is_genome_guard_cmd(cmd: str) -> bool:
+    """True for any PreToolUse command that IS a genome guard invocation —
+    raw `genome guard ...` (the skew-prone form) or the canonical wrapper.
+    Used to find and replace legacy entries idempotently."""
+    return "genome-hook" in cmd or "genome guard" in cmd
+
+
+def _guard_enforce_cmd(hook: Path, enforce: bool) -> str:
+    base = f"{hook} guard"
+    return f"env GENOME_GUARD_ENFORCE=1 {base}" if enforce else base
 
 
 def _guard_install_plan(host: str) -> dict:
@@ -708,7 +790,7 @@ def _guard_install_plan(host: str) -> dict:
         target = home / ".claude" / "settings.json"
         return {"host": host, "mode": "merge-json",
                 "target": str(target),
-                "action": "merge a PreToolUse hook running `genome guard --json` into settings.json",
+                "action": "install/refresh the canonical `genome-hook` wrapper and merge a PreToolUse hook running it into settings.json (never a raw `genome guard`)",
                 "snippet": _GUARD_SNIPPET}
     if host == "cursor":
         return {"host": host, "mode": "snippet",
@@ -718,7 +800,7 @@ def _guard_install_plan(host: str) -> dict:
     if host == "codex":
         return {"host": host, "mode": "snippet",
                 "target": str(home / ".codex" / "config.toml"),
-                "action": "codex has no PreToolUse hook surface; run the snippet from a wrapper or alias `genome guard --json`",
+                "action": "codex has no PreToolUse hook surface; run the snippet from a wrapper or alias `genome-hook guard`",
                 "snippet": _GUARD_SNIPPET}
     if host == "opencode":
         return {"host": host, "mode": "snippet",
@@ -733,9 +815,16 @@ def _guard_install_plan(host: str) -> dict:
     die(f"unknown host `{host}` (known: claude-code, codex, cursor, opencode, pi)", ERR)
 
 
-def _guard_claude_merge(target: Path) -> str:
+def _guard_claude_merge(target: Path, enforce: bool = False) -> str:
     """Merge a PreToolUse hook into ~/.claude/settings.json. Returns a one-line
-    description of what changed; preserves every existing key."""
+    description of what changed; preserves every existing key.
+
+    The command written is ALWAYS the canonical `genome-hook` wrapper —
+    installed/refreshed here from the bytes embedded at build time — never a
+    raw `genome guard --json` (the 2026-12-25 skew outage). Any legacy raw or
+    wrapper entry already present is replaced idempotently, so re-running
+    converges to exactly one genome entry; `GENOME_GUARD_ENFORCE=1` is kept
+    when --enforce is passed OR an existing entry already carries it."""
     data: dict = {}
     if target.is_file():
         try:
@@ -750,14 +839,28 @@ def _guard_claude_merge(target: Path) -> str:
     pre = hooks.setdefault("PreToolUse", [])
     if not isinstance(pre, list):
         pre = hooks["PreToolUse"] = []
-    entry = {"matcher": "", "hooks": [{"type": "command",
-                                      "command": "genome guard --json"}]}
-    if entry not in pre:
-        pre.append(entry)
+    already_enforced = any(
+        isinstance(g, dict) and isinstance(g.get("hooks"), list)
+        and any(isinstance(h, dict) and h.get("type") == "command"
+                and "GENOME_GUARD_ENFORCE=1" in str(h.get("command") or "")
+                for h in g["hooks"])
+        for g in pre)
+    hook = _guard_install_hook()
+    cmd = _guard_enforce_cmd(hook, enforce or already_enforced)
+    kept = []
+    for group in pre:
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+            group["hooks"] = [h for h in group["hooks"]
+                              if not (isinstance(h, dict) and h.get("type") == "command"
+                                      and _is_genome_guard_cmd(str(h.get("command") or "")))]
+        kept.append(group)
+    kept.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
+    hooks["PreToolUse"] = kept
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.genome-tmp.{os.getpid()}")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, target)
-    return f"merged PreToolUse hook into {target}"
+    return f"merged PreToolUse hook into {target} (canonical: {cmd})"
 
 
 def cmd_guard_install(args) -> None:
@@ -786,11 +889,15 @@ def cmd_guard_install(args) -> None:
         print(plan["snippet"], end="")
         return
     if host == "claude-code":
-        print("  " + _guard_claude_merge(Path(plan["target"])))
+        # _guard_claude_merge installs/refreshes the wrapper itself.
+        print("  " + _guard_claude_merge(Path(plan["target"]),
+                                        enforce=bool(getattr(args, "enforce", False))))
         return
+    hook = _guard_install_hook()
     stage = Path.home() / ".config" / "genome" / "guard"
     stage.mkdir(parents=True, exist_ok=True)
     snippet_path = stage / f"{host}-guard.sh"
     atomic_write(snippet_path, plan["snippet"])
     os.chmod(snippet_path, 0o755)
     print(f"  staged snippet at {snippet_path} — wire it per the action above")
+    print(f"  canonical wrapper: {hook}")

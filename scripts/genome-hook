@@ -1,0 +1,205 @@
+#!/usr/bin/env bash
+# genome-hook — the canonical, fail-open PreToolUse adapter for `genome guard`.
+#
+# WHY THIS EXISTS (2026-12-25 CLI-skew outage): a hook that ran
+# `genome guard --json` directly inherited argparse's exit 2 when the
+# installed CLI predated the `guard` subcommand — and exit 2 is ALSO the
+# harness's "block this tool call" signal, so every tool call on the machine
+# was denied (Devin imports ~/.claude/settings.json, so the blast radius was
+# every harness at once). Host configs must run THIS wrapper, never a bare
+# `genome guard`:
+#
+#   * it resolves the genome binary itself — $GENOME_HOOK_BIN, then
+#     ~/.local/bin/genome, then PATH — and NEVER falls back to a vendored
+#     skill copy (that fallback is how a stale CLI gets picked);
+#   * it parses the decision JSON itself and blocks ONLY on a real
+#     DENY/SEAL decision carrying a code, and only when
+#     GENOME_GUARD_ENFORCE=1;
+#   * EVERY other failure — missing/non-executable binary, argparse usage
+#     error, crash, timeout, empty or malformed JSON, a missing `decision`
+#     key — exits 0 (fail open) and appends ONE deduplicated line to
+#     ${XDG_STATE_HOME:-~/.local/state}/genome/hook.log, capped at the last
+#     200 lines once the file passes 512 KB.
+#
+# Subcommands:
+#   guard     read one PreToolUse JSON payload on stdin (Claude Code / Devin
+#             tool-call shape) and answer in harness-native form
+#   doctor    print the resolved binary, its version, `guard` support, and
+#             the hook.log tail
+#
+# Environment:
+#   GENOME_HOOK_BIN      explicit genome binary (skips auto-resolution;
+#                        a set-but-bad value fails open, never falls through)
+#   GENOME_GUARD_ENFORCE "1" -> a real DENY/SEAL decision blocks the call
+#   GENOME_HOOK_EXIT2    "1" -> a blocking decision exits 2 with the reason
+#                        on stderr instead of the harness-native deny JSON
+#                        (exit 0). Default is the Claude/Devin-native
+#                        {"hookSpecificOutput":{...,"permissionDecision":"deny"}}
+#
+# Stdlib only: bash + python3 for JSON. No jq, no other dependencies.
+
+set -u
+
+_hook_log_path() {
+    printf '%s/genome/hook.log' "${XDG_STATE_HOME:-$HOME/.local/state}"
+}
+
+# One deduplicated, size-capped breadcrumb per failure. Identical consecutive
+# failures write once; the file is truncated to its last 200 lines once it
+# passes 512 KiB, so a skewed host cannot grow it without bound.
+_hook_log() {
+    local log line
+    log="$(_hook_log_path)"
+    mkdir -p "$(dirname "$log")" 2>/dev/null || return 0
+    line="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown) $*"
+    # Dedup on the MESSAGE, not the timestamp: an identical failure a second
+    # later is still the same skew and must not grow the log.
+    local last
+    last="$(tail -n 1 "$log" 2>/dev/null || true)"
+    case "$last" in *" $*") return 0 ;; esac
+    if [ -f "$log" ] && [ "$(wc -c < "$log" 2>/dev/null || echo 0)" -gt 524288 ]; then
+        tail -n 200 "$log" > "$log.tmp" 2>/dev/null && mv -f "$log.tmp" "$log" || rm -f "$log.tmp"
+    fi
+    printf '%s\n' "$line" >> "$log" 2>/dev/null || true
+}
+
+_resolve_bin() {
+    # Explicit override wins outright: a set-but-bad GENOME_HOOK_BIN fails
+    # open rather than silently falling back to a different genome — that
+    # fallback IS the split-brain this wrapper exists to kill.
+    if [ -n "${GENOME_HOOK_BIN:-}" ]; then
+        [ -x "$GENOME_HOOK_BIN" ] && { printf '%s' "$GENOME_HOOK_BIN"; return 0; }
+        return 1
+    fi
+    local c="$HOME/.local/bin/genome"
+    [ -x "$c" ] && { printf '%s' "$c"; return 0; }
+    command -v genome 2>/dev/null && return 0
+    return 1
+}
+
+_bin_version() {
+    "$1" --version 2>/dev/null | head -n 1 | head -c 120
+}
+
+_cmd_guard() {
+    local payload bin out err rc py_rc
+    payload="$(cat 2>/dev/null || true)"
+    bin="$(_resolve_bin)" || {
+        _hook_log "skew: no genome binary resolved (GENOME_HOOK_BIN unset/unusable, ~/.local/bin/genome missing, genome not on PATH)"
+        exit 0
+    }
+    local -a args=(guard --json)
+    [ "${GENOME_GUARD_ENFORCE:-0}" = "1" ] && args=(guard --enforce --json)
+    out="$(mktemp "${TMPDIR:-/tmp}/genome-hook-out.XXXXXX" 2>/dev/null)" || exit 0
+    err="$(mktemp "${TMPDIR:-/tmp}/genome-hook-err.XXXXXX" 2>/dev/null)" || { rm -f "$out"; exit 0; }
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 10 "$bin" "${args[@]}" >"$out" 2>"$err" <<<"$payload"
+        rc=$?
+    else
+        "$bin" "${args[@]}" >"$out" 2>"$err" <<<"$payload"
+        rc=$?
+    fi
+    # The decision is read from the JSON document on stdout, NEVER from the
+    # bare exit code: argparse's exit 2 carries no decision document and must
+    # fail open. python3 exits 0 having printed the harness answer, 2 for the
+    # GENOME_HOOK_EXIT2 block form, 3 for "not a valid decision document".
+    GENOME_HOOK_ENFORCE="$([ "${GENOME_GUARD_ENFORCE:-0}" = "1" ] && echo 1 || echo 0)" \
+    GENOME_HOOK_EXIT2_FLAG="$([ "${GENOME_HOOK_EXIT2:-0}" = "1" ] && echo 1 || echo 0)" \
+    python3 - "$out" 2>"$err.py" <<'PYEOF'
+import json, os, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(3)
+if not isinstance(d, dict) or d.get("decision") not in ("ALLOW", "WARN", "REDIRECT", "DENY", "SEAL"):
+    sys.exit(3)
+dec = d.get("decision")
+code = d.get("code") or ""
+reason = str(d.get("reason") or "")
+enforce = os.environ.get("GENOME_HOOK_ENFORCE") == "1"
+exit2 = os.environ.get("GENOME_HOOK_EXIT2_FLAG") == "1"
+if enforce and dec in ("DENY", "SEAL") and code:
+    msg = f"{code}: {reason}"
+    if exit2:
+        sys.stderr.write(msg + "\n")
+        sys.exit(2)
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "deny",
+        "permissionDecisionReason": msg}}))
+    sys.exit(0)
+if dec != "ALLOW":
+    # Advisory visibility: the verdict reaches the agent, the call proceeds.
+    msg = (code + ": " if code else "") + reason
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "allow",
+        "permissionDecisionReason": msg}}))
+sys.exit(0)
+PYEOF
+    py_rc=$?
+    if [ "$py_rc" -ne 0 ] && [ "$py_rc" -ne 2 ]; then
+        local ver why
+        ver="$(_bin_version "$bin")"
+        why="$(head -n 1 "$err" 2>/dev/null | head -c 120)"
+        _hook_log "skew: rc=$rc bin=$bin ver=${ver:-?} stderr=${why:-<none>} (no valid decision JSON on stdout)"
+        rm -f "$out" "$err" "$err.py"
+        exit 0
+    fi
+    if [ "$py_rc" -eq 2 ]; then
+        cat "$err.py" >&2 2>/dev/null || true
+        rm -f "$out" "$err" "$err.py"
+        exit 2
+    fi
+    # py_rc 0: python already printed the harness answer (deny/allow JSON) or
+    # nothing for ALLOW; py_rc 3 was handled above. Either way: fail-open exit.
+    rm -f "$out" "$err" "$err.py"
+    exit 0
+}
+
+_cmd_doctor() {
+    local bin="" ver="" guard_ok="NO" lp
+    lp="$(_hook_log_path)"
+    if bin="$(_resolve_bin)"; then
+        ver="$(_bin_version "$bin")"
+        local probe
+        probe="$(mktemp "${TMPDIR:-/tmp}/genome-hook-probe.XXXXXX" 2>/dev/null)" || probe=""
+        if [ -n "$probe" ]; then
+            if command -v timeout >/dev/null 2>&1; then
+                printf '{}' | timeout 10 "$bin" guard --json >"$probe" 2>/dev/null
+            else
+                printf '{}' | "$bin" guard --json >"$probe" 2>/dev/null
+            fi
+            if python3 - "$probe" >/dev/null 2>&1 <<'PYEOF'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except Exception:
+    sys.exit(1)
+sys.exit(0 if isinstance(d, dict) and "decision" in d else 1)
+PYEOF
+            then
+                guard_ok="yes"
+            fi
+            rm -f "$probe"
+        fi
+    else
+        bin="(none resolved)"
+    fi
+    printf 'genome-hook doctor\n'
+    printf '  binary      : %s\n' "$bin"
+    printf '  version     : %s\n' "${ver:-unknown}"
+    printf '  guard=      : %s\n' "$guard_ok"
+    printf '  enforce     : %s\n' "$([ "${GENOME_GUARD_ENFORCE:-0}" = "1" ] && echo 1 || echo 0)"
+    printf '  exit2       : %s\n' "$([ "${GENOME_HOOK_EXIT2:-0}" = "1" ] && echo 1 || echo 0)"
+    printf '  hook.log    : %s\n' "$lp"
+    if [ -f "$lp" ]; then
+        tail -n 20 "$lp" 2>/dev/null | sed 's/^/    /'
+    fi
+}
+
+case "${1:-}" in
+    guard)  shift; _cmd_guard "$@" ;;
+    doctor) shift; _cmd_doctor "$@" ;;
+    *)      printf 'usage: genome-hook {guard|doctor}\n' >&2; exit 0 ;;
+esac

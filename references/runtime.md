@@ -26,7 +26,9 @@ profile — a repo opts in when it wants the runtime surface.
 genome guard --json        # read one tool-call JSON on stdin, print one decision
 genome guard --enforce     # same decision document; exit 2 only on SEAL or
                            # DENY E318/E034/E031/E032/E033 (the CI/hook gate)
-genome guard install --host claude-code|codex|cursor|opencode|pi [--apply]
+genome guard install --host claude-code|codex|cursor|opencode|pi [--apply] [--enforce]
+genome-hook guard          # canonical fail-open wrapper (see below)
+genome-hook doctor         # resolved binary, version, guard= support, hook.log tail
 ```
 
 The stdin payload is the host's tool-call shape — `{"tool_name", "tool_input",
@@ -40,6 +42,14 @@ The stdin payload is the host's tool-call shape — `{"tool_name", "tool_input",
 **The never-fail contract:** every input — garbage stdin, a non-genome cwd, a
 read-only tool — produces a decision and exit 0. A guard that can crash is a
 guard that blocks the session it protects.
+
+**The exit-2 contract is NOT a block signal on its own.** `--enforce` exits 2
+for the catastrophic set, but argparse *also* exits 2 — `invalid choice`,
+missing subcommand, a CLI that predates `guard` entirely. A hook that treats
+bare exit 2 as "deny" converts every skew into a total tool-call outage —
+that is exactly what happened on 2026-12-25 (see
+`docs/regressions/2026-12-25-guard-hook-cli-skew.md`). **Host hook configs
+must run `genome-hook`, never a bare `genome guard`.**
 
 The pipeline, first match wins:
 
@@ -56,8 +66,11 @@ The pipeline, first match wins:
    / `DENY` in enforce mode.
 5. **Managed-skill tier** — the absolute target resolves under a
    `tier = "locked"` skill in `~/.agents/skills/skill-management/tiers.toml` →
-   unconditional `DENY` (`E034`), evaluated before repo binding: a locked skill
-   is written through its own workflow, never by an agent tool call.
+   unconditional `DENY` (`E034`). tiers.toml is host state, not repo policy,
+   so the check runs on every write payload **before** the `"guard" in
+   modules` gate — a locked skill carrying its own guard-less `genome.toml`
+   (like this repo's skill bundle) still denies (the E29 §6 ordering gap,
+   closed 2026-12-25).
 6. **Typology zone** — a `.md` whose class (read from the *incoming* content,
    falling back to disk for partial edits) lands outside its `allowed_dirs` →
    `REDIRECT` when the canonical home is unambiguous, else `DENY` (enforce) or
@@ -93,14 +106,58 @@ duplication, here-doc bodies) skipped. Writes a command performs *indirectly* �
 are **out of scope** of this static pre-tool inspection; the lint codes and
 review remain the backstop.
 
+### `scripts/genome-hook` — the canonical fail-open wrapper
+
+One tracked bash adapter (`scripts/genome-hook`, installed beside `genome`
+as `~/.local/bin/genome-hook` by `install.sh`, or written by
+`genome guard install --apply`). Stdlib bash + python3 only — no jq, no
+other dependencies.
+
+- **Binary resolution:** `$GENOME_HOOK_BIN` if set and executable, else
+  `~/.local/bin/genome`, else `command -v genome`. It deliberately does NOT
+  fall back to a vendored skill copy — that fallback is how a stale CLI
+  creates split-brain.
+- **The decision rule:** runs `<bin> guard [--enforce] --json` (`--enforce`
+  when `GENOME_GUARD_ENFORCE=1`), captures stdout/stderr/rc, and parses
+  stdout as a JSON object. A block requires ALL of: enforce mode on,
+  `decision ∈ {DENY, SEAL}`, and a non-empty `code`. It then emits the
+  harness-native deny document
+  `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"<code>: <reason>"}}`
+  and exits 0 — or exits 2 with the reason on stderr when
+  `GENOME_HOOK_EXIT2=1` is set (for raw-exit2 callers like the Claude Code
+  plugin adapter).
+- **Fail-open invariant:** EVERY other outcome — missing/non-executable
+  binary, argparse usage error, crash, timeout (10 s), empty/truncated/
+  non-JSON stdout, a missing `decision` key, `rc != 0` without a valid
+  decision document — exits 0 with zero deny output, and appends one
+  deduplicated breadcrumb (timestamp, rc, binary, version, stderr head) to
+  `${XDG_STATE_HOME:-~/.local/state}/genome/hook.log`, truncated to its last
+  200 lines once it passes 512 KiB.
+- `genome-hook doctor` prints the resolved binary, its version, `guard=`
+  support (`yes`/`NO`), the enforce/exit2 flags, and the hook.log tail.
+- `genome doctor` audits `~/.claude/settings.json` and `~/.codex/hooks.json`
+  read-only: it names each genome hook command, flags a RAW `genome guard`
+  entry as a skew risk, and reports the resolved binary's `guard` support.
+
+**Multi-harness blast radius:** Devin imports `~/.claude/settings.json`, so
+a single bad hook command there blocks Claude Code AND Devin (and any other
+importer) at once. That is why the canonical command is the wrapper, and why
+the wrapper — not the CLI — owns the fail-open decision.
+
 ### `genome guard install`
 
 Prints the host adapter plan by default — **dry-run, zero writes**. `--apply`
-merges a minimal stdlib hook snippet into the host's settings file that pipes
-the tool-call JSON to `genome guard --json`. The snippet is generated per host
-(claude-code, codex, cursor, opencode, pi); without `--apply` only the plan and
-the snippet text are printed, so reviewing the adapter never mutates a live
-host config.
+merges a minimal hook entry into the host's settings file that runs the
+canonical `genome-hook` wrapper — it installs/refreshes
+`~/.local/bin/genome-hook` (or `~/.config/genome/genome-hook`) from the bytes
+embedded at build time and writes `"<path>/genome-hook guard"` as the hook
+command, NEVER a raw `genome guard --json`. Any legacy raw or wrapper entry
+is replaced idempotently, converging to exactly one genome entry;
+`GENOME_GUARD_ENFORCE=1` is preserved when `--enforce` is passed or an
+existing entry already carries it. For non-claude-code hosts `--apply`
+stages the delegating snippet under `~/.config/genome/guard/` plus the
+manual wiring step, so `--apply` never corrupts a config format it cannot
+verify.
 
 ## `genome mcp`
 
@@ -225,6 +282,7 @@ enabled = false              # let `genome hooks install` hooks also refresh the
 | path | written by |
 |---|---|
 | `$XDG_CACHE_HOME/genome/guard-queue/<repo-id>/decisions.jsonl` | `genome guard` (non-ALLOW verdicts) |
+| `${XDG_STATE_HOME:-~/.local/state}/genome/hook.log` | `genome-hook` / `guard-adapter.sh` skew breadcrumbs (deduplicated, 200-line cap past 512 KiB) |
 | `$XDG_CACHE_HOME/genome/graphs/<repo-id>/` | `genome graph` (graph.json, graph-patch.json, state) |
 | `$XDG_CACHE_HOME/genome/graphs/global-graph.json` | `genome graph rollup` |
 | `~/.config/genome/daemon.token` | operator-created bearer token for `genome serve` |

@@ -721,6 +721,43 @@ class GlobalApprove(LearnRepo):
         gdoc = _doc(r)
         self.assertNotEqual(gdoc.get("code"), "E034")
 
+    def test_e034_locked_skill_with_guardless_genome_toml(self):
+        # E29 §6 / R25 A1: ~/.agents/skills/project-genome ships its OWN
+        # genome.toml whose modules lack "guard". The write target binds THAT
+        # config, so the "guard not in modules -> ALLOW" gate used to fire
+        # before skill_tier_verdict and the locked-skill DENY was skipped
+        # (the 2026-12-25 smoke-test FAIL). The tier check is host state and
+        # must run before the module gate.
+        skill_dir = self.skills_root / "guardless-skill"
+        skill_dir.mkdir(parents=True)
+        (skill_dir / "genome.toml").write_text(
+            '[genome]\nschema_version = 3\nmodules = ["core"]\n')
+        (self.mgmt / "tiers.toml").write_text(
+            '[skills."guardless-skill"]\ntier = "locked"\n')
+        payload = {"tool_name": "Write",
+                   "tool_input": {"file_path": str(skill_dir / "SKILL.md"),
+                                  "content": "x"},
+                   "cwd": str(self.repo)}
+        r = _run(self.repo, "guard", "--enforce", "--json", env=self.env,
+                 stdin=json.dumps(payload))
+        self.assertEqual(r.returncode, ERR, r.stdout + r.stderr)
+        gdoc = _doc(r)
+        self.assertEqual(gdoc.get("decision"), "DENY")
+        self.assertEqual(gdoc.get("code"), "E034")
+        # a MUTABLE skill carrying the same guardless genome.toml still
+        # hits the module gate and ALLOWs — the fix must not over-deny
+        mut_dir = self.skills_root / "mutable-skill"
+        mut_dir.mkdir(parents=True)
+        (mut_dir / "genome.toml").write_text(
+            '[genome]\nschema_version = 3\nmodules = ["core"]\n')
+        payload["tool_input"]["file_path"] = str(mut_dir / "SKILL.md")
+        r = _run(self.repo, "guard", "--enforce", "--json", env=self.env,
+                 stdin=json.dumps(payload))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        gdoc = _doc(r)
+        self.assertEqual(gdoc.get("decision"), "ALLOW")
+        self.assertIn("not enabled", gdoc.get("reason", ""))
+
     def test_locked_target_refuses_approve_e034(self):
         self._pass_stubs(self.tmp / "calls.log")
         (self.mgmt / "tiers.toml").write_text(

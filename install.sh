@@ -28,6 +28,10 @@
 #   --no-cta       skip the star/donate epilogue (also: SKIP_CTA=1)
 #   --force-root   allow running as root (installs into $HOME of root)
 #   --copy-skill   copy the skill into every root instead of linking one canonical copy
+#   --force-downgrade  allow installing an OLDER genome over a newer one
+#                     (refused by default: a stale PyPI/git ref must never
+#                     silently replace a newer PATH binary — the 2026-12-25
+#                     CLI-skew outage started exactly that way)
 
 set -euo pipefail
 IFS=$'\n\t'
@@ -70,6 +74,7 @@ FROM_GITHUB=0
 COPY_SKILL=0
 SKIP_WT=1
 FROM_LOCAL=""
+FORCE_DOWNGRADE=0
 EXTRA_DIRS=()
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -81,8 +86,9 @@ while [ $# -gt 0 ]; do
     --with-worktrunk) SKIP_WT=0; shift ;;
     --no-cta)      SKIP_CTA=1; shift ;;
     --force-root)  FORCE_ROOT=1; shift ;;
-    --help|-h)     sed -n '2,30p' "$0"; exit 0 ;;
-    *) die "Unknown option: $1 (supported: --skill, --dir <path>, --copy-skill, --from-github, --from-local <path>, --with-worktrunk, --no-cta, --force-root)" ;;
+    --force-downgrade) FORCE_DOWNGRADE=1; shift ;;
+    --help|-h)     sed -n '2,32p' "$0"; exit 0 ;;
+    *) die "Unknown option: $1 (supported: --skill, --dir <path>, --copy-skill, --from-github, --from-local <path>, --with-worktrunk, --no-cta, --force-root, --force-downgrade)" ;;
   esac
 done
 
@@ -164,6 +170,57 @@ if [ "$py_ok" != "1" ]; then
   die "python3 is $py_ver; project-genome needs >= 3.$MIN_PY_MINOR (it uses tomllib, added in 3.11). Upgrade Python, or point PATH at a newer interpreter."
 fi
 info "python3 $py_ver ok"
+
+# ── [SECTION: version-gate] refuse a silent downgrade BEFORE anything is touched ──
+# The 2026-12-25 CLI-skew outage began with an installer run that replaced a
+# newer PATH `genome` with an older build because nothing compared versions.
+# Rule: when BOTH the currently installed version and the target version are
+# parseable (`YYYY.MM.DD-N`), a newer-installed/older-target pair is refused
+# outright — zero modification to the installed binary — unless
+# --force-downgrade says the operator meant it.
+_ver_key() {  # 2026.12.25-4 -> 202612250004 ; empty output when unparseable
+  printf '%s' "$1" | awk -F'[.-]' 'NF==4 && $1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 ~ /^[0-9]+$/ && $4 ~ /^[0-9]+$/ {printf "%s%02d%02d%04d\n", $1, $2, $3, $4}'
+}
+_ver_of_bin() {  # <bin> -> "genome X" version token or ""
+  [ -x "$1" ] || return 0
+  "$1" --version 2>/dev/null | awk '/^genome /{print $2; exit}'
+}
+CURRENT_VERSION=""
+_seen_bins=""
+for cand in "$BIN_DIR/genome" "$HOME/.local/bin/genome" \
+            "$(uv tool dir --bin 2>/dev/null)/genome" "$(command -v genome 2>/dev/null || true)"; do
+  [ -n "$cand" ] && [ -x "$cand" ] || continue
+  case " $_seen_bins " in *" $cand "*) continue ;; esac
+  _seen_bins="$_seen_bins $cand"
+  CURRENT_VERSION="$(_ver_of_bin "$cand")"
+  [ -n "$CURRENT_VERSION" ] && break
+done
+TARGET_VERSION=""
+if [ -n "$FROM_LOCAL" ]; then
+  TARGET_VERSION="$(sed -n 's/^VERSION = "\([^"]*\)".*/\1/p' "$FROM_LOCAL/src/01_constants.py" 2>/dev/null | head -1)"
+elif [ "$FROM_GITHUB" = "1" ]; then
+  TARGET_VERSION="$(python3 - "$BRANCH" <<'PYV' 2>/dev/null || true
+import sys, urllib.request
+try:
+    with urllib.request.urlopen(
+            "https://raw.githubusercontent.com/ishan-parihar/project-genome/"
+            + sys.argv[1] + "/src/01_constants.py", timeout=10) as r:
+        for ln in r.read().decode().splitlines():
+            if ln.startswith('VERSION = "'):
+                print(ln.split('"')[1]); break
+except Exception:
+    pass
+PYV
+)"
+fi
+CUR_KEY="$(_ver_key "$CURRENT_VERSION")"; TGT_KEY="$(_ver_key "$TARGET_VERSION")"
+if [ -n "$CUR_KEY" ] && [ -n "$TGT_KEY" ] && [ "$CUR_KEY" != "$TGT_KEY" ] && [ "$CUR_KEY" \> "$TGT_KEY" ]; then
+  if [ "$FORCE_DOWNGRADE" != "1" ]; then
+    die "refusing to downgrade genome: installed $CURRENT_VERSION is NEWER than the target $TARGET_VERSION — the installed binary was left untouched; pass --force-downgrade to proceed anyway"
+  fi
+  warn "downgrading genome $CURRENT_VERSION -> $TARGET_VERSION (--force-downgrade)"
+fi
+info "version gate: source ${SRC_LABEL:-PyPI $PKG} · installed ${CURRENT_VERSION:-none detected} · target ${TARGET_VERSION:-unknown until install}"
 
 # ── [SECTION: install] the uv → pipx → pip chain ───────────────────────────
 # Each rung degrades gracefully. uv is the best rung (a self-contained tool
@@ -377,6 +434,15 @@ if [ -n "$GENOME_BIN" ]; then
     genome*) info "verified: $VERSION_OUT ($GENOME_BIN)" ;;
     *) die "the installed CLI did not run: $VERSION_OUT" ;;
   esac
+  # Subcommand gate: shipped hooks/adapters call `guard`, `mcp` and
+  # `learn-queue`. A binary that predates them turns every PreToolUse call
+  # into an argparse error — the 2026.12.20-6 build that started the
+  # 2026-12-25 outage lacked exactly `guard`. Warn loudly; never verify a lie.
+  for sub in guard mcp learn-queue; do
+    if ! "$GENOME_BIN" "$sub" --help >/dev/null 2>&1; then
+      warn "installed CLI lacks the \`$sub\` subcommand ($VERSION_OUT) — hooks calling it will fail open only through scripts/genome-hook; reinstall from a current checkout"
+    fi
+  done
 elif [ "$CLI_UNMET" = "1" ]; then
   # nothing was installed to verify, and an existing genome on PATH is not this
   # run's artifact: say so rather than printing a success it did not earn
@@ -405,6 +471,49 @@ register_install() {  # register_install <kind> <path> [note]
   fi
 }
 [ -n "$GENOME_BIN" ] && register_install bin "$GENOME_BIN" "via install.sh ($installed_with)"
+
+# ── [SECTION: genome-hook] the canonical fail-open guard wrapper ────────────
+# Host hooks must never run a bare `genome guard` — that is the 2026-12-25
+# skew outage. They run scripts/genome-hook, which resolves the binary,
+# parses the decision JSON itself, and fails open on every skew. Ship it
+# beside the verified binary so `guard install` and hook configs have ONE
+# canonical path. Sources: the local checkout for --from-local; the same
+# git ref for --from-github; raw.githubusercontent.com@main otherwise (the
+# wrapper is skew-proof by design, so the newest copy is always safe).
+HOOK_SRC=""
+HOOK_TMP=""
+if [ -n "$FROM_LOCAL" ] && [ -f "$FROM_LOCAL/scripts/genome-hook" ]; then
+  HOOK_SRC="$FROM_LOCAL/scripts/genome-hook"
+elif [ -z "$FROM_LOCAL" ]; then
+  HOOK_TMP="$(mktemp "${TMPDIR:-/tmp}/genome-hook.XXXXXX" 2>/dev/null || true)"
+  if [ -n "$HOOK_TMP" ]; then
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --max-time 20 "https://raw.githubusercontent.com/ishan-parihar/project-genome/$BRANCH/scripts/genome-hook" -o "$HOOK_TMP" 2>/dev/null || true
+    elif command -v wget >/dev/null 2>&1; then
+      wget -q -T 20 -O "$HOOK_TMP" "https://raw.githubusercontent.com/ishan-parihar/project-genome/$BRANCH/scripts/genome-hook" 2>/dev/null || true
+    fi
+    if [ -s "$HOOK_TMP" ]; then
+      HOOK_SRC="$HOOK_TMP"
+    else
+      rm -f "$HOOK_TMP"; HOOK_TMP=""
+      warn "could not fetch scripts/genome-hook — `genome guard install --apply` can still write it from the embedded copy"
+    fi
+  fi
+fi
+if [ -n "$HOOK_SRC" ]; then
+  HOOK_DIR="$(dirname "$GENOME_BIN" 2>/dev/null || true)"
+  [ -n "$HOOK_DIR" ] || HOOK_DIR="$BIN_DIR"
+  HOOK_DST="$HOOK_DIR/genome-hook"
+  if mkdir -p "$HOOK_DIR" 2>/dev/null \
+     && { [ ! -f "$HOOK_DST" ] || cmp -s "$HOOK_SRC" "$HOOK_DST" 2>/dev/null \
+          || { cp -a "$HOOK_DST" "$HOOK_DST.bak-$(date +%Y%m%d%H%M%S)" 2>/dev/null || true; }; } \
+     && cp "$HOOK_SRC" "$HOOK_DST" 2>/dev/null && chmod 755 "$HOOK_DST" 2>/dev/null; then
+    info "installed hook wrapper: $HOOK_DST"
+  else
+    warn "could not install genome-hook to $HOOK_DST — `genome guard install --apply` can write it"
+  fi
+  [ -n "$HOOK_TMP" ] && rm -f "$HOOK_TMP"
+fi
 
 # ── [SECTION: worktrunk] the parallel-agent worktree CLI (optional, off by default) ──
 # `wt` (worktrunk) gives each parallel agent an isolated git worktree; the agents module

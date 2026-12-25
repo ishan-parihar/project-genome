@@ -1,5 +1,5 @@
 ---
-verified: "7ddeab3"
+verified: "0ef7ecd"
 covers: "src/**,scripts/genome,scripts/build.py,project_genome/**"
 ---
 
@@ -54,7 +54,13 @@ a subcommand (`graph`), or a presence-gated config table (`layout`, `learn`):
   (`--enforce` narrows the exit-2 set to SEAL and DENY E318/E034/E031–E033).
   Steps 2–7 reuse the lint's own constants (`SENSITIVE_*`, the `E316` residue
   list, `_doc_class`, `_code_budget_cfg`, `layout_verdict`), so a guard verdict
-  and the lint verdict cannot disagree about what a path is.
+  and the lint verdict cannot disagree about what a path is. The managed-skill
+  `E034` tier check runs on every write payload BEFORE the `[genome] modules`
+  gate — tiers.toml is host state, so a locked skill's own guard-less
+  `genome.toml` cannot switch the check off (the E29 §6 ordering gap).
+  `guard install --apply` merges the canonical `genome-hook` wrapper into the
+  host config — never a raw `genome guard` — and installs the wrapper beside
+  `genome` from bytes embedded at build time.
 - `src/16h_daemon.py` — `genome mcp` (JSON-RPC stdio, eleven read-only tools),
   `genome serve` (loopback HTTP: `/health`, `/mcp`, `/events`), and
   `genome hooks install` (post-commit/post-checkout index refresh, dry-run by
@@ -76,6 +82,20 @@ a subcommand (`graph`), or a presence-gated config table (`layout`, `learn`):
   (submit/list/validate/approve/reject/prune/tiers/receipts) staging proposals
   a human approves — nothing self-applies, and `tiers` only writes
   `~/.agents/skills/skill-management/tiers.toml` under `--write`.
+
+Host hook configs never call `genome guard` directly. They run
+`scripts/genome-hook` — one tracked bash adapter, installed beside `genome`
+as `~/.local/bin/genome-hook` by `install.sh` (or written by `guard install
+--apply`) — which resolves the binary (`$GENOME_HOOK_BIN`, then
+`~/.local/bin/genome`, then PATH), runs `guard --json`, and treats a block as
+real ONLY when the parsed decision is `DENY`/`SEAL` with a `code` under
+enforce mode. Every other outcome — missing binary, argparse usage error, a
+CLI that predates `guard`, malformed stdout — exits 0 with a bounded,
+deduplicated breadcrumb in `~/.local/state/genome/hook.log`. The 2026-12-25
+outage was a raw `genome guard --json` hook meeting a `guard`-less CLI:
+argparse's exit 2 is indistinguishable from a real block, so every tool call
+in every harness importing `~/.claude/settings.json` was denied
+(`docs/regressions/2026-12-25-guard-hook-cli-skew.md`).
 
 `references/runtime.md` is the operator-facing manual for the first three;
 `references/lint-rules.md` owns the wave-5 codes (E031–E036, W031–W032).
@@ -164,7 +184,7 @@ that must not stop to fix things.
 | `ask <question>` | retrieve an answer without reading the tree |
 | `doctor` | health: tracked size, records, unmet roles |
 | `kb lint` | the estate: every registered repo, its own CLI's own rules |
-| `guard --json [--enforce]` / `guard install --host H [--apply]` | the PreToolUse decision pipeline and its dry-run host adapters |
+| `guard --json [--enforce]` / `guard install --host H [--apply] [--enforce]` | the PreToolUse decision pipeline and its dry-run host adapters; `--apply` merges the canonical `genome-hook` wrapper |
 | `layout allow\|list\|check` | the `[layout]` topology surface (`[layout]`-gated) |
 | `skill-link` / `learn-queue submit\|list\|validate\|approve\|reject\|prune\|tiers\|receipts` | the `[skills]` learn queue (`[skills]`-gated) |
 | `mcp` / `serve` / `hooks install [--apply]` | the daemon surfaces: JSON-RPC stdio, loopback HTTP, git-hook index refresh |

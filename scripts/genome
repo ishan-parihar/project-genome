@@ -188,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.25-3"
+VERSION = "2026.12.25-4"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -5643,6 +5643,85 @@ def doctor_findings(cfg: Cfg) -> tuple[list[str], list[str]]:
                             "`ask --index`/`graph` rebuilds it incrementally")
         except OSError:
             pass
+    ah_finds, ah_info = _guard_hook_audit()
+    finds += ah_finds
+    info += ah_info
+    return finds, info
+
+
+def _guard_hook_audit() -> tuple[list[str], list[str]]:
+    """Read-only audit of host hook configs for the genome guard surface.
+
+    The 2026-12-25 outage was a raw `genome guard --json` hook command meeting
+    a CLI that predated `guard`: argparse's exit 2 IS the harness block
+    signal, and Devin imports ~/.claude/settings.json so every harness felt
+    it. This audit names what each host config actually runs, whether it is
+    the canonical fail-open `genome-hook` wrapper, and whether the resolved
+    binary can answer `guard` — skew becomes visible BEFORE it is an outage.
+    Never raises: a missing or malformed config is a note, not a crash."""
+    finds: list[str] = []
+    info: list[str] = []
+    home = Path.home()
+    cmds: list[tuple[str, str]] = []  # (config path, command string)
+    for cfgp in (home / ".claude" / "settings.json", home / ".codex" / "hooks.json"):
+        try:
+            if not cfgp.is_file():
+                continue
+            doc = json.loads(cfgp.read_text(errors="replace") or "{}")
+        except (OSError, json.JSONDecodeError):
+            info.append(f"guard hook audit: {cfgp} unreadable or not JSON — hook commands not inspected")
+            continue
+        stack = [doc]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                c = node.get("command")
+                if isinstance(c, str) and "genome" in c:
+                    cmds.append((str(cfgp), c))
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+    if not cmds:
+        return finds, info
+    # The binary the hooks will actually reach: same resolution order as
+    # scripts/genome-hook — explicit override, then ~/.local/bin, then PATH.
+    bin_path = os.environ.get("GENOME_HOOK_BIN") or ""
+    if not (bin_path and os.access(bin_path, os.X_OK)):
+        cand = home / ".local" / "bin" / "genome"
+        bin_path = str(cand) if cand.is_file() and os.access(cand, os.X_OK) \
+            else (shutil.which("genome") or "")
+    ver = ""
+    guard_ok = "NO"
+    if bin_path:
+        try:
+            r = subprocess.run([bin_path, "--version"], capture_output=True,
+                               text=True, timeout=5)
+            ver = (r.stdout or r.stderr).splitlines()[0] if (r.stdout or r.stderr).splitlines() else ""
+        except (OSError, subprocess.TimeoutExpired, IndexError):
+            pass
+        try:
+            r = subprocess.run([bin_path, "guard", "--json"], input="{}",
+                               capture_output=True, text=True, timeout=5)
+            if r.returncode == 0:
+                d = json.loads(r.stdout[r.stdout.index("{"):])
+                guard_ok = "yes" if isinstance(d, dict) and "decision" in d else "NO"
+        except Exception:
+            pass
+    for cfgp, cmd in cmds:
+        kind = ("canonical genome-hook wrapper" if "genome-hook" in cmd
+                else "RAW `genome guard` — skew-prone (2026-12-25 outage shape)"
+                if "genome guard" in cmd else "genome-related, unclassified")
+        info.append(f"guard hook: {cfgp} runs `{cmd}` ({kind})")
+        if "genome-hook" not in cmd and "genome guard" in cmd:
+            finds.append(f"guard hook skew risk: {cfgp} runs a raw `genome guard` command — "
+                         f"replace it with the canonical wrapper (`genome guard install --host "
+                         f"claude-code --apply` writes `{home}/.local/bin/genome-hook` and merges it)")
+    info.append(f"guard hook audit: genome bin={bin_path or '(none on PATH)'} "
+                f"version={ver or '?'} guard={'yes' if guard_ok == 'yes' else 'NO'}")
+    if guard_ok == "NO" and bin_path:
+        finds.append(f"guard hook skew risk: resolved genome `{bin_path}` ({ver or 'unknown'}) "
+                     f"does not answer `guard --json` — every hook call will fail open at best, "
+                     f"block everything at worst; reinstall a current genome")
     return finds, info
 
 
@@ -10942,33 +11021,51 @@ def guard_decide(payload: dict) -> dict:
                         break
                 if out["decision"] == "ALLOW":
                     out["reason"] = "no genome.toml upward — not a genome repo"
-            elif "guard" not in getattr(cfg, "modules", set()):
-                out["reason"] = "guard module not enabled in genome.toml"
             else:
-                best = dict(out)
-                best["path"] = ""
+                # Step 5 (E034) is host state, not repo policy: tiers.toml
+                # applies unconditionally and runs BEFORE the "guard" module
+                # gate — the bound genome.toml may be a managed skill's own
+                # copy (which ships no "guard" module) and must not unlock
+                # writes inside a locked skill (E29 §6 / 2026-12-25 incident).
+                tier_hit = None
                 for raw_p in paths:
-                    rel = _guard_rel(cfg, raw_p)
-                    if rel is None:
-                        # Step 5 runs on the ABSOLUTE path before repo binding:
-                        # a locked managed skill denies even outside the repo.
-                        hit = skill_tier_verdict(raw_p, base=cfg.root)
-                        if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
-                                GUARD_SEVERITY.get(best["decision"], 0):
-                            best = dict(hit)
-                            best["path"] = str(raw_p)
-                        continue
-                    d = _guard_decide_path(cfg, rel, contents, raw_p)
-                    if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
-                        best = dict(d)
-                        best["path"] = rel
-                if not paths or (best["decision"] == "ALLOW" and not best.get("reason")):
-                    best["reason"] = best.get("reason") or \
-                        ("no write target inside the repo" if not paths else "allowed")
-                out = best
-                out["tool"] = str(payload.get("tool_name") or payload.get("name") or "")
-                if out["decision"] != "ALLOW":
+                    hit = skill_tier_verdict(raw_p, base=cfg.root)
+                    if hit:
+                        tier_hit = dict(hit)
+                        tier_hit["path"] = str(raw_p)
+                        break
+                if tier_hit is not None:
+                    out = tier_hit
+                    out["tool"] = str(payload.get("tool_name")
+                                      or payload.get("name") or "")
                     _guard_queue(cfg, out)
+                elif "guard" not in getattr(cfg, "modules", set()):
+                    out["reason"] = "guard module not enabled in genome.toml"
+                else:
+                    best = dict(out)
+                    best["path"] = ""
+                    for raw_p in paths:
+                        rel = _guard_rel(cfg, raw_p)
+                        if rel is None:
+                            # Step 5 runs on the ABSOLUTE path before repo binding:
+                            # a locked managed skill denies even outside the repo.
+                            hit = skill_tier_verdict(raw_p, base=cfg.root)
+                            if hit and GUARD_SEVERITY.get(hit["decision"], 0) > \
+                                    GUARD_SEVERITY.get(best["decision"], 0):
+                                best = dict(hit)
+                                best["path"] = str(raw_p)
+                            continue
+                        d = _guard_decide_path(cfg, rel, contents, raw_p)
+                        if GUARD_SEVERITY.get(d["decision"], 0) > GUARD_SEVERITY.get(best["decision"], 0):
+                            best = dict(d)
+                            best["path"] = rel
+                    if not paths or (best["decision"] == "ALLOW" and not best.get("reason")):
+                        best["reason"] = best.get("reason") or \
+                            ("no write target inside the repo" if not paths else "allowed")
+                    out = best
+                    out["tool"] = str(payload.get("tool_name") or payload.get("name") or "")
+                    if out["decision"] != "ALLOW":
+                        _guard_queue(cfg, out)
     except Exception as e:  # never-fail contract: any internal error is an ALLOW
         out = {"decision": "ALLOW", "reason": f"guard internal error (allowed): {e}",
                "redirect_to": "", "code": None}
@@ -11012,17 +11109,81 @@ def cmd_guard(args) -> None:
 # ---------------------------------------------------------------- guard install (P2-2)
 
 # The hook snippet each host runs on every tool call. It is deliberately
-# minimal: pipe the harness's tool-call JSON to `genome guard --json` and, for
-# the blocking decisions, surface `reason` to the agent. Hosts without a
-# PreToolUse-equivalent get the same snippet plus manual wiring notes — genome
-# never edits a host config schema it cannot verify.
+# minimal: delegate to the canonical `genome-hook` wrapper, which resolves the
+# genome binary, parses the decision JSON itself, and NEVER exits non-zero on
+# skew — the 2026-12-25 outage was a bare `genome guard --json` inheriting
+# argparse's exit 2 when the installed CLI predated the subcommand. Hosts
+# without a PreToolUse-equivalent get the same snippet plus manual wiring
+# notes — genome never edits a host config schema it cannot verify.
 
 _GUARD_SNIPPET = (
     "#!/bin/sh\n"
-    "# genome guard adapter — pipes the tool-call JSON on stdin to `genome guard --json`.\n"
+    "# genome guard adapter — canonical fail-open wrapper.\n"
+    "# `genome-hook guard` resolves the genome binary, parses the decision\n"
+    "# JSON itself, and fails OPEN on every skew (missing binary, argparse\n"
+    "# error, crash, malformed JSON). Only GENOME_GUARD_ENFORCE=1 + a real\n"
+    "# DENY/SEAL decision blocks the call. Skew breadcrumbs land in\n"
+    "# ${XDG_STATE_HOME:-~/.local/state}/genome/hook.log.\n"
     "# Install: genome guard install --host <host> --apply\n"
-    "genome guard --json\n"
+    "HOOK=\"\"\n"
+    "for c in \"$(command -v genome-hook 2>/dev/null)\" \"$HOME/.local/bin/genome-hook\" \"$HOME/.config/genome/genome-hook\"; do\n"
+    "  [ -n \"$c\" ] && [ -x \"$c\" ] && { HOOK=\"$c\"; break; }\n"
+    "done\n"
+    "[ -z \"$HOOK\" ] && exit 0\n"
+    "exec \"$HOOK\" guard\n"
 )
+
+
+def _guard_hook_script() -> str:
+    """The canonical wrapper's bytes: GENOME_HOOK_SCRIPT is embedded at build
+    time from scripts/genome-hook (see scripts/build.py); a src-tree run
+    without the embedded part falls back to the file beside this one."""
+    script = globals().get("GENOME_HOOK_SCRIPT")
+    if script:
+        return script
+    here = Path(__file__).resolve().parent
+    for cand in (here / "genome-hook", here.parent / "scripts" / "genome-hook"):
+        try:
+            if cand.is_file():
+                return cand.read_text()
+        except OSError:
+            continue
+    return ""
+
+
+def _guard_install_hook() -> Path:
+    """Install/refresh the canonical `genome-hook` wrapper and return the path
+    hook commands should name. Prefers ~/.local/bin (next to `genome`, on
+    every harness PATH); ~/.config/genome/ is the fallback. Returns the
+    intended path even when the write fails — `genome-hook doctor` and the
+    hook.log breadcrumbs are how a failed install stays visible."""
+    cands = [Path.home() / ".local" / "bin" / "genome-hook",
+             Path.home() / ".config" / "genome" / "genome-hook"]
+    target = next((c for c in cands if c.parent.is_dir() and os.access(c.parent, os.W_OK)), cands[1])
+    content = _guard_hook_script()
+    if content:
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if not target.is_file() or target.read_text() != content:
+                tmp = target.with_name(f".{target.name}.genome-tmp.{os.getpid()}")
+                tmp.write_text(content)
+                os.chmod(tmp, 0o755)
+                os.replace(tmp, target)
+        except OSError:
+            pass
+    return target
+
+
+def _is_genome_guard_cmd(cmd: str) -> bool:
+    """True for any PreToolUse command that IS a genome guard invocation —
+    raw `genome guard ...` (the skew-prone form) or the canonical wrapper.
+    Used to find and replace legacy entries idempotently."""
+    return "genome-hook" in cmd or "genome guard" in cmd
+
+
+def _guard_enforce_cmd(hook: Path, enforce: bool) -> str:
+    base = f"{hook} guard"
+    return f"env GENOME_GUARD_ENFORCE=1 {base}" if enforce else base
 
 
 def _guard_install_plan(host: str) -> dict:
@@ -11032,7 +11193,7 @@ def _guard_install_plan(host: str) -> dict:
         target = home / ".claude" / "settings.json"
         return {"host": host, "mode": "merge-json",
                 "target": str(target),
-                "action": "merge a PreToolUse hook running `genome guard --json` into settings.json",
+                "action": "install/refresh the canonical `genome-hook` wrapper and merge a PreToolUse hook running it into settings.json (never a raw `genome guard`)",
                 "snippet": _GUARD_SNIPPET}
     if host == "cursor":
         return {"host": host, "mode": "snippet",
@@ -11042,7 +11203,7 @@ def _guard_install_plan(host: str) -> dict:
     if host == "codex":
         return {"host": host, "mode": "snippet",
                 "target": str(home / ".codex" / "config.toml"),
-                "action": "codex has no PreToolUse hook surface; run the snippet from a wrapper or alias `genome guard --json`",
+                "action": "codex has no PreToolUse hook surface; run the snippet from a wrapper or alias `genome-hook guard`",
                 "snippet": _GUARD_SNIPPET}
     if host == "opencode":
         return {"host": host, "mode": "snippet",
@@ -11057,9 +11218,16 @@ def _guard_install_plan(host: str) -> dict:
     die(f"unknown host `{host}` (known: claude-code, codex, cursor, opencode, pi)", ERR)
 
 
-def _guard_claude_merge(target: Path) -> str:
+def _guard_claude_merge(target: Path, enforce: bool = False) -> str:
     """Merge a PreToolUse hook into ~/.claude/settings.json. Returns a one-line
-    description of what changed; preserves every existing key."""
+    description of what changed; preserves every existing key.
+
+    The command written is ALWAYS the canonical `genome-hook` wrapper —
+    installed/refreshed here from the bytes embedded at build time — never a
+    raw `genome guard --json` (the 2026-12-25 skew outage). Any legacy raw or
+    wrapper entry already present is replaced idempotently, so re-running
+    converges to exactly one genome entry; `GENOME_GUARD_ENFORCE=1` is kept
+    when --enforce is passed OR an existing entry already carries it."""
     data: dict = {}
     if target.is_file():
         try:
@@ -11074,14 +11242,28 @@ def _guard_claude_merge(target: Path) -> str:
     pre = hooks.setdefault("PreToolUse", [])
     if not isinstance(pre, list):
         pre = hooks["PreToolUse"] = []
-    entry = {"matcher": "", "hooks": [{"type": "command",
-                                      "command": "genome guard --json"}]}
-    if entry not in pre:
-        pre.append(entry)
+    already_enforced = any(
+        isinstance(g, dict) and isinstance(g.get("hooks"), list)
+        and any(isinstance(h, dict) and h.get("type") == "command"
+                and "GENOME_GUARD_ENFORCE=1" in str(h.get("command") or "")
+                for h in g["hooks"])
+        for g in pre)
+    hook = _guard_install_hook()
+    cmd = _guard_enforce_cmd(hook, enforce or already_enforced)
+    kept = []
+    for group in pre:
+        if isinstance(group, dict) and isinstance(group.get("hooks"), list):
+            group["hooks"] = [h for h in group["hooks"]
+                              if not (isinstance(h, dict) and h.get("type") == "command"
+                                      and _is_genome_guard_cmd(str(h.get("command") or "")))]
+        kept.append(group)
+    kept.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
+    hooks["PreToolUse"] = kept
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.genome-tmp.{os.getpid()}")
     tmp.write_text(json.dumps(data, indent=2) + "\n")
     os.replace(tmp, target)
-    return f"merged PreToolUse hook into {target}"
+    return f"merged PreToolUse hook into {target} (canonical: {cmd})"
 
 
 def cmd_guard_install(args) -> None:
@@ -11110,14 +11292,18 @@ def cmd_guard_install(args) -> None:
         print(plan["snippet"], end="")
         return
     if host == "claude-code":
-        print("  " + _guard_claude_merge(Path(plan["target"])))
+        # _guard_claude_merge installs/refreshes the wrapper itself.
+        print("  " + _guard_claude_merge(Path(plan["target"]),
+                                        enforce=bool(getattr(args, "enforce", False))))
         return
+    hook = _guard_install_hook()
     stage = Path.home() / ".config" / "genome" / "guard"
     stage.mkdir(parents=True, exist_ok=True)
     snippet_path = stage / f"{host}-guard.sh"
     atomic_write(snippet_path, plan["snippet"])
     os.chmod(snippet_path, 0o755)
     print(f"  staged snippet at {snippet_path} — wire it per the action above")
+    print(f"  canonical wrapper: {hook}")
 # ---------------------------------------------------------------- daemon: mcp / serve / hooks
 #
 # Wave-3 P2-3. Three surfaces over the same read-only core:
@@ -20243,6 +20429,12 @@ BLUEPRINTS = {
     'ontology': '# ontology: mapping the architecture of reality. Axioms anchor, theses derive, witnesses corroborate, joints set the agenda.\n# Shaped on HoloOS (status ladder, theory_doc_v2 derivation patterns, 5-phase catalyst protocol) without its content.\n[blueprint]\nname = "ontology"\nversion = "1"\nsummary = "axioms → derivations → theses on the ladder ai-draft → canonical-hypothesis → canonical (human-only); witnesses corroborate but never ground; open joints are the agenda"\nmodules = ["core", "records"]\nroutes = [\n  ["what is canonical, what is hypothesis, what is draft", "`docs/ONTOLOGY.md` (generated)"],\n  ["what to work on next (open joints by priority)", "`genome view agenda` / wake QUEUE"],\n  ["how a thesis is derived, back to its axioms", "`genome graph path TH-n AX-n` / `genome show TH-n`"],\n  ["incoming catalyst and where each is in the protocol", "`ontology/catalysts.jsonl` (`genome find catalyst`)"],\n]\nplaybook = \'\'\'\n**What this is.** An ontology built by derivation.\n- `axiom`: a trusted anchor. An agent may *propose* one (it stays `proposed`) and derive from it; only a human\n  adopts it, and a human reviews the chain before anything above `ai-draft` stands.\n- `thesis`: a structural claim. It climbs the ladder **ai-draft → canonical-hypothesis → canonical**:\n  - every agent-written thesis starts at `ai-draft`;\n  - `canonical-hypothesis` needs a `derived_by` derivation and, as evidence, a red-team thesis of this very thesis\n    (`red_team_of` pointing at it). Write the antithesis first; if it stands unanswered, open a `joint` for it rather\n    than treating the thesis as having survived;\n  - `canonical` is human-only.\n- `derivation`: the reified "derives from" edge. Its premises are axioms, theses or concepts, and its `pattern`\n  is one of structural-mirroring, fractal-recursion, invariant-vs-decoration, witness-corroboration or none.\n- `witness`: external corroboration (a tradition, a science, a text), kept in its own voice: `quote` plus\n  `locator`. It starts `noted`, which means "quoted but not checked" (a quote recalled from memory stays `noted`);\n  `verified` needs evidence that the words were checked against the text; only then `incorporated`.\n- `concept`: a holon or category in a holarchy (`is_a`, `part_of`, symmetric `mirrors`).\n- `joint`: an open question. Open joints are the research agenda.\n\n**Rules the schema enforces.**\n- **Derive, don\'t borrow.** A witness can corroborate a thesis (`corroborated_by`) but cannot be a premise. A\n  derivation\'s `from` does not accept witnesses.\n- **Keep thesis and antithesis.** A red-team is a thesis in its own right (`red_team_of`), written and kept. If the\n  antithesis wins, the red-teamed thesis moves to `superseded` with a `notice` (it is never deleted). If it\n  survives, it advances (loop step 4), citing the antithesis as evidence.\n- **Supersession cascades.** A derivation built on a superseded premise is flagged (E510) and moves to\n  `suspended`. A thesis derived by a suspended derivation is flagged in turn and goes back to `ai-draft` to be\n  re-derived.\n- **Scope is declared.** Every thesis says whether it claims to hold cosmologically, within a domain, or locally.\n\n**Catalyst protocol.** A `catalyst` (append-only) is any incoming input: a user prompt, a red-team, a witness\nincorporation, an open-joint resolution or a framework evolution. It walks five phases, each enforced on write:\n1. `received`.\n2. `articulated`: the claim is stated.\n3. `red-teamed`: thesis and antithesis both recorded; evidence is the antithesis id.\n4. `corroborated`: witnesses checked; evidence is the id of a witness that is `verified` or `incorporated` (an unchecked\n   one is refused, so a recalled quote cannot pass for corroboration). If the witness cannot be checked, the catalyst\n   stays at `red-teamed` and in the queue until someone with the text verifies it; do not `drop` it, which says the\n   input was abandoned. Everything else it produced is already in the graph.\n5. `placed`: the result sits in the graph; evidence is the thesis or joint it produced.\n\n**The loop.**\n1. `genome wake`. The QUEUE shows high-priority open joints, theses awaiting human review, and catalysts in flight.\n2. Log the input: `genome new catalyst --title "…" --set type=user-prompt`. When the thesis exists, link it:\n   `genome link CA-0001 targets TH-0001`, and at the end `genome link CA-0001 produced TH-0001,TH-0002,WI-0001,J-0001`\n   (a catalyst cannot be `placed` before it has produced something).\n3. Draft: `genome new thesis --title "…" --set statement="…" --set scope=domain --link about=CN-4 --link raises=J-0012`.\n   Then derive: `genome new derivation --title "…" --set pattern=structural-mirroring --set steps="…" --link from=AX-001,TH-0003`\n   and `genome link TH-0009 derived_by DV-0004`.\n4. Red-team: write the antithesis, `genome new thesis … --link red_team_of=TH-0009`. Then\n   `genome move DV-0004 red-teamed --evidence TH-0010` and `genome move TH-0009 canonical-hypothesis --evidence TH-0010`.\n5. Corroborate: `genome new witness --title "…" --set tradition="…" --set quote="…" --set locator="…"`, then\n   `genome link TH-0009 corroborated_by WI-0002`.\n6. Place it in the architecture:\n   - `genome graph neighbors TH-0009 --depth 2` shows its surroundings;\n   - `genome graph path TH-0009 AX-001` checks the derivation chain;\n   - `genome graph hubs --kind concept` shows the load-bearing concepts;\n   - `genome graph gaps --kind concept` shows structure implied but not stated, which becomes a new joint;\n   - `genome graph cycles` shows circular derivations, which must be broken.\n7. Before retiring or superseding anything, preview it: `genome impact AX-001 --to retired` lists each entity that\n   would be flagged, hop by hop, with the exact `genome move` that clears each hop. It changes nothing.\n8. Resolve joints with evidence: `genome move J-0012 resolved --evidence TH-0009 && genome link J-0012 resolved_by TH-0009`.\n9. `genome close`. Promotion is the operator\'s, in this order: `genome move DV-0004 accepted --evidence <review> --human\n   <name>`, then `genome move TH-0009 canonical --evidence <review> --human <name>`. (The schema requires a\n   derivation to exist; accepting it first is the review order, not enforced.) Several relations in one `new`: repeat the\n   flag, `--link about=CN-4 --link raises=J-12`; commas separate targets of one relation only.\n\'\'\'\n\n[kinds.axiom]\npath = "ontology/axioms"\nid = "AX-{n:03}"\nmutability = "amendable"\nfields = { statement = "text!", rationale = "text" }\nstates = ["proposed", "adopted", "retired"]\ntransitions = { proposed = ["adopted"], adopted = ["retired"], retired = ["adopted"] }\nhuman_only = ["adopted", "retired"]\n\n[kinds.thesis]\npath = "ontology/theses"\nid = "TH-{n:04}"\nmutability = "amendable"\nfields = { statement = "text!", scope = "enum:cosmological|domain|local!", coordinate = "text", notice = "text" }\nstates = ["ai-draft", "canonical-hypothesis", "canonical", "superseded"]\ninitial = "ai-draft"\ntransitions = { ai-draft = ["canonical-hypothesis", "superseded"], canonical-hypothesis = ["canonical", "ai-draft", "superseded"], canonical = ["superseded"] }\nevidence_on = ["canonical-hypothesis", "canonical", "superseded"]\nevidence_ref = { canonical-hypothesis = "thesis?red_team_of=@self" }\nhuman_only = ["canonical"]\nquarantine = "ai-draft"\n[kinds.thesis.relations]\nderived_by = { to = "derivation", required_in = ["canonical-hypothesis", "canonical"], taint = ["suspended", "rejected"], inverse = "concludes" }\nred_team_of = { to = "thesis", inverse = "red-teamed-by" }\nsupersedes = { to = "thesis", inverse = "superseded-by" }\ncorroborated_by = { to = "witness", inverse = "corroborates" }\nabout = { to = "concept", inverse = "described-by" }\nraises = { to = "joint", inverse = "raised-by" }\n\n[kinds.derivation]\npath = "ontology/derivations"\nid = "DV-{n:04}"\nfields = { pattern = "enum:structural-mirroring|fractal-recursion|invariant-vs-decoration|witness-corroboration|none!", steps = "text" }\nstates = ["drafted", "red-teamed", "accepted", "rejected", "suspended"]\ntransitions = { drafted = ["red-teamed"], red-teamed = ["accepted", "rejected", "drafted"], suspended = ["drafted"], rejected = ["drafted"] }\nevidence_on = ["red-teamed", "accepted"]\nhuman_only = ["accepted"]\nquarantine = "suspended"\n[kinds.derivation.relations]\nfrom = { to = "axiom|thesis|concept", min = 1, taint = ["superseded", "retired"], inverse = "premise-of" }\n\n[kinds.concept]\npath = "ontology/concepts"\nid = "CN-{n:04}"\nfields = { definition = "text!", level = "text", realm = "text" }\n[kinds.concept.relations]\nis_a = { to = "concept", inverse = "kind" }\npart_of = { to = "concept", inverse = "has-part" }\nmirrors = { to = "concept", symmetric = true }\ndefined_in = { to = "thesis|axiom", max = 1, graph = false, inverse = "defines" }\n\n[kinds.witness]\npath = "ontology/witnesses"\nid = "WI-{n:04}"\nmutability = "amendable"\nfields = { tradition = "text!", quote = "text!", locator = "text" }\nstates = ["noted", "verified", "incorporated"]\ntransitions = { noted = ["verified"], verified = ["incorporated"] }\nevidence_on = ["verified", "incorporated"]\n\n[kinds.joint]\npath = "ontology/joints"\nid = "J-{n:04}"\nfields = { question = "text!", priority = "enum:high|medium|low!", series = "text" }\nstates = ["open", "partially-resolved", "resolved", "dissolved"]\ntransitions = { open = ["partially-resolved", "resolved", "dissolved"], partially-resolved = ["resolved", "dissolved", "open"], resolved = ["open"] }\nevidence_on = ["partially-resolved", "resolved", "dissolved"]\n[kinds.joint.relations]\nresolved_by = { to = "thesis", max = 1, required_in = ["resolved"], inverse = "resolves" }\nconcerns = { to = "concept|thesis|axiom", inverse = "joint" }\n\n[kinds.catalyst]\npath = "ontology/catalysts.jsonl"\nstore = "jsonl"\nid = "CA-{n:04}"\nfields = { type = "enum:user-prompt|red-team|witness-incorporation|open-joint-resolution|framework-evolution!", summary = "text" }\nstates = ["received", "articulated", "red-teamed", "corroborated", "placed", "dropped"]\ntransitions = { received = ["articulated", "dropped"], articulated = ["red-teamed", "dropped"], red-teamed = ["corroborated", "dropped"], corroborated = ["placed"] }\nevidence_on = ["red-teamed", "corroborated", "placed"]\nevidence_ref = { corroborated = "witness?state=verified|incorporated" }\n[kinds.catalyst.relations]\ntargets = { to = "thesis|joint|concept|axiom", graph = false, inverse = "catalysed-by" }\nproduced = { to = "thesis|witness|joint|concept|derivation", required_in = ["placed"], graph = false, inverse = "produced-by" }\n\n[views.agenda]\nkind = "joint"\nwhere = ["priority=high", "state!=resolved", "state!=dissolved"]\nwake = true\n\n[views.awaiting-review]\nkind = "thesis"\nstate = "canonical-hypothesis"\nwake = true\n\n[views.unverified-witnesses]\nkind = "witness"\nstate = "noted"\nwake = true\n\n[views.catalyst-in-flight]\nkind = "catalyst"\nwhere = ["state!=placed", "state!=dropped"]\nwake = true\n\n[views.thesis-counts]\nkind = "thesis"\ngroup_count = true\ninto = "docs/ONTOLOGY.md#thesis-counts"\n\n[views.joint-counts]\nkind = "joint"\ngroup_count = true\ninto = "docs/ONTOLOGY.md#joint-counts"\n\n[views.canon]\nkind = "thesis"\nstate = "canonical"\ncolumns = ["id", "scope", "title"]\ninto = "docs/ONTOLOGY.md#canon"\n',
     'venture-pipeline': '# venture-pipeline: the three lanes that turn a signal into paid work (job, freelance, architecture). Each lane keeps its\n# own ladder, because the rules differ (a lead needs a named person; an application does not). One append-only outcome\n# ledger, shared by all three, is the only input to the lane score.\n[blueprint]\nname = "venture-pipeline"\nversion = "1"\nsummary = "job applications, freelance gigs and architecture leads, each on its own ladder; triggers are not leads; outcomes are an append-only ledger that drives the lane score"\nmodules = ["core", "records"]\nroutes = [\n  ["which lane loses hours this week, and why", "`docs/PIPELINE.md` (lane score, written weekly by the score script from the outcome ledger)"],\n  ["which applications and gigs need a human now", "`genome view agenda-applications` / `agenda-gigs` / wake QUEUE"],\n  ["what is a trigger and which architecture items are not leads", "`genome view triggers` (never counted)"],\n  ["every send, reply, interview, offer and win, in order", "`pipeline/outcomes.jsonl` (`genome find outcome`)"],\n  ["who a lead is, and whether their CRM record exists", "`genome find contact` (crm_ref → relationship-crm)"],\n]\nplaybook = \'\'\'\n**What this is.** The revenue pipeline for three lanes. A lane is a ladder of states for one kind of item; the kinds do\nnot share a ladder, because the gates differ. Everything that is sent, answered or won is one row in `outcome`.\n\n- `application` (job lane, career-pipeline): a remote job application. States follow career-pipeline\'s\n  `application_status_transitions`: discovered, applied, responded, interviewed, offered, closed-won, rejected, withdrawn.\n- `gig` (freelance lane, freelance-agency): an inbound or outbound freelance lead. States follow freelance-agency\'s\n  statuses: new, contacted, negotiating, closed-won, closed-lost, stale.\n- `lead` (architecture lane, architectural-leads): a signal that may yield a person. It starts as `trigger`.\n- `contact`: a named human, with the `crm_ref` of their relationship-crm record. No state.\n- `outcome` (append-only ledger): one row per send, failure, reply, interview, offer, win or loss. The ledger is the\n  only input to the lane score. Other event kinds in the ventures\' own logs (score, track, enrich, research and so on)\n  are not outcomes and do not belong here.\n\n**Rules the schema enforces.**\n- **A trigger is not a lead** (architectural-leads DA-RG-052). A `lead` in `trigger` has no person. It cannot pass\n  `new` to `contacted` without one: `contacted` and every later state need a `person` relation whose contact has a `crm_ref`.\n  Counts reported as pipeline come from `new` and later only.\n- **Sending is evidence.** `applied`, `contacted` and `new`-to-`contacted` moves need an `outcome` row about the item\n  (evidence_ref). Write the row first, then move the item.\n- **Wins are human-only.** `closed-won` (gig, application) and `won` in the ledger are set only with `--human`: a paid\n  engagement or an accepted offer is confirmed by the operator, not inferred from a reply.\n- **The ledger is append-only.** A mistaken row is corrected by a new row, never by an edit.\n\n**Lane score (revenue plan §3).** Score = P(first paid reply within 30 days) × first ticket ÷ days to cash, per lane,\ncomputed weekly from the `outcome` rows. The score is computed by a script, not the kernel; its result is written into\n`docs/PIPELINE.md`. The lowest-scoring lane loses hours first, and no lane closes by default. **The count zones in\n`docs/PIPELINE.md` are stale until `genome emit` is re-run: run it after any row write, or the dashboard shows the\ncounts from the last emit, not the rows.**\n\n**Gates before auto-send.** None is passed yet. Sends run by hand, under per-lane daily caps, and each one is logged\nas an `outcome` row. Automatic sending waits for the revenue plan\'s §6 gates.\n\n**Mapping from the ventures\' own ladders (for a later migration; this blueprint moves no data).**\n- career-pipeline `application_statuses` → `application` states, one to one.\n- freelance-agency statuses `new`, `contacted`, `negotiating`, `closed-won`, `closed-lost`, `stale` → `gig` states, one to one.\n- freelance-agency event kinds `outcome`, `outreach`, `rejected`, `send_failed` → `outcome` states `sent`, `failed`, `lost`.\n- architectural-leads items with no named person stay `trigger`; the 301 current items are triggers, not leads.\n\'\'\'\n\n[kinds.application]\npath = "pipeline/applications"\nid = "AP-{n:04}"\nfields = { employer = "text!", country = "text", source = "text", url = "text" }\nstates = ["discovered", "applied", "responded", "interviewed", "offered", "closed-won", "rejected", "withdrawn", "stale"]\ninitial = "discovered"\ntransitions = { discovered = ["applied", "rejected", "withdrawn", "stale"], applied = ["responded", "interviewed", "rejected", "withdrawn"], responded = ["interviewed", "offered", "rejected", "withdrawn"], interviewed = ["offered", "rejected", "withdrawn"], offered = ["closed-won", "rejected", "withdrawn"], stale = ["discovered"] }\nevidence_on = ["applied"]\nevidence_ref = { applied = "outcome?about=@self" }\nhuman_only = ["closed-won"]\n[kinds.application.relations]\nperson = { to = "contact", max = 1, inverse = "contact-of" }\n\n[kinds.gig]\npath = "pipeline/gigs"\nid = "GG-{n:04}"\nfields = { client = "text", domain = "enum:freelance|consulting|product|inbound!", value = "text", channel = "text" }\nstates = ["new", "contacted", "negotiating", "closed-won", "closed-lost", "stale"]\ninitial = "new"\ntransitions = { new = ["contacted", "stale"], contacted = ["negotiating", "closed-lost", "stale"], negotiating = ["closed-won", "closed-lost", "stale"], stale = ["new"] }\nevidence_on = ["contacted"]\nevidence_ref = { contacted = "outcome?about=@self" }\nhuman_only = ["closed-won"]\n[kinds.gig.relations]\nperson = { to = "contact", max = 1, inverse = "contact-of" }\n\n[kinds.lead]\npath = "pipeline/leads"\nid = "LD-{n:04}"\nfields = { signal_stream = "enum:builder|smb|homeowner!", location = "text", score = "text" }\nstates = ["trigger", "new", "contacted", "replied", "negotiating", "closed-won", "closed-lost", "stale"]\ninitial = "trigger"\ntransitions = { trigger = ["new", "stale"], new = ["contacted", "stale"], contacted = ["replied", "closed-lost", "stale"], replied = ["negotiating", "closed-won", "closed-lost"], negotiating = ["closed-won", "closed-lost", "stale"], stale = ["trigger"] }\nevidence_on = ["contacted"]\nevidence_ref = { contacted = "outcome?about=@self" }\nhuman_only = ["closed-won"]\n[kinds.lead.relations]\nperson = { to = "contact", max = 1, required_in = ["contacted", "replied", "negotiating", "closed-won", "closed-lost"], inverse = "contact-of" }\n\n[kinds.contact]\npath = "pipeline/contacts"\nid = "CT-{n:04}"\nfields = { name = "text!", crm_ref = "text!" }\n\n[kinds.outcome]\nstore = "jsonl"\npath = "pipeline/outcomes.jsonl"\nid = "OU-{n:04}"\nmutability = "append-only"\nfields = { venture = "enum:job|freelance|architecture!", channel = "text", amount = "text", note = "text" }\nstates = ["sent", "failed", "reply", "interview", "offer", "won", "lost"]\ninitial = "sent"\ntransitions = { sent = ["failed", "reply", "interview", "offer", "won", "lost"], reply = ["interview", "offer", "won", "lost"], interview = ["offer", "won", "lost"], offer = ["won", "lost"] }\nhuman_only = ["won"]\n[kinds.outcome.relations]\nabout = { to = "application|gig|lead", max = 1, inverse = "outcome" }\n\n[views.agenda-applications]\nkind = "application"\nwhere = ["state!=discovered", "state!=applied", "state!=rejected", "state!=withdrawn", "state!=closed-won", "state!=stale"]\nwake = true\n\n[views.agenda-gigs]\nkind = "gig"\nwhere = ["state!=new", "state!=closed-won", "state!=closed-lost", "state!=stale"]\nwake = true\n\n[views.triggers]\nkind = "lead"\nstate = "trigger"\nwake = false\n\n[views.counts-applications]\nkind = "application"\ngroup_count = true\ninto = "docs/PIPELINE.md#application-counts"\n\n[views.counts-gigs]\nkind = "gig"\ngroup_count = true\ninto = "docs/PIPELINE.md#gig-counts"\n\n[views.counts-leads]\nkind = "lead"\ngroup_count = true\ninto = "docs/PIPELINE.md#lead-counts"\n',
 }
+
+
+# ---------------------------------------------------------------- genome-hook
+
+# Generated by scripts/build.py from scripts/genome-hook; edit that file, not this block.
+GENOME_HOOK_SCRIPT = "#!/usr/bin/env bash\n# genome-hook \u2014 the canonical, fail-open PreToolUse adapter for `genome guard`.\n#\n# WHY THIS EXISTS (2026-12-25 CLI-skew outage): a hook that ran\n# `genome guard --json` directly inherited argparse's exit 2 when the\n# installed CLI predated the `guard` subcommand \u2014 and exit 2 is ALSO the\n# harness's \"block this tool call\" signal, so every tool call on the machine\n# was denied (Devin imports ~/.claude/settings.json, so the blast radius was\n# every harness at once). Host configs must run THIS wrapper, never a bare\n# `genome guard`:\n#\n#   * it resolves the genome binary itself \u2014 $GENOME_HOOK_BIN, then\n#     ~/.local/bin/genome, then PATH \u2014 and NEVER falls back to a vendored\n#     skill copy (that fallback is how a stale CLI gets picked);\n#   * it parses the decision JSON itself and blocks ONLY on a real\n#     DENY/SEAL decision carrying a code, and only when\n#     GENOME_GUARD_ENFORCE=1;\n#   * EVERY other failure \u2014 missing/non-executable binary, argparse usage\n#     error, crash, timeout, empty or malformed JSON, a missing `decision`\n#     key \u2014 exits 0 (fail open) and appends ONE deduplicated line to\n#     ${XDG_STATE_HOME:-~/.local/state}/genome/hook.log, capped at the last\n#     200 lines once the file passes 512 KB.\n#\n# Subcommands:\n#   guard     read one PreToolUse JSON payload on stdin (Claude Code / Devin\n#             tool-call shape) and answer in harness-native form\n#   doctor    print the resolved binary, its version, `guard` support, and\n#             the hook.log tail\n#\n# Environment:\n#   GENOME_HOOK_BIN      explicit genome binary (skips auto-resolution;\n#                        a set-but-bad value fails open, never falls through)\n#   GENOME_GUARD_ENFORCE \"1\" -> a real DENY/SEAL decision blocks the call\n#   GENOME_HOOK_EXIT2    \"1\" -> a blocking decision exits 2 with the reason\n#                        on stderr instead of the harness-native deny JSON\n#                        (exit 0). Default is the Claude/Devin-native\n#                        {\"hookSpecificOutput\":{...,\"permissionDecision\":\"deny\"}}\n#\n# Stdlib only: bash + python3 for JSON. No jq, no other dependencies.\n\nset -u\n\n_hook_log_path() {\n    printf '%s/genome/hook.log' \"${XDG_STATE_HOME:-$HOME/.local/state}\"\n}\n\n# One deduplicated, size-capped breadcrumb per failure. Identical consecutive\n# failures write once; the file is truncated to its last 200 lines once it\n# passes 512 KiB, so a skewed host cannot grow it without bound.\n_hook_log() {\n    local log line\n    log=\"$(_hook_log_path)\"\n    mkdir -p \"$(dirname \"$log\")\" 2>/dev/null || return 0\n    line=\"$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown) $*\"\n    # Dedup on the MESSAGE, not the timestamp: an identical failure a second\n    # later is still the same skew and must not grow the log.\n    local last\n    last=\"$(tail -n 1 \"$log\" 2>/dev/null || true)\"\n    case \"$last\" in *\" $*\") return 0 ;; esac\n    if [ -f \"$log\" ] && [ \"$(wc -c < \"$log\" 2>/dev/null || echo 0)\" -gt 524288 ]; then\n        tail -n 200 \"$log\" > \"$log.tmp\" 2>/dev/null && mv -f \"$log.tmp\" \"$log\" || rm -f \"$log.tmp\"\n    fi\n    printf '%s\\n' \"$line\" >> \"$log\" 2>/dev/null || true\n}\n\n_resolve_bin() {\n    # Explicit override wins outright: a set-but-bad GENOME_HOOK_BIN fails\n    # open rather than silently falling back to a different genome \u2014 that\n    # fallback IS the split-brain this wrapper exists to kill.\n    if [ -n \"${GENOME_HOOK_BIN:-}\" ]; then\n        [ -x \"$GENOME_HOOK_BIN\" ] && { printf '%s' \"$GENOME_HOOK_BIN\"; return 0; }\n        return 1\n    fi\n    local c=\"$HOME/.local/bin/genome\"\n    [ -x \"$c\" ] && { printf '%s' \"$c\"; return 0; }\n    command -v genome 2>/dev/null && return 0\n    return 1\n}\n\n_bin_version() {\n    \"$1\" --version 2>/dev/null | head -n 1 | head -c 120\n}\n\n_cmd_guard() {\n    local payload bin out err rc py_rc\n    payload=\"$(cat 2>/dev/null || true)\"\n    bin=\"$(_resolve_bin)\" || {\n        _hook_log \"skew: no genome binary resolved (GENOME_HOOK_BIN unset/unusable, ~/.local/bin/genome missing, genome not on PATH)\"\n        exit 0\n    }\n    local -a args=(guard --json)\n    [ \"${GENOME_GUARD_ENFORCE:-0}\" = \"1\" ] && args=(guard --enforce --json)\n    out=\"$(mktemp \"${TMPDIR:-/tmp}/genome-hook-out.XXXXXX\" 2>/dev/null)\" || exit 0\n    err=\"$(mktemp \"${TMPDIR:-/tmp}/genome-hook-err.XXXXXX\" 2>/dev/null)\" || { rm -f \"$out\"; exit 0; }\n    if command -v timeout >/dev/null 2>&1; then\n        timeout 10 \"$bin\" \"${args[@]}\" >\"$out\" 2>\"$err\" <<<\"$payload\"\n        rc=$?\n    else\n        \"$bin\" \"${args[@]}\" >\"$out\" 2>\"$err\" <<<\"$payload\"\n        rc=$?\n    fi\n    # The decision is read from the JSON document on stdout, NEVER from the\n    # bare exit code: argparse's exit 2 carries no decision document and must\n    # fail open. python3 exits 0 having printed the harness answer, 2 for the\n    # GENOME_HOOK_EXIT2 block form, 3 for \"not a valid decision document\".\n    GENOME_HOOK_ENFORCE=\"$([ \"${GENOME_GUARD_ENFORCE:-0}\" = \"1\" ] && echo 1 || echo 0)\" \\\n    GENOME_HOOK_EXIT2_FLAG=\"$([ \"${GENOME_HOOK_EXIT2:-0}\" = \"1\" ] && echo 1 || echo 0)\" \\\n    python3 - \"$out\" 2>\"$err.py\" <<'PYEOF'\nimport json, os, sys\ntry:\n    d = json.load(open(sys.argv[1]))\nexcept Exception:\n    sys.exit(3)\nif not isinstance(d, dict) or d.get(\"decision\") not in (\"ALLOW\", \"WARN\", \"REDIRECT\", \"DENY\", \"SEAL\"):\n    sys.exit(3)\ndec = d.get(\"decision\")\ncode = d.get(\"code\") or \"\"\nreason = str(d.get(\"reason\") or \"\")\nenforce = os.environ.get(\"GENOME_HOOK_ENFORCE\") == \"1\"\nexit2 = os.environ.get(\"GENOME_HOOK_EXIT2_FLAG\") == \"1\"\nif enforce and dec in (\"DENY\", \"SEAL\") and code:\n    msg = f\"{code}: {reason}\"\n    if exit2:\n        sys.stderr.write(msg + \"\\n\")\n        sys.exit(2)\n    print(json.dumps({\"hookSpecificOutput\": {\n        \"hookEventName\": \"PreToolUse\",\n        \"permissionDecision\": \"deny\",\n        \"permissionDecisionReason\": msg}}))\n    sys.exit(0)\nif dec != \"ALLOW\":\n    # Advisory visibility: the verdict reaches the agent, the call proceeds.\n    msg = (code + \": \" if code else \"\") + reason\n    print(json.dumps({\"hookSpecificOutput\": {\n        \"hookEventName\": \"PreToolUse\",\n        \"permissionDecision\": \"allow\",\n        \"permissionDecisionReason\": msg}}))\nsys.exit(0)\nPYEOF\n    py_rc=$?\n    if [ \"$py_rc\" -ne 0 ] && [ \"$py_rc\" -ne 2 ]; then\n        local ver why\n        ver=\"$(_bin_version \"$bin\")\"\n        why=\"$(head -n 1 \"$err\" 2>/dev/null | head -c 120)\"\n        _hook_log \"skew: rc=$rc bin=$bin ver=${ver:-?} stderr=${why:-<none>} (no valid decision JSON on stdout)\"\n        rm -f \"$out\" \"$err\" \"$err.py\"\n        exit 0\n    fi\n    if [ \"$py_rc\" -eq 2 ]; then\n        cat \"$err.py\" >&2 2>/dev/null || true\n        rm -f \"$out\" \"$err\" \"$err.py\"\n        exit 2\n    fi\n    # py_rc 0: python already printed the harness answer (deny/allow JSON) or\n    # nothing for ALLOW; py_rc 3 was handled above. Either way: fail-open exit.\n    rm -f \"$out\" \"$err\" \"$err.py\"\n    exit 0\n}\n\n_cmd_doctor() {\n    local bin=\"\" ver=\"\" guard_ok=\"NO\" lp\n    lp=\"$(_hook_log_path)\"\n    if bin=\"$(_resolve_bin)\"; then\n        ver=\"$(_bin_version \"$bin\")\"\n        local probe\n        probe=\"$(mktemp \"${TMPDIR:-/tmp}/genome-hook-probe.XXXXXX\" 2>/dev/null)\" || probe=\"\"\n        if [ -n \"$probe\" ]; then\n            if command -v timeout >/dev/null 2>&1; then\n                printf '{}' | timeout 10 \"$bin\" guard --json >\"$probe\" 2>/dev/null\n            else\n                printf '{}' | \"$bin\" guard --json >\"$probe\" 2>/dev/null\n            fi\n            if python3 - \"$probe\" >/dev/null 2>&1 <<'PYEOF'\nimport json, sys\ntry:\n    d = json.load(open(sys.argv[1]))\nexcept Exception:\n    sys.exit(1)\nsys.exit(0 if isinstance(d, dict) and \"decision\" in d else 1)\nPYEOF\n            then\n                guard_ok=\"yes\"\n            fi\n            rm -f \"$probe\"\n        fi\n    else\n        bin=\"(none resolved)\"\n    fi\n    printf 'genome-hook doctor\\n'\n    printf '  binary      : %s\\n' \"$bin\"\n    printf '  version     : %s\\n' \"${ver:-unknown}\"\n    printf '  guard=      : %s\\n' \"$guard_ok\"\n    printf '  enforce     : %s\\n' \"$([ \"${GENOME_GUARD_ENFORCE:-0}\" = \"1\" ] && echo 1 || echo 0)\"\n    printf '  exit2       : %s\\n' \"$([ \"${GENOME_HOOK_EXIT2:-0}\" = \"1\" ] && echo 1 || echo 0)\"\n    printf '  hook.log    : %s\\n' \"$lp\"\n    if [ -f \"$lp\" ]; then\n        tail -n 20 \"$lp\" 2>/dev/null | sed 's/^/    /'\n    fi\n}\n\ncase \"${1:-}\" in\n    guard)  shift; _cmd_guard \"$@\" ;;\n    doctor) shift; _cmd_doctor \"$@\" ;;\n    *)      printf 'usage: genome-hook {guard|doctor}\\n' >&2; exit 0 ;;\nesac\n"
 
 
 # ---------------------------------------------------------------- main
