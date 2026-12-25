@@ -1,5 +1,5 @@
 ---
-verified: "69a95ac"
+verified: "a447a9a"
 covers: "src/**,scripts/genome,scripts/build.py,project_genome/**"
 ---
 
