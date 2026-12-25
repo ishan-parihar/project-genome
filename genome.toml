@@ -84,3 +84,21 @@ max_chars = 40960
 
 [typology.evidence]
 allowed_dirs = ["evidence", "benchmarks", "docs/kb"]
+
+# Wave-5 pilot (E30/R28, 2026-12-25): [layout] topology guardrails warn-first.
+# mode = "warn" governs guard verdicts; lint still reports undeclared topology
+# as E031-class errors, so the lists below enumerate the real top level
+# (verified against ls 2026-12-25). canonical_homes declares intent only —
+# neither alias dir exists, so no E033. [skills] stays inert until the first
+# `genome skill-link` writes the ledger anchor.
+[layout]
+enabled = true
+mode = "warn"
+kind = "python"
+allowed_top_dirs = ["assets", "blueprints", "dist", "docs", "evals", "evidence", "plugins", "project_genome", "references", "research", "scratch", "scripts", "src", "tests"]
+allowed_top_files = ["*.genome-lock", "FUNDING.yml", "install.ps1", "install.sh"]
+canonical_homes = { audits = "docs/audit", plans = "docs/plans" }
+
+[skills]
+enabled = true
+ledger = "docs/skills/LEDGER.jsonl"
