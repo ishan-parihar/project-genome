@@ -188,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.25-5"
+VERSION = "2026.12.26-1"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -342,7 +342,7 @@ CONFIG_KEYS = {
     "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist",
              "context_bytes", "context_for", "dated_pattern",
              "emitters", "evidence_roots", "gate", "ledger_tocs", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
-             "resume_lines", "toc_lines", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
+             "resume_lines", "toc_lines", "transients_mode", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
              "worklog_index", "worklog_width"},
     "agents": {"claim_ttl_minutes"},
     "records": {"archive", "mode", "prefix", "recon_hours", "width", "zones", "required", "governed_by"},
@@ -388,6 +388,11 @@ CONFIG_KEYS = {
     "layout": {"enabled", "mode", "kind", "allowed_top_dirs", "allowed_top_files",
                "allowed_nested_globs", "canonical_homes", "max_children_per_dir",
                "ignore_globs", "allow"},
+    # `[extensions]` is the opt-in seam for repo-local checks the kernel does not
+    # own (src/16j_extensions.py). Presence alone never executes anything: a
+    # declared module runs only under GENOME_ALLOW_EXTENSIONS=1, inside the repo
+    # root, with a read-only context — see references/core.md § extensions.
+    "extensions": {"lint_module", "wake_module"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
@@ -2957,6 +2962,32 @@ def _key_hint(cfg: Cfg, key: str) -> str:
     return f" — did you mean `[sec] {near[0]}`?".replace("[sec]", f"[{sec}]") if near else ""
 
 
+_PLAN_TITLE_STOPWORDS = {
+    "prereg", "plan", "question", "questions", "answer", "answers", "same",
+    "dated", "form", "version", "final", "draft", "the", "and", "for", "with",
+}
+
+
+# A hypothesis-id-shaped token in a title (`a85`, `h12`): letter + 2-3 digits. Pioneer-qf's
+# fork hardcoded `a(\d{2,3})` for its own A### ids; upstream generalizes to any single-letter
+# prefix so `research.hyp_prefix = "H"` ids discriminate the same way.
+_HYP_ID_RE = re.compile(r"\b[a-z]\d{2,3}\b")
+
+
+def plan_question_tokens(title: str) -> set[str]:
+    """Title tokens that distinguish two plan questions (ported from pioneer-qf's fork).
+
+    Dates and file-format words are metadata, not question identity; a declared
+    hypothesis id IS identity — two preregs testing different hypotheses are
+    different questions even when their titles differ only by a number.
+    """
+    lower = title.lower()
+    raw = re.findall(r"[a-z0-9]{4,}", lower)
+    toks = {t for t in raw if t not in _PLAN_TITLE_STOPWORDS and not (len(t) == 4 and t.isdigit())}
+    toks |= {f"hyp{m}" for m in _HYP_ID_RE.findall(lower)}
+    return toks
+
+
 def lint_core(cfg: Cfg) -> list[str]:
     out: list[str] = [f"E017 genome.toml: unknown key {k} (a typo here switches a check off silently)"
                       f"{_key_hint(cfg, k)}"
@@ -3122,10 +3153,11 @@ def lint_core(cfg: Cfg) -> list[str]:
     # asks / rulings
     if cfg.has("asks"):
         days = cfg.get("core", "ask_days", 3)
+        seen_asks: dict[str, list[tuple[str, str]]] = {}
         for r in rows(cfg.path("asks")):
             if len(r) < 6:
                 continue
-            rid, asked, st, _, _, applied = r[:6]
+            rid, asked, st, _ask, _, applied = r[:6]
             if st not in ASK_VOCAB:
                 out.append(f"E013 asks {rid}: status `{st}` not in {ASK_VOCAB}")
             if st == "ruled" and applied in ("", "—"):
@@ -3140,6 +3172,20 @@ def lint_core(cfg: Cfg) -> list[str]:
                 age = 0
             if st == "open" and age > days:
                 out.append(f"W014 asks {rid}: open for {age} days — re-ask the operator or withdraw it")
+            # A live question asked twice is a routing defect (ported from pioneer-qf's fork):
+            # the same question text on two rows means one supersedes the other, and only the
+            # live row naming the twin is the fix. EVERY row registers — the withdrawn twin is
+            # exactly the case that has to be on file for the next live row to compare against.
+            if len(_ask) >= 40:
+                key = " ".join(_ask.lower().split())[:80]
+                if st == "open":
+                    for other in seen_asks.get(key, ()):
+                        # the twin may be named in ANY cell; the live row naming it is the fix
+                        if f"{other[0]}" in str(r) or f"{other[0]}" in _ask:
+                            continue
+                        out.append(f"W205 asks {rid} (open) and {other[0]} ({other[1]}) ask the SAME question "
+                                   f"({len(_ask)} chars) — one supersedes the other; name it in the live row")
+                seen_asks.setdefault(key, []).append((rid, st))
     # numbered worklog
     if worklog_numbered(cfg):
         nums: dict[str, list[str]] = {}
@@ -3181,12 +3227,17 @@ def lint_core(cfg: Cfg) -> list[str]:
             # The dates are not part of the question (F1 port): two plans named `2026-10-24`
             # and `2026-10-17` shared `2026` and scored exactly 0.50 against the threshold —
             # a false positive on the document pair an operator is most likely to open.
-            bare = re.sub(r"\b\d[\d-]*\d?\b", " ", h.lower())
-            titles.append((f.name, set(re.findall(r"[a-z0-9]{4,}", bare))))
+            # Fork port (pioneer-qf): hypothesis ids discriminate, boilerplate stopwords
+            # drop, threshold 0.60 — the stock-cohort false positive.
+            ids = set(_HYP_ID_RE.findall(h.lower()))
+            titles.append((f.name, plan_question_tokens(h), ids))
         for i in range(len(titles)):
             for j in range(i + 1, len(titles)):
                 a, b = titles[i][1], titles[j][1]
-                if a and b and len(a & b) / len(a | b) >= 0.5:
+                ai, bi = titles[i][2], titles[j][2]
+                if ai and bi and ai != bi:
+                    continue
+                if a and b and len(a & b) / len(a | b) >= 0.60:
                     out.append(f"W006 plans `{titles[i][0]}` and `{titles[j][0]}` answer the same question — keep one owner")
     out += lint_seed(cfg)  # the declared project contract: core, not integrity, so a
                            # repo that names its surfaces is checked with core alone
@@ -3244,6 +3295,31 @@ def lint_records(cfg: Cfg) -> list[str]:
             out.append(f"E103 {cfg.rel(r['path'])} is {r['status']} but still active — `genome rec supersede/retire` moves it")
         if not r["title"]:
             out.append(f"E101 {cfg.rel(r['path'])}: no title")
+    # Two records carrying the same title or description is a one-owner-per-question
+    # violation that duplicate-ID (E102) cannot see (ported from pioneer-qf's fork).
+    # Normalization folds case and punctuation; short titles/descriptions are exempt —
+    # two records may legitimately share a terse label, never a 25+ char question.
+    def _norm(s: str) -> str:
+        s = re.sub(r"[^a-z0-9 ]", " ", (s or "").lower())
+        return " ".join(s.split())
+    titles: dict[str, list[str]] = {}
+    for r in active:
+        t = _norm(r["title"])
+        if len(t) >= 25:
+            titles.setdefault(t[:70], []).append(r["id"])
+    for t, ids in titles.items():
+        if len(ids) > 1:
+            out.append(f"W204 records {', '.join(sorted(ids))} carry the SAME title ({len(t)} chars) — "
+                       f"one owner per question; merge, supersede or delete one")
+    descs: dict[str, list[str]] = {}
+    for r in active:
+        d = _norm(r.get("desc", ""))
+        if len(d) >= 120:
+            descs.setdefault(d[:200], []).append(r["id"])
+    for _, ids in descs.items():
+        if len(ids) > 1:
+            out.append(f"W204 records {', '.join(sorted(ids))} carry the SAME description — "
+                       f"one owner per question")
     known = {r["id"] for r in active + gone}
     pat = re.compile(rf"\b{re.escape(rec_prefix(cfg))}(?:AD|RG)-\d+\b")
     for r in active:
@@ -4374,6 +4450,9 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
                 out += lint_typology(cfg)
         if cfg.get("code_budgets", "enabled", False):
             out += lint_code_budgets(cfg)
+        # `[extensions]` is presence-gated like `learn`: the section declares the
+        # seam, GENOME_ALLOW_EXTENSIONS=1 decides whether repo-local code runs.
+        out += lint_extensions(cfg)
     return out
 
 
@@ -5987,6 +6066,14 @@ def cmd_wake(args) -> None:
         print(f"  (+{len(warns) - 3} more — `genome lint`)")
     cached = cached_app_health(cfg)
     print(f"app: {cached}")
+    ext = wake_extensions(cfg)
+    if ext:
+        print("\n## EXTENSIONS")
+        for name, doc in ext.items():
+            if "error" in doc:
+                print(f"- {name}: error — {doc['error']}")
+            else:
+                print(f"- {name}: " + ", ".join(f"{k}={v}" for k, v in doc.items()))
     print("\nNext: `genome ask \"<question>\"` → the owning section; `genome context \"<question>\"` → the "
           "owning sections AND their text, up to core.context_bytes.")
 
@@ -6033,6 +6120,9 @@ def _wake_doc(cfg: Cfg, args=None) -> dict:
         doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"), "at": d.get("at")}
     if args is not None:
         doc["worklog_tail"] = _worklog_tail(cfg, 20)
+    ext = wake_extensions(cfg)
+    if ext:
+        doc["extensions"] = ext
     return doc
 
 
@@ -9164,6 +9254,13 @@ def cmd_tadopt(args) -> None:
     return 0
 
 
+# `core.transients_mode = "warn"` demotes ONLY the unadopted-dated-file finding to
+# W020 — the per-file triage noise a repo with a large backlog cannot clear at once
+# (operant measured 173, 2026-12-26). Register defects stay E020 in both modes:
+# warn covers the backlog, never a lie in the register itself.
+TRANSIENTS_MODES = ("error", "warn")
+
+
 def lint_transients(cfg) -> list[str]:
     """The E020 findings: a dated file with no row, a row with no file, a terminal row
     with no disposition.
@@ -9172,8 +9269,14 @@ def lint_transients(cfg) -> list[str]:
     them through the normal per-code cap. `cmd_transients lint` wraps this, so the two
     cannot disagree — there is one implementation.
     """
-    rows = load_transients(cfg)
+    mode = cfg.get("core", "transients_mode", "error")
     out = []
+    if mode not in TRANSIENTS_MODES:
+        out.append(f"E017 genome.toml: [core] transients_mode = `{mode}` is not one of "
+                   f"{', '.join(TRANSIENTS_MODES)} — a mistyped mode silently picks a severity")
+    warn = mode == "warn"
+    unadopted = "W020" if warn else "E020"
+    rows = load_transients(cfg)
     seen = set()
     for r in rows:
         seen.add(r["path"])
@@ -9188,7 +9291,7 @@ def lint_transients(cfg) -> list[str]:
                        f"target and no evidence — a file deleted without saying what it knew")
     for rel in dated_transients(cfg):
         if rel not in seen:
-            out.append(f"E020 dated file `{rel}` has no transients row — "
+            out.append(f"{unadopted} dated file `{rel}` has no transients row — "
                        f"`genome tadopt {rel}` to adopt it, or delete it")
     return out
 
@@ -12867,6 +12970,182 @@ def cmd_graphify(args) -> None:
             die(f"graphify update failed (rc={rc})", ERR)
         return
     die(f"unknown graph subcommand `{sub}` ({', '.join(GRAPHIFY_SUBCMDS)})", ERR)
+# ---------------------------------------------------------------- extensions seam
+#
+# `[extensions] lint_module` / `wake_module` name a repo-relative `.py` file that
+# may contribute findings the kernel does not own (a domain gate, a bespoke
+# register check). The seam exists so a repo does not have to fork `bin/genome`
+# for three checks — pioneer-qf carried exactly that fork for rg092/E210, the
+# prereg rho_max gate and the wake frontier fields.
+#
+# THE SECURITY INVARIANT: declaring a module NEVER executes it. Code runs only
+# when ALL of these hold:
+#   * `GENOME_ALLOW_EXTENSIONS=1` is in the environment (explicit per-invocation
+#     opt-in — a committed config alone can never turn it on), and
+#   * the path is repo-relative, ends in `.py`, resolves inside the repo root,
+#     and no symlink along the way escapes it.
+# Without the env flag the lint emits ONE W021 naming what was skipped; wake
+# adds nothing. A trusted module that fails to load, raises, or breaks the
+# return contract is ONE E023 — never a crash, never a silent pass.
+#
+# Contract (documented in references/core.md § extensions):
+#   lint(ctx) -> iterable of finding strings, each starting `X### ` (any code —
+#       extension codes are the repo's own; they need no lint-rules row here).
+#   wake(ctx) -> dict, merged into the wake document under `extensions.<name>`.
+#   ctx = {"root": str, "repo": str, "version": str, "config_get": callable}
+#   ctx is read-only by contract: the module reads the repo, it does not write
+#   through genome. There is no timeout — an extension must be fast.
+
+import importlib.util
+
+_EXT_CACHE: dict[str, object] = {}
+_EXT_TRUST_ENV = "GENOME_ALLOW_EXTENSIONS"
+_FINDING_RE = re.compile(r"^[A-Z]{1,3}\d{3}\b")
+
+
+def _ext_declared(cfg: Cfg) -> dict[str, str]:
+    """{kind: repo-relative path} for each declared extension module."""
+    out = {}
+    for kind in ("lint_module", "wake_module"):
+        v = cfg.get("extensions", kind)
+        if isinstance(v, str) and v.strip():
+            out[kind] = v.strip()
+    return out
+
+
+def _ext_resolve(cfg: Cfg, rel: str) -> Path | str:
+    """The safe absolute path for a declared module, or a reason string.
+
+    Pure path math — safe to run whether or not the extension is trusted, so a
+    hostile declaration is named even while execution stays off.
+    """
+    if rel.startswith(("/", "~")) or re.match(r"^[A-Za-z]:", rel):
+        return "absolute paths are not allowed"
+    parts = Path(rel).parts
+    if ".." in parts:
+        return "`..` may not leave the repo root"
+    if not rel.endswith(".py"):
+        return "the module must be a `.py` file"
+    root = cfg.root.resolve()
+    cand = (root / rel)
+    try:
+        real = cand.resolve()
+    except OSError as e:
+        return f"unresolvable path ({e})"
+    if not str(real).startswith(str(root) + "/") and real != root:
+        return "resolves outside the repo root"
+    return real
+
+
+def _ext_load(cfg: Cfg, kind: str, rel: str):
+    """Import the declared module once per process; (module, error)."""
+    resolved = _ext_resolve(cfg, rel)
+    if isinstance(resolved, str):
+        return None, resolved
+    key = str(resolved)
+    if key in _EXT_CACHE:
+        return _EXT_CACHE[key], None
+    if not resolved.is_file():
+        return None, "file does not exist"
+    try:
+        spec = importlib.util.spec_from_file_location(f"genome_ext_{abs(hash(key))}", resolved)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as e:  # an extension must never take the CLI down with it
+        _EXT_CACHE[key] = None
+        return None, f"{type(e).__name__}: {e}"
+    _EXT_CACHE[key] = mod
+    return mod, None
+
+
+def _ext_ctx(cfg: Cfg) -> dict:
+    return {"root": str(cfg.root.resolve()), "repo": cfg.root.name,
+            "version": VERSION, "config_get": cfg.get}
+
+
+def _ext_trusted() -> bool:
+    return os.environ.get(_EXT_TRUST_ENV) == "1"
+
+
+def lint_extensions(cfg: Cfg) -> list[str]:
+    """Run trusted `lint_module`s and collect their findings; W021 when skipped."""
+    decl = _ext_declared(cfg)
+    if not decl:
+        return []
+    if not _ext_trusted():
+        skipped = ", ".join(f"{k}={v}" for k, v in sorted(decl.items()))
+        return [f"W021 [extensions] declared but not executed ({skipped}) — set {_EXT_TRUST_ENV}=1 "
+                f"to trust repo-local code"]
+    out = []
+    seen_paths = set()
+    for kind, rel in sorted(decl.items()):
+        if kind != "lint_module":
+            continue
+        resolved = _ext_resolve(cfg, rel)
+        if isinstance(resolved, str):
+            out.append(f"E023 [extensions] lint_module `{rel}` rejected: {resolved}")
+            continue
+        if str(resolved) in seen_paths:
+            continue
+        seen_paths.add(str(resolved))
+        mod, err = _ext_load(cfg, kind, rel)
+        fn = getattr(mod, "lint", None) if mod else None
+        if err or not callable(fn):
+            why = err or "no callable `lint(ctx)`"
+            out.append(f"E023 [extensions] lint_module `{rel}` failed: {why}")
+            continue
+        try:
+            findings = fn(_ext_ctx(cfg))
+        except Exception as e:
+            out.append(f"E023 [extensions] lint_module `{rel}` raised {type(e).__name__}: {e}")
+            continue
+        if isinstance(findings, str) or not hasattr(findings, "__iter__"):
+            out.append(f"E023 [extensions] lint_module `{rel}` must return an iterable of finding strings")
+            continue
+        for f in findings:
+            if not isinstance(f, str) or not f.strip():
+                out.append(f"E023 [extensions] lint_module `{rel}` returned a non-string finding")
+                break
+            if not _FINDING_RE.match(f.strip()):
+                out.append(f"E023 [extensions] lint_module `{rel}` finding lacks a `X### ` code prefix: {f[:60]!r}")
+                break
+            out.append(f.strip())
+    return out
+
+
+def wake_extensions(cfg: Cfg) -> dict[str, dict]:
+    """Trusted `wake_module`s' `wake(ctx)` dicts, keyed by module path.
+
+    Failures land in the document as `{"error": ...}` — wake is the resuming
+    agent's first read and must never crash on a repo-local module.
+    """
+    decl = _ext_declared(cfg)
+    if not decl or not _ext_trusted():
+        return {}
+    out = {}
+    seen_paths = set()
+    for kind, rel in sorted(decl.items()):
+        if kind != "wake_module":
+            continue
+        resolved = _ext_resolve(cfg, rel)
+        if isinstance(resolved, str):
+            out[rel] = {"error": f"rejected: {resolved}"}
+            continue
+        if str(resolved) in seen_paths:
+            continue
+        seen_paths.add(str(resolved))
+        mod, err = _ext_load(cfg, kind, rel)
+        fn = getattr(mod, "wake", None) if mod else None
+        if err or not callable(fn):
+            out[rel] = {"error": err or "no callable `wake(ctx)`"}
+            continue
+        try:
+            doc = fn(_ext_ctx(cfg))
+        except Exception as e:
+            out[rel] = {"error": f"{type(e).__name__}: {e}"}
+            continue
+        out[rel] = doc if isinstance(doc, dict) else {"value": doc}
+    return out
 # ---------------------------------------------------------------- agents commands
 
 def agent_id(args) -> str:

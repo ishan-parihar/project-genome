@@ -161,6 +161,32 @@ def _key_hint(cfg: Cfg, key: str) -> str:
     return f" — did you mean `[sec] {near[0]}`?".replace("[sec]", f"[{sec}]") if near else ""
 
 
+_PLAN_TITLE_STOPWORDS = {
+    "prereg", "plan", "question", "questions", "answer", "answers", "same",
+    "dated", "form", "version", "final", "draft", "the", "and", "for", "with",
+}
+
+
+# A hypothesis-id-shaped token in a title (`a85`, `h12`): letter + 2-3 digits. Pioneer-qf's
+# fork hardcoded `a(\d{2,3})` for its own A### ids; upstream generalizes to any single-letter
+# prefix so `research.hyp_prefix = "H"` ids discriminate the same way.
+_HYP_ID_RE = re.compile(r"\b[a-z]\d{2,3}\b")
+
+
+def plan_question_tokens(title: str) -> set[str]:
+    """Title tokens that distinguish two plan questions (ported from pioneer-qf's fork).
+
+    Dates and file-format words are metadata, not question identity; a declared
+    hypothesis id IS identity — two preregs testing different hypotheses are
+    different questions even when their titles differ only by a number.
+    """
+    lower = title.lower()
+    raw = re.findall(r"[a-z0-9]{4,}", lower)
+    toks = {t for t in raw if t not in _PLAN_TITLE_STOPWORDS and not (len(t) == 4 and t.isdigit())}
+    toks |= {f"hyp{m}" for m in _HYP_ID_RE.findall(lower)}
+    return toks
+
+
 def lint_core(cfg: Cfg) -> list[str]:
     out: list[str] = [f"E017 genome.toml: unknown key {k} (a typo here switches a check off silently)"
                       f"{_key_hint(cfg, k)}"
@@ -326,10 +352,11 @@ def lint_core(cfg: Cfg) -> list[str]:
     # asks / rulings
     if cfg.has("asks"):
         days = cfg.get("core", "ask_days", 3)
+        seen_asks: dict[str, list[tuple[str, str]]] = {}
         for r in rows(cfg.path("asks")):
             if len(r) < 6:
                 continue
-            rid, asked, st, _, _, applied = r[:6]
+            rid, asked, st, _ask, _, applied = r[:6]
             if st not in ASK_VOCAB:
                 out.append(f"E013 asks {rid}: status `{st}` not in {ASK_VOCAB}")
             if st == "ruled" and applied in ("", "—"):
@@ -344,6 +371,20 @@ def lint_core(cfg: Cfg) -> list[str]:
                 age = 0
             if st == "open" and age > days:
                 out.append(f"W014 asks {rid}: open for {age} days — re-ask the operator or withdraw it")
+            # A live question asked twice is a routing defect (ported from pioneer-qf's fork):
+            # the same question text on two rows means one supersedes the other, and only the
+            # live row naming the twin is the fix. EVERY row registers — the withdrawn twin is
+            # exactly the case that has to be on file for the next live row to compare against.
+            if len(_ask) >= 40:
+                key = " ".join(_ask.lower().split())[:80]
+                if st == "open":
+                    for other in seen_asks.get(key, ()):
+                        # the twin may be named in ANY cell; the live row naming it is the fix
+                        if f"{other[0]}" in str(r) or f"{other[0]}" in _ask:
+                            continue
+                        out.append(f"W205 asks {rid} (open) and {other[0]} ({other[1]}) ask the SAME question "
+                                   f"({len(_ask)} chars) — one supersedes the other; name it in the live row")
+                seen_asks.setdefault(key, []).append((rid, st))
     # numbered worklog
     if worklog_numbered(cfg):
         nums: dict[str, list[str]] = {}
@@ -385,12 +426,17 @@ def lint_core(cfg: Cfg) -> list[str]:
             # The dates are not part of the question (F1 port): two plans named `2026-10-24`
             # and `2026-10-17` shared `2026` and scored exactly 0.50 against the threshold —
             # a false positive on the document pair an operator is most likely to open.
-            bare = re.sub(r"\b\d[\d-]*\d?\b", " ", h.lower())
-            titles.append((f.name, set(re.findall(r"[a-z0-9]{4,}", bare))))
+            # Fork port (pioneer-qf): hypothesis ids discriminate, boilerplate stopwords
+            # drop, threshold 0.60 — the stock-cohort false positive.
+            ids = set(_HYP_ID_RE.findall(h.lower()))
+            titles.append((f.name, plan_question_tokens(h), ids))
         for i in range(len(titles)):
             for j in range(i + 1, len(titles)):
                 a, b = titles[i][1], titles[j][1]
-                if a and b and len(a & b) / len(a | b) >= 0.5:
+                ai, bi = titles[i][2], titles[j][2]
+                if ai and bi and ai != bi:
+                    continue
+                if a and b and len(a & b) / len(a | b) >= 0.60:
                     out.append(f"W006 plans `{titles[i][0]}` and `{titles[j][0]}` answer the same question — keep one owner")
     out += lint_seed(cfg)  # the declared project contract: core, not integrity, so a
                            # repo that names its surfaces is checked with core alone
@@ -448,6 +494,31 @@ def lint_records(cfg: Cfg) -> list[str]:
             out.append(f"E103 {cfg.rel(r['path'])} is {r['status']} but still active — `genome rec supersede/retire` moves it")
         if not r["title"]:
             out.append(f"E101 {cfg.rel(r['path'])}: no title")
+    # Two records carrying the same title or description is a one-owner-per-question
+    # violation that duplicate-ID (E102) cannot see (ported from pioneer-qf's fork).
+    # Normalization folds case and punctuation; short titles/descriptions are exempt —
+    # two records may legitimately share a terse label, never a 25+ char question.
+    def _norm(s: str) -> str:
+        s = re.sub(r"[^a-z0-9 ]", " ", (s or "").lower())
+        return " ".join(s.split())
+    titles: dict[str, list[str]] = {}
+    for r in active:
+        t = _norm(r["title"])
+        if len(t) >= 25:
+            titles.setdefault(t[:70], []).append(r["id"])
+    for t, ids in titles.items():
+        if len(ids) > 1:
+            out.append(f"W204 records {', '.join(sorted(ids))} carry the SAME title ({len(t)} chars) — "
+                       f"one owner per question; merge, supersede or delete one")
+    descs: dict[str, list[str]] = {}
+    for r in active:
+        d = _norm(r.get("desc", ""))
+        if len(d) >= 120:
+            descs.setdefault(d[:200], []).append(r["id"])
+    for _, ids in descs.items():
+        if len(ids) > 1:
+            out.append(f"W204 records {', '.join(sorted(ids))} carry the SAME description — "
+                       f"one owner per question")
     known = {r["id"] for r in active + gone}
     pat = re.compile(rf"\b{re.escape(rec_prefix(cfg))}(?:AD|RG)-\d+\b")
     for r in active:
@@ -1578,6 +1649,9 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
                 out += lint_typology(cfg)
         if cfg.get("code_budgets", "enabled", False):
             out += lint_code_budgets(cfg)
+        # `[extensions]` is presence-gated like `learn`: the section declares the
+        # seam, GENOME_ALLOW_EXTENSIONS=1 decides whether repo-local code runs.
+        out += lint_extensions(cfg)
     return out
 
 

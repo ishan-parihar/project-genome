@@ -209,6 +209,14 @@ def cmd_wake(args) -> None:
         print(f"  (+{len(warns) - 3} more — `genome lint`)")
     cached = cached_app_health(cfg)
     print(f"app: {cached}")
+    ext = wake_extensions(cfg)
+    if ext:
+        print("\n## EXTENSIONS")
+        for name, doc in ext.items():
+            if "error" in doc:
+                print(f"- {name}: error — {doc['error']}")
+            else:
+                print(f"- {name}: " + ", ".join(f"{k}={v}" for k, v in doc.items()))
     print("\nNext: `genome ask \"<question>\"` → the owning section; `genome context \"<question>\"` → the "
           "owning sections AND their text, up to core.context_bytes.")
 
@@ -255,6 +263,9 @@ def _wake_doc(cfg: Cfg, args=None) -> dict:
         doc["app_cache"] = {"sha": d.get("sha"), "ok": d.get("ok"), "at": d.get("at")}
     if args is not None:
         doc["worklog_tail"] = _worklog_tail(cfg, 20)
+    ext = wake_extensions(cfg)
+    if ext:
+        doc["extensions"] = ext
     return doc
 
 

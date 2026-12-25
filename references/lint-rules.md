@@ -24,9 +24,10 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E016 | an entry surface exceeds its byte budget | move history out (worklog/archive) or replace prose with a pointer |
 | E018 | `schema_version` is declared and lower than this CLI's: the repo is unmigrated, so every membership glob reads with the old dialect | `genome migrate` — and note an *undeclared* version is not this error, because nothing was migrated *away* from anything |
 | E019 | a tombstone in `docs/plans/` or `docs/audit/` points at an archived file that does not exist | restore the archived file, or re-archive it (`genome archive` writes the target) |
-| E020 | a dated file under `docs/plans/` or `docs/audit/` has no transients row, a row names a file that does not exist, or an `archived` row has neither a consolidation target nor evidence | `genome tadopt <path>` to adopt it, `--target <path>` or `--nothing-durable "<why>"` to close it, or delete the file |
+| E020 | a dated file under `docs/plans/` or `docs/audit/` has no transients row (demoted to W020 under `core.transients_mode = "warn"`), a row names a file that does not exist, or an `archived` row has neither a consolidation target nor evidence | `genome tadopt <path>` to adopt it, `--target <path>` or `--nothing-durable "<why>"` to close it, or delete the file |
 | E021 | one agent holds more than one active (`open` / `in-progress`) workflow row | finish or release one — one agent, one active row |
 | E022 | a runtime database (`*.db`, `*.sqlite`, `*.sqlite3`) is tracked in git — it changes every run, so a commit is an unreviewable binary diff and a merge nobody can resolve | `git rm --cached <file>` (keeps the file), then move it outside the repo, under `.genome/`, or into a gitignored state dir |
+| E023 | an `[extensions]` module was rejected, failed to load, raised, or broke its return contract — only reachable when `GENOME_ALLOW_EXTENSIONS=1` | fix the path/module, or untrust it by unsetting the env flag; the finding names which |
 
 > **E019 was reserved for something else, and the reservation lost.** The KB-management
 > protocol (`docs/plans/2026-11-01-remaining-implementation-gaps-outline.md`, Tier 1) reserved
@@ -54,6 +55,8 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | W016 | two living docs answer the same question: matching H1 words, or `>= ops.doc_dup_threshold` shared section headings | keep one owner and link the other; `ops.dir_roles` may name the survivor |
 | W017 | a script or a top-level directory that no role points at (`ops.dir_roles` is declared) | `genome place --file <path>` names the canonical home, or add it to `ops.root_files` / `ops.dir_roles` |
 | W018 | a `.github/workflows/*` file auto-fires on `push` to branches, `pull_request*`, `schedule` or `merge_group` | keep `v*` tags + `workflow_dispatch` (operator-caused triggers only), exempt the file via `ops.ci_trigger_exempt`, or set `ops.ci_trigger_exempt = true` when the repo's CI genuinely gates every commit |
+| W020 | `core.transients_mode = "warn"`: a dated file under `docs/plans/` or `docs/audit/` has no transients row — the E020 finding demoted to a warning so a large untriaged backlog does not fail the gate (register defects stay E020) | `genome tadopt <path>` to adopt it, or delete the file; every file is still named, never muted |
+| W021 | `[extensions]` declares `lint_module`/`wake_module` but `GENOME_ALLOW_EXTENSIONS` is not `1` — repo-local code was NOT executed | set `GENOME_ALLOW_EXTENSIONS=1` to trust it, or remove the declaration; see references/core.md § extensions |
 | W00A | `core.pointer_ignore` names a path that exists in this repo — a suppression that suppresses nothing | remove the entry, or give it an inline `#` reason if the suppression is deliberate |
 | W00B | `core.pointer_ignore` names a glob or file whose directory exists but which matches nothing | fix the glob, or give it an inline `#` reason if "not in this repo" is the point |
 | E211 | a declared `[hooks.<cmd>]` corpus resolves to no file (or declares none) | fix the corpus path/glob/`role:` reference — a hook that cannot inject is a control an agent believes it has |
@@ -62,6 +65,8 @@ Errors are doctrine violations. Warnings are hygiene, or judgement the linter ca
 | E214 | the alternation gate refused: `ops.alternation_cycles` holds an open cycle and a quota is set | write `INTEGRATION.md` in the cycle dir naming what each finding changed, or settle it in `ops.alternation_settlement` |
 | W202 | a surface under `ops.currency_scope` quotes a term in `ops.currency_terms` | rewrite in the sanctioned vocabulary, or add the surface to `ops.currency_exempt` with its reason |
 | W203 | `ops.alternation_cycles` holds open cycles (synthesis unintegrated) | write `INTEGRATION.md` per cycle, or settle pre-protocol rounds in the settlement registry |
+| W204 | two active records carry the same normalized title (≥25 chars) or description (≥120 chars) — one owner per question, which duplicate-ID E102 cannot see | merge, supersede or delete one record |
+| W205 | an open ask repeats a question already on the register (same text ≥40 chars) — one supersedes the other | name the twin row in the live ask's cells, or withdraw one |
 | E311 | a code unit matched by `ops.coverage_units` is named by no `ops.coverage_surfaces` doc | cite the unit's stem in a coverage doc, or exempt it in `ops.coverage_exempt` with a reason |
 | E312 | `ops.doc_claims` script reported DRIFT | run/fix the declared doc-claims script |
 | E313 | `ops.library_pages` script reported a contract break | run/fix the declared library-pages script |

@@ -130,7 +130,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.25-5"
+VERSION = "2026.12.26-1"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -284,7 +284,7 @@ CONFIG_KEYS = {
     "core": {"append_window", "archive_form", "ask_days", "ask_globs", "ask_index", "budgets", "checklist",
              "context_bytes", "context_for", "dated_pattern",
              "emitters", "evidence_roots", "gate", "ledger_tocs", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
-             "resume_lines", "toc_lines", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
+             "resume_lines", "toc_lines", "transients_mode", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
              "worklog_index", "worklog_width"},
     "agents": {"claim_ttl_minutes"},
     "records": {"archive", "mode", "prefix", "recon_hours", "width", "zones", "required", "governed_by"},
@@ -330,6 +330,11 @@ CONFIG_KEYS = {
     "layout": {"enabled", "mode", "kind", "allowed_top_dirs", "allowed_top_files",
                "allowed_nested_globs", "canonical_homes", "max_children_per_dir",
                "ignore_globs", "allow"},
+    # `[extensions]` is the opt-in seam for repo-local checks the kernel does not
+    # own (src/16j_extensions.py). Presence alone never executes anything: a
+    # declared module runs only under GENOME_ALLOW_EXTENSIONS=1, inside the repo
+    # root, with a read-only context — see references/core.md § extensions.
+    "extensions": {"lint_module", "wake_module"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
