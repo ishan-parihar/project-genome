@@ -197,6 +197,44 @@ class GenomeHookGuard(HookCase):
         self.assertLessEqual(len(lines), 201)
         self.assertTrue(lines[-1].startswith("20") or "skew:" in lines[-1])
 
+    def test_hanging_binary_fails_open_within_bound(self):
+        """P2-1: a wedged genome (`sleep 30`, ignores every arg) fails open —
+        exit 0, no deny — in bounded time: guard probe capped at 10s plus the
+        bounded --version probe at 5s, well under 18s total."""
+        import time
+        wedged = _fake_bin(self.bin_dir, "genome", "#!/bin/sh\nsleep 30\n")
+        start = time.monotonic()
+        r = self.run_hook("guard", env={
+            "GENOME_HOOK_BIN": str(wedged), "GENOME_GUARD_ENFORCE": "1"},
+            timeout=25)
+        elapsed = time.monotonic() - start
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("permissionDecision", r.stdout)
+        self.assertNotIn("deny", r.stdout.lower())
+        self.assertLess(elapsed, 18.0, f"wedged binary took {elapsed:.1f}s")
+        log = self.hook_log()
+        self.assertTrue(log.is_file())
+        self.assertIn("skew:", log.read_text())
+
+    def test_hook_log_symlink_never_written(self):
+        """P3-1: a symlink at hook.log must not be followed — the append is
+        skipped entirely and the link target stays byte-identical."""
+        target = self.root / "victim.txt"
+        target.write_text("do not touch\n")
+        log_dir = self.state / "genome"
+        log_dir.mkdir(parents=True)
+        os.symlink(str(target), str(self.hook_log()))
+        old = _fake_bin(self.bin_dir, "genome", OLD_CLI)
+        r = self.run_hook("guard", env={
+            "GENOME_HOOK_BIN": str(old), "GENOME_GUARD_ENFORCE": "1"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(target.read_text(), "do not touch\n")
+        # The adapter's standalone _log path applies the same guard.
+        target.write_text("still pristine\n")
+        r2 = self.run_adapter(env={"GENOME_HOOK_BIN": str(old)})
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        self.assertEqual(target.read_text(), "still pristine\n")
+
     def test_doctor_reports_resolution(self):
         good = _fake_bin(self.bin_dir, "genome", GUARD_CLI)
         r = self.run_hook("doctor", env={"GENOME_HOOK_BIN": str(good)})
@@ -329,6 +367,9 @@ class InstallShDowngrade(unittest.TestCase):
             "XDG_CACHE_HOME": str(self.root / "cache"),
             "XDG_DATA_HOME": str(self.root / "data"),
             "XDG_CONFIG_HOME": str(self.root / "config"),
+            # The --force-downgrade path runs install.sh -> build.py; keep it
+            # from writing a transient row to scripts/releases.txt.
+            "GENOME_NO_LEDGER": "1",
         })
         # A "newer" installed genome the version gate must refuse to downgrade.
         fake = self.home / ".local" / "bin" / "genome"

@@ -50,6 +50,7 @@ _hook_log_path() {
 _hook_log() {
     local log line
     log="$(_hook_log_path)"
+    [ -L "$log" ] && return 0
     mkdir -p "$(dirname "$log")" 2>/dev/null || return 0
     line="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown) $*"
     # Dedup on the MESSAGE, not the timestamp: an identical failure a second
@@ -78,7 +79,13 @@ _resolve_bin() {
 }
 
 _bin_version() {
-    "$1" --version 2>/dev/null | head -n 1 | head -c 120
+    # Bounded: a wedged binary must not hang the hot path — the guard call is
+    # already timeout'd, so the version probe gets its own 5s cap (fail open).
+    if command -v timeout >/dev/null 2>&1; then
+        timeout 5 "$1" --version 2>/dev/null | head -n 1 | head -c 120
+    else
+        "$1" --version 2>/dev/null | head -n 1 | head -c 120
+    fi
 }
 
 _cmd_guard() {

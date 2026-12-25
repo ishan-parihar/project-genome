@@ -39,6 +39,7 @@ fi
 
 _log() {
     log="${XDG_STATE_HOME:-$HOME/.local/state}/genome/hook.log"
+    [ -L "$log" ] && return 0
     mkdir -p "$(dirname "$log")" 2>/dev/null || return 0
     line="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown) $*"
     # Dedup on the MESSAGE, not the timestamp (see scripts/genome-hook).
