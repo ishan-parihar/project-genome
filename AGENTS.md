@@ -36,13 +36,14 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           40 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (21,161 lines) — generated, never hand-edited
+scripts/genome        the built artifact (21,182 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       17 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
 evals/                16 graded scenarios + the grader; how the skill is tested end to end
 project_genome/       the thin package wrapper: `python -m project_genome`, the console
-                      script, and the runpy shim that keeps __file__ honest
+                      script, and the shim that keeps __file__ honest (module import
+                      with a bytecode cache when installed; runpy for the source tree)
 install.sh / .ps1     the two installers (same chain: uv tool, pipx, pip, then
                       --skill: one canonical copy at ~/.agents/skills + a link per
                       harness root + a .skill-lock.json entry)
@@ -52,7 +53,8 @@ docs/PUBLISHING.md    the PyPI release path (the operator's credential, the oper
 **The one rule that shapes everything:** the CLI is *one file* with *zero dependencies*.
 That is what makes it copy-one-file installable, vendorable into a repo, and identical
 wherever it runs. Any change that needs an import breaks the property, so `src/` is
-stdlib-only and the wrapper executes the file through `runpy` rather than importing it.
+stdlib-only and the wrapper executes the file as a cached module import when installed
+(`runpy` only for the source-checkout fallback) rather than treating it as importable API.
 
 **Six lint modules, on by configuration:** `core` (roles, routing, register, handoff), `records`
 (decisions and regressions), `research` (evidence classes, hypotheses, pre-registration),

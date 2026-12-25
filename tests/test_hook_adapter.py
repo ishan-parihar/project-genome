@@ -324,6 +324,20 @@ class GuardInstallMerge(HookCase):
         self.assertIn("fail-open", wrapper.read_text()[:600].lower()
                       .replace("fail open", "fail-open"))
 
+    def test_apply_emits_tight_matcher(self):
+        # 2026-12-26-2: an empty matcher ran the whole guard pipeline on every
+        # Read/Grep/Glob. The merged entry must name only the tools guard can
+        # deny — parity with plugins/claude-code/hooks/hooks.json.
+        r = self._install()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        groups = self._settings().get("hooks", {}).get("PreToolUse", [])
+        genome_groups = [g for g in groups
+                         if any("genome-hook" in str(h.get("command") or "")
+                                for h in g.get("hooks", []) if isinstance(h, dict))]
+        self.assertEqual(len(genome_groups), 1)
+        self.assertEqual(genome_groups[0].get("matcher"),
+                         "Write|Edit|MultiEdit|NotebookEdit|Bash")
+
     def test_apply_repairs_legacy_raw_entry(self):
         claude = self.home / ".claude"
         claude.mkdir(parents=True)

@@ -162,6 +162,39 @@ class ExtensionsSeam(ScratchRepo):
         doc = json.loads(r.stdout[r.stdout.index("{"):])
         self.assertTrue(any(f["code"] == "E023" and "RuntimeError" in f["text"] for f in doc["findings"]))
 
+    def _w021_text(self, extra_toml: str) -> str:
+        self._with_ext(extra_toml)
+        env = dict(os.environ); env.pop("GENOME_ALLOW_EXTENSIONS", None)
+        r = subprocess.run([sys.executable, str(GENOME), "lint", "--fast", "--json"],
+                           cwd=self.repo, capture_output=True, text=True, timeout=180, env=env)
+        doc = json.loads(r.stdout[r.stdout.index("{"):])
+        w021 = [f["text"] for f in doc["findings"] if f["code"] == "W021"]
+        self.assertEqual(len(w021), 1)
+        return w021[0]
+
+    def test_w021_wording_is_per_kind(self):
+        # 2026-12-26-2 P3-5: a wake-only decl must not read as skipped lint
+        # findings, and a lint-only decl must name its dormancy precisely.
+        wake_only = self._w021_text('[extensions]\nwake_module = "scripts/genome_ext.py"\n')
+        self.assertIn("wake_module=scripts/genome_ext.py", wake_only)
+        self.assertIn("genome wake", wake_only)
+        self.assertNotIn("dormant (lint findings", wake_only)
+        lint_only = self._w021_text('[extensions]\nlint_module = "scripts/genome_ext.py"\n')
+        self.assertIn("lint_module=scripts/genome_ext.py", lint_only)
+        self.assertIn("dormant", lint_only)
+        self.assertNotIn("genome wake` under", lint_only)
+
+
+class ResearchArtefactGlobs(ScratchRepo):
+    def test_artefact_globs_is_a_known_research_key(self):
+        # 2026-12-26-2: pioneer-qf declares [research] artefact_globs; before
+        # the CONFIG_KEYS row it was the repo's only remaining E017.
+        self.config(modules=("core",),
+                    extra='[research]\nartefact_globs = ["strategies/**/*.onnx"]\n')
+        doc = _lint(self.repo)
+        self.assertFalse(any(f["code"] == "E017" and "artefact_globs" in f["text"]
+                             for f in doc.get("findings", [])))
+
 
 if __name__ == "__main__":
     unittest.main()

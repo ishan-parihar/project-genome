@@ -790,7 +790,7 @@ def _guard_install_plan(host: str) -> dict:
         target = home / ".claude" / "settings.json"
         return {"host": host, "mode": "merge-json",
                 "target": str(target),
-                "action": "install/refresh the canonical `genome-hook` wrapper and merge a PreToolUse hook running it into settings.json (never a raw `genome guard`)",
+                "action": "install/refresh the canonical `genome-hook` wrapper and merge a PreToolUse hook running it into settings.json (never a raw `genome guard`). WARNING: if the claude-code plugin is ALSO enabled, its hooks.json fires the same guard — enable only one surface or every guarded call runs twice",
                 "snippet": _GUARD_SNIPPET}
     if host == "cursor":
         return {"host": host, "mode": "snippet",
@@ -854,7 +854,13 @@ def _guard_claude_merge(target: Path, enforce: bool = False) -> str:
                               if not (isinstance(h, dict) and h.get("type") == "command"
                                       and _is_genome_guard_cmd(str(h.get("command") or "")))]
         kept.append(group)
-    kept.append({"matcher": "", "hooks": [{"type": "command", "command": cmd}]})
+    # Tight matcher: guard only fires on tool calls it can actually deny
+    # (E034 writes, E310 sensitive ops, E318 protected paths). An empty matcher
+    # ran the whole genome pipeline on every Read/Grep/Glob — measured ~620 ms
+    # per call before the .pyc fast path, pure waste on calls that can only
+    # ever ALLOW. Keep parity with plugins/claude-code/hooks/hooks.json.
+    kept.append({"matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+                 "hooks": [{"type": "command", "command": cmd}]})
     hooks["PreToolUse"] = kept
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = target.with_name(f".{target.name}.genome-tmp.{os.getpid()}")

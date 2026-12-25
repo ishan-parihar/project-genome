@@ -154,7 +154,11 @@ embedded at build time and writes `"<path>/genome-hook guard"` as the hook
 command, NEVER a raw `genome guard --json`. Any legacy raw or wrapper entry
 is replaced idempotently, converging to exactly one genome entry;
 `GENOME_GUARD_ENFORCE=1` is preserved when `--enforce` is passed or an
-existing entry already carries it. For non-claude-code hosts `--apply`
+existing entry already carries it. The merged entry's matcher is
+`Write|Edit|MultiEdit|NotebookEdit|Bash` — guard fires only on tool calls it
+can actually deny, never on reads (an empty matcher ran the whole pipeline on
+every Read/Grep/Glob; parity with `plugins/claude-code/hooks/hooks.json`).
+For non-claude-code hosts `--apply`
 stages the delegating snippet under `~/.config/genome/guard/` plus the
 manual wiring step, so `--apply` never corrupts a config format it cannot
 verify.

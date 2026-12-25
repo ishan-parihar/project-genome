@@ -32,38 +32,65 @@ function genomeBin() {
   return "genome"; // fall through to PATH resolution by the OS
 }
 
-// Run `genome guard --json` on a tool-call payload. Advisory only: OpenCode
+// Resolve the canonical fail-open `genome-hook` wrapper — the same search
+// order as plugins/claude-code/scripts/guard-adapter.sh: explicit override,
+// the two canonical install locations, then bare PATH. NEVER a bare
+// `genome guard` call: argparse's exit 2 on an old CLI is indistinguishable
+// from a real block without the wrapper's parsed-JSON contract (the
+// 2026-12-25 skew outage).
+function genomeHookBin() {
+  var home = process.env.HOME || "";
+  var fs = null;
+  try { fs = require("fs"); } catch (_e) {}
+  var candidates = [];
+  if (process.env.GENOME_HOOK) candidates.push(process.env.GENOME_HOOK);
+  candidates.push(home + "/.local/bin/genome-hook");
+  candidates.push(home + "/.config/genome/genome-hook");
+  candidates.push("genome-hook"); // PATH resolution by the OS
+  for (var i = 0; i < candidates.length; i++) {
+    var c = candidates[i];
+    if (!c) continue;
+    if (c === "genome-hook") return c; // bare name: let execFileSync's PATH lookup decide
+    try {
+      if (fs && fs.existsSync(c)) return c;
+    } catch (_e2) {}
+  }
+  return null;
+}
+
+// Run `genome-hook guard` on a tool-call payload. Advisory only: OpenCode
 // has no PreToolUse sandbox equivalent, so a DENY/SEAL decision is surfaced
 // as a thrown Error (which fails the tool call in V1 semantics) ONLY when
 // the operator opts in via GENOME_GUARD_ENFORCE=1; otherwise it is logged to
-// the event stream. Never throws for a missing/crashed genome binary.
+// the event stream. Never throws for a missing/crashed genome binary:
+// genome-hook exits 2 ONLY on a parsed DENY/SEAL decision carrying a code —
+// every skew exits 0, so status===2 is the one trustworthy block signal.
 function guardCheck(tool, args) {
   if (process.env.GENOME_GUARD_ENFORCE !== "1") return null;
+  var hook = genomeHookBin();
+  if (!hook) return null; // no fail-open wrapper on this host -> fail open
   try {
     var cp = require("child_process");
     var payload = JSON.stringify({ tool: tool, tool_input: args || {} });
-    var out = cp.execFileSync(genomeBin(), ["guard", "--enforce", "--json"], {
+    cp.execFileSync(hook, ["guard"], {
       input: payload,
       encoding: "utf8",
-      timeout: 5000,
-      stdio: ["pipe", "pipe", "ignore"],
+      timeout: 15000, // outer cap; genome-hook's own `timeout 10` fires first and fails open cleanly
+      stdio: ["pipe", "pipe", "pipe"],
+      env: Object.assign({}, process.env, {
+        GENOME_GUARD_ENFORCE: "1",
+        GENOME_HOOK_EXIT2: "1", // block form: exit 2 + reason on stderr
+      }),
     });
-    var doc = JSON.parse(out || "{}");
-    if (doc && (doc.decision === "DENY" || doc.decision === "SEAL")) {
-      return doc.reason || "genome guard denied this tool call";
+    return null; // exit 0: ALLOW, or an advisory verdict we do not surface here
+  } catch (e) {
+    if (e && e.status === 2) {
+      var msg = "";
+      try { msg = String(e.stderr || "").trim(); } catch (_e2) {}
+      return msg || "genome guard blocked this tool call (enforce)";
     }
-  } catch (_e) {
-    // execFileSync throws on exit 2 (hard block) AND on missing binary —
-    // distinguish by trying a bare `--version` probe.
-    try {
-      var cp2 = require("child_process");
-      cp2.execFileSync(genomeBin(), ["--version"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] });
-      return "genome guard blocked this tool call (enforce)";
-    } catch (_e2) {
-      return null; // genome absent/crashed -> fail open
-    }
+    return null; // missing binary, skew, timeout, crash -> fail open
   }
-  return null;
 }
 
 // Stage a learn-queue proposal from a digest. Only inside a repo carrying

@@ -213,7 +213,11 @@ is set for that invocation — a committed `genome.toml` alone can never turn re
 Without the flag, `lint` emits one W021 naming what was skipped; `wake` adds nothing.
 
 When trusted, the path must be repo-relative, end in `.py`, resolve inside the repo root, and
-escape no symlink; `ctx` is a read-only dict (`root`, `repo`, `version`, `config_get`). A module
+escape no symlink; `ctx` is a read-only dict (`root`, `repo`, `version`, `config_get`).
+`config_get(section, key)` is the live `cfg.get` — a **read-only accessor by contract**:
+it returns the configured value, and a trusted module must not use it (or anything else
+in `ctx`) to mutate genome's config mid-run; extensions read the repo, they do not write
+through genome. A module
 that fails to load, raises, or returns the wrong shape is one E023 — never a crash, never a
 silent pass. `wake(ctx)` output lands under `extensions.<path>` in `wake --json`/`--compact`
 and as an `## EXTENSIONS` block in text wake.

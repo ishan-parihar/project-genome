@@ -87,6 +87,13 @@ def _ext_load(cfg: Cfg, kind: str, rel: str):
 
 
 def _ext_ctx(cfg: Cfg) -> dict:
+    """The read-only context handed to extension `lint(ctx)`/`wake(ctx)`.
+
+    `config_get` is `cfg.get` itself — a READ-ONLY accessor by contract:
+    `config_get(section, key)` returns the configured value (or the section
+    default). It is the live config object, so a trusted module COULD mutate
+    through it; the contract forbids that — extensions read the repo, they do
+    not write through genome (same rule as the rest of ctx)."""
     return {"root": str(cfg.root.resolve()), "repo": cfg.root.name,
             "version": VERSION, "config_get": cfg.get}
 
@@ -101,9 +108,16 @@ def lint_extensions(cfg: Cfg) -> list[str]:
     if not decl:
         return []
     if not _ext_trusted():
-        skipped = ", ".join(f"{k}={v}" for k, v in sorted(decl.items()))
-        return [f"W021 [extensions] declared but not executed ({skipped}) — set {_EXT_TRUST_ENV}=1 "
-                f"to trust repo-local code"]
+        # Per-kind wording: a lint_module's findings are dormant until lint
+        # runs trusted; a wake_module's doc is dormant until `genome wake`
+        # runs trusted. One flat "not executed" misreads a wake-only decl.
+        parts = []
+        if "lint_module" in decl:
+            parts.append(f"lint_module={decl['lint_module']} dormant (lint findings only under {_EXT_TRUST_ENV}=1)")
+        if "wake_module" in decl:
+            parts.append(f"wake_module={decl['wake_module']} contributes only on `genome wake` under {_EXT_TRUST_ENV}=1")
+        return [f"W021 [extensions] declared but not executed ({'; '.join(parts)}) — "
+                f"set {_EXT_TRUST_ENV}=1 to trust repo-local code"]
     out = []
     seen_paths = set()
     for kind, rel in sorted(decl.items()):
