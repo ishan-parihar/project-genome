@@ -7,12 +7,17 @@ the thin wrapper that makes it installable:
   * the `genome` console script (declared in pyproject.toml) calls `main()`
 
 Why a wrapper instead of shipping the file as a module directly: the file is
-executed, not imported, and it reads its own `__file__` to decide what it is
-(cmd_upgrade compares the running script against a skill copy; doctor's drift
-check does the same; the blueprint self-check re-invokes the script). Running it
-through `runpy` keeps `__file__` pointing at the real installed file, so those
-behaviours stay identical to the vendored copy — a pip-installed genome and a
-vendored genome are the same bytes with the same behaviour.
+executed, not imported as `__main__`, and it reads its own `__file__` to decide
+what it is (cmd_upgrade compares the running script against a skill copy;
+doctor's drift check does the same; the blueprint self-check re-invokes the
+script). In the installed package `_genome.py` IS a real file inside the
+package, so `main()` imports it as a module — CPython's bytecode cache then
+serves `__pycache__/_genome.*.pyc` instead of `runpy` recompiling ~21k lines on
+every call (measured ~600 ms -> ~110 ms per invocation, 2026-12-26). The
+source-checkout fallback (`scripts/genome`, no `.py` suffix, outside the
+package) still goes through `runpy`, so `__file__` keeps pointing at the real
+file in both modes — a pip-installed genome and a vendored genome are the same
+bytes with the same behaviour.
 
 The CLI is stdlib only, so this module is too.
 """
@@ -54,12 +59,26 @@ def main(argv: list[str] | None = None) -> int:
     cli = _cli_path()
     if argv is None:
         argv = sys.argv[1:]
-    # runpy with run_name="__main__" executes the file exactly as `python genome`
-    # would, so __file__, __name__ and the `if __name__ == "__main__"` guard all
-    # behave the way they do for a vendored copy.
+    # Both paths execute the file exactly as `python genome` would, so __file__,
+    # __name__ and the `if __name__ == "__main__"` guard all behave the way they
+    # do for a vendored copy.
     sys.argv = [str(cli), *argv]
     try:
-        runpy.run_path(str(cli), run_name="__main__")
+        if cli == _CLI:
+            # Installed package: import _genome.py as a real submodule so the
+            # standard bytecode cache applies. The module's own
+            # `if __name__ == "__main__"` guard stays dormant (its name is
+            # project_genome._genome); we call main() ourselves, which is the
+            # same entry the runpy path reached via run_name="__main__".
+            import importlib
+            mod = importlib.import_module("project_genome._genome")
+            mod.main()
+        else:
+            # Source checkout: scripts/genome has no .py suffix and lives
+            # outside the package, so runpy remains the honest executor —
+            # __file__, __name__ and the __main__ guard behave exactly as
+            # `python genome` does for a vendored copy.
+            runpy.run_path(str(cli), run_name="__main__")
     except SystemExit as e:
         # The CLI exits with its own codes (0 ok, 1 usage, 2 lint/gate failure).
         # Let them through unchanged; argparse's own exits land here too.

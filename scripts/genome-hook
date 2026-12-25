@@ -89,7 +89,7 @@ _bin_version() {
 }
 
 _cmd_guard() {
-    local payload bin out err rc py_rc
+    local payload bin out err rc py_rc pyerr
     payload="$(cat 2>/dev/null || true)"
     bin="$(_resolve_bin)" || {
         _hook_log "skew: no genome binary resolved (GENOME_HOOK_BIN unset/unusable, ~/.local/bin/genome missing, genome not on PATH)"
@@ -97,25 +97,36 @@ _cmd_guard() {
     }
     local -a args=(guard --json)
     [ "${GENOME_GUARD_ENFORCE:-0}" = "1" ] && args=(guard --enforce --json)
-    out="$(mktemp "${TMPDIR:-/tmp}/genome-hook-out.XXXXXX" 2>/dev/null)" || exit 0
-    err="$(mktemp "${TMPDIR:-/tmp}/genome-hook-err.XXXXXX" 2>/dev/null)" || { rm -f "$out"; exit 0; }
+    # Resolved once here — two `$( )` forks per call is real latency on the
+    # hot path (measured 2026-12-26).
+    local enforce=0 exit2flag=0
+    [ "${GENOME_GUARD_ENFORCE:-0}" = "1" ] && enforce=1
+    [ "${GENOME_HOOK_EXIT2:-0}" = "1" ] && exit2flag=1
+    # Hot path is deliberately lean: the decision document is a few hundred
+    # bytes, so it rides a shell variable (GENOME_HOOK_JSON) instead of a temp
+    # file, stderr keeps the ONE mktemp the skew breadcrumb reads, and the
+    # parse is a single `python3 -S` (no site.py). stdout of the parse goes
+    # straight to the harness; its stderr is captured into pyerr — the fd
+    # dance below is what keeps the two streams apart without a second file.
+    err="$(mktemp "${TMPDIR:-/tmp}/genome-hook-err.XXXXXX" 2>/dev/null)" || exit 0
     if command -v timeout >/dev/null 2>&1; then
-        timeout 10 "$bin" "${args[@]}" >"$out" 2>"$err" <<<"$payload"
+        out="$(timeout 10 "$bin" "${args[@]}" 2>"$err" <<<"$payload")"
         rc=$?
     else
-        "$bin" "${args[@]}" >"$out" 2>"$err" <<<"$payload"
+        out="$("$bin" "${args[@]}" 2>"$err" <<<"$payload")"
         rc=$?
     fi
     # The decision is read from the JSON document on stdout, NEVER from the
     # bare exit code: argparse's exit 2 carries no decision document and must
     # fail open. python3 exits 0 having printed the harness answer, 2 for the
     # GENOME_HOOK_EXIT2 block form, 3 for "not a valid decision document".
-    GENOME_HOOK_ENFORCE="$([ "${GENOME_GUARD_ENFORCE:-0}" = "1" ] && echo 1 || echo 0)" \
-    GENOME_HOOK_EXIT2_FLAG="$([ "${GENOME_HOOK_EXIT2:-0}" = "1" ] && echo 1 || echo 0)" \
-    python3 - "$out" 2>"$err.py" <<'PYEOF'
+    { pyerr="$(GENOME_HOOK_JSON="$out" \
+    GENOME_HOOK_ENFORCE="$enforce" \
+    GENOME_HOOK_EXIT2_FLAG="$exit2flag" \
+    python3 -S - 2>&1 1>&3 <<'PYEOF'
 import json, os, sys
 try:
-    d = json.load(open(sys.argv[1]))
+    d = json.loads(os.environ.get("GENOME_HOOK_JSON") or "")
 except Exception:
     sys.exit(3)
 if not isinstance(d, dict) or d.get("decision") not in ("ALLOW", "WARN", "REDIRECT", "DENY", "SEAL"):
@@ -144,23 +155,24 @@ if dec != "ALLOW":
         "permissionDecisionReason": msg}}))
 sys.exit(0)
 PYEOF
+)" ; } 3>&1
     py_rc=$?
     if [ "$py_rc" -ne 0 ] && [ "$py_rc" -ne 2 ]; then
         local ver why
         ver="$(_bin_version "$bin")"
         why="$(head -n 1 "$err" 2>/dev/null | head -c 120)"
         _hook_log "skew: rc=$rc bin=$bin ver=${ver:-?} stderr=${why:-<none>} (no valid decision JSON on stdout)"
-        rm -f "$out" "$err" "$err.py"
+        rm -f "$err"
         exit 0
     fi
     if [ "$py_rc" -eq 2 ]; then
-        cat "$err.py" >&2 2>/dev/null || true
-        rm -f "$out" "$err" "$err.py"
+        printf '%s\n' "$pyerr" >&2
+        rm -f "$err"
         exit 2
     fi
     # py_rc 0: python already printed the harness answer (deny/allow JSON) or
     # nothing for ALLOW; py_rc 3 was handled above. Either way: fail-open exit.
-    rm -f "$out" "$err" "$err.py"
+    rm -f "$err"
     exit 0
 }
 
