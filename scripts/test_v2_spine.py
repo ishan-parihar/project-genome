@@ -103,7 +103,9 @@ def v2_unknown_section_still_e017(root: Path) -> None:
 @case
 def v2_handlers_die_clean(root: Path) -> None:
     """Every registered v2 verb parses, then dies honestly — no NameError, no
-    traceback — until its WP populates V2_HANDLERS."""
+    traceback — until its WP populates V2_HANDLERS. WP-4 landed `skill` and
+    `memory`, so those verbs left this list: they now do real work (covered by
+    test_v2_wake_skill_memory.py) instead of the not-in-this-build die."""
     write_toml(root)
     verbs = [
         ("contract", "status"), ("contract", "propose"), ("contract", "amend", "--approve"),
@@ -112,11 +114,6 @@ def v2_handlers_die_clean(root: Path) -> None:
         ("admit", "add"), ("admit", "list"), ("admit", "resolve", "X-1", "--reason", "r"),
         ("admit", "migrate-v1"), ("trust", "all"),
         ("receipts", "record", "--cmd", "x"), ("receipts", "list"), ("receipts", "verify"),
-        ("skill", "new"), ("skill", "link"), ("skill", "search", "q"), ("skill", "submit"),
-        ("skill", "list"), ("skill", "validate"), ("skill", "approve", "X-1"),
-        ("skill", "reject", "X-1", "--reason", "r"), ("skill", "prune"),
-        ("skill", "tiers"), ("skill", "receipts"),
-        ("memory", "status"), ("memory", "bank"), ("memory", "grounding"),
         ("domains", "list"), ("domains", "show", "x"), ("domains", "detect"),
         ("domains", "apply"), ("domains", "validate"),
     ]
