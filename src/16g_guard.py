@@ -481,6 +481,41 @@ def _guard_layout(cfg: Cfg, rel: str) -> dict | None:
             "redirect_to": "", "code": code}
 
 
+def _guard_contract(cfg: Cfg, rel: str) -> dict | None:
+    """Step 8 (kernel v2 WP-2, SA4 §3.2/ADR-001): the [contract] protected-
+    surface verdict for one repo-relative target. `contract_verdict` is the
+    same pure predicate lint shares, so guard and lint can never disagree.
+    mode="enforce" -> DENY E037; mode="warn" -> WARN; mode="ci" -> silent
+    (lint/CI own the gate). No [contract] section -> the step does not
+    exist, and E034 (step 5, above) still runs first."""
+    cv = globals().get("contract_verdict")
+    if cv is None:
+        return None
+    try:
+        code, _sugg = cv(cfg, rel)
+    except Exception:
+        return None
+    if code is None:
+        return None
+    mode = str(cfg.get("contract", "mode", "warn") or "warn").strip().lower()
+    if mode == "ci":
+        return None
+    trailer = str(cfg.get("contract", "ack_trailer", "Contract-Ack:")
+                  or "Contract-Ack:").strip() or "Contract-Ack:"
+    if mode == "enforce":
+        return {"decision": "DENY",
+                "reason": f"[contract] mode=enforce: {rel} is a protected "
+                          "path — approve via `genome contract amend "
+                          "--approve` and commit with the "
+                          f"`{trailer} <hash>` trailer",
+                "redirect_to": "", "code": "E037"}
+    return {"decision": "WARN",
+            "reason": f"[contract] {rel} is a protected path — changes need "
+                      "`genome contract amend --approve` + a "
+                      f"`{trailer} <hash>` commit trailer",
+            "redirect_to": "", "code": "E037"}
+
+
 def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str], raw_path: str = "") -> dict:
     """Steps 2-8 for one repo-relative target; first match wins. `raw_path` is
     the caller's original (possibly absolute) target — step 5's tier check
@@ -502,6 +537,9 @@ def _guard_decide_path(cfg: Cfg, rel: str, contents: list[str], raw_path: str = 
     if hit:
         return hit
     hit = _guard_layout(cfg, rel)
+    if hit:
+        return hit
+    hit = _guard_contract(cfg, rel)
     if hit:
         return hit
     hit = _guard_budget(cfg, rel, contents)
@@ -677,9 +715,10 @@ def cmd_guard(args) -> None:
     """`genome guard` — decide one tool call. Never exits non-zero, EXCEPT under
     `--enforce`: the CI/hook gate for catastrophic writes only. The decision
     document on stdout is identical either way — --enforce changes only the
-    exit code: 2 IFF SEAL, or DENY with code in {E318, E034}, or DENY with a
-    layout code in {E031, E032, E033} (those are emitted only under
-    [layout] mode="deny", so their presence already implies the mode).
+    exit code: 2 IFF SEAL, or DENY with code in {E318, E034, E037}, or DENY
+    with a layout code in {E031, E032, E033} (those are emitted only under
+    [layout] mode="deny", so their presence already implies the mode; E037
+    likewise only DENYs under [contract] mode="enforce").
     E316 residue DENY, WARN, REDIRECT and silent-ALLOW internal errors exit 0
     by contract — hook installers must not assume --enforce parity with
     [guard] mode="enforce"."""
@@ -698,7 +737,8 @@ def cmd_guard(args) -> None:
     if getattr(args, "enforce", False):
         if doc.get("decision") == "SEAL" or (
                 doc.get("decision") == "DENY"
-                and doc.get("code") in ("E318", "E034", "E031", "E032", "E033")):
+                and doc.get("code") in ("E318", "E034", "E037",
+                                        "E031", "E032", "E033")):
             raise SystemExit(ERR)
     return 0
 
