@@ -130,6 +130,33 @@ def _worklog_gained(cfg: Cfg, entries: list[str]) -> bool:
     return bool([p for p in entries if Path(p).name != ".gitkeep"])
 
 
+def _close_argv(value) -> list[str] | None:
+    """A `core.emitters`/`core.gate` value as argv — never a shell string.
+
+    The v2 form is an argv array (`[["cmd", "arg"], ...]` or a flat
+    `["cmd", "arg"]`); a legacy string entry is `shlex.split`. Anything else —
+    a scalar, an unbalanced quote — is not runnable and returns None so the
+    caller flags E040 instead of crashing or, worse, re-introducing `shell=True`.
+    """
+    if isinstance(value, (list, tuple)):
+        if value and all(isinstance(x, str) for x in value):
+            return list(value)
+        return None
+    if not isinstance(value, str):
+        return None
+    try:
+        return shlex.split(value)
+    except ValueError:
+        return None
+
+
+def _close_noop(argv: list[str]) -> bool:
+    """A declared command that gates nothing: `true`, `:`, `exit 0` and argv forms."""
+    if not argv or argv[0] in ("true", ":"):
+        return True
+    return argv[0] == "exit" and (len(argv) == 1 or argv[1] == "0")
+
+
 def cmd_close(args) -> None:
     """Mechanical iteration close: emit, lint, secrets, gate; print the judgement left."""
     cfg = find_cfg()
@@ -150,13 +177,52 @@ def cmd_close(args) -> None:
         die("privacy = \"local\" and this repo has a git remote: subjective data never leaves the machine. "
             "Remove the remote (`git remote remove <name>`) or change [card] privacy deliberately.", ERR)
     changed = emit_all(cfg)
+    extra: list[str] = []  # close-time E040 config findings, merged into the lint stream
     for cmd in cfg.get("core", "emitters", []):
-        r = subprocess.run(cmd, shell=True, cwd=cfg.root, capture_output=True, text=True)
-        print(f"emit   {cmd}: {'ok' if r.returncode == 0 else 'FAILED'}")
+        argv = _close_argv(cmd)
+        if argv is None:
+            extra.append(f"E040 core.emitters entry {cmd!r} is not runnable argv "
+                         "(an argv array or a plain command string — never a shell string)")
+            continue
+        if _close_noop(argv):
+            extra.append(f"E040 core.emitters entry {shlex.join(argv)!r} is a no-op — "
+                         "it gates nothing; declare a real command or remove it")
+            continue
+        r = subprocess.run(argv, shell=False, cwd=cfg.root, capture_output=True, text=True)
+        print(f"emit   {shlex.join(argv)}: {'ok' if r.returncode == 0 else 'FAILED'}")
         red |= r.returncode != 0
+    # `core.gate` is argv under the same contract as emitters. Resolved here, before
+    # lint runs, so a malformed or no-op gate lands in the lint stream as E040 —
+    # even under --no-gate, because a declared gate that gates nothing is a config
+    # defect, not a skipped step. An EMPTY gate is the scaffold default and means
+    # "no gate", so only a non-blank declaration is validated.
+    gate_raw = cfg.get("core", "gate")
+    gate_argv: list[str] | None = None
+    if gate_raw is not None and str(gate_raw).strip():
+        gate_argv = _close_argv(gate_raw)
+        if gate_argv is None:
+            extra.append(f"E040 core.gate {gate_raw!r} is not runnable argv "
+                         "(an argv array or a plain command string — never a shell string)")
+        elif _close_noop(gate_argv):
+            extra.append(f"E040 core.gate {gate_raw!r} is a no-op — `true`/`:`/`exit 0` gate nothing")
     if changed:
         print(f"emit   genome zones refreshed: {', '.join(changed)}")
     lint = run_lint(cfg)
+    _cf = globals().get("contract_close_findings")
+    if _cf is not None:
+        # WP-2's contract module returns lint-coded findings. The unacked
+        # protected-diff class MUST be emitted as `E038 ...` so close can apply
+        # the mode policy (ADR-001): mode=enforce with no --allow-unacked keeps
+        # it an error; warn/ci, or the deliberate flag, downgrades it to a
+        # printed advisory instead of a red close.
+        _cmode = str(cfg.get("contract", "mode", "warn") or "warn")
+        _gate_unacked = _cmode == "enforce" and not getattr(args, "allow_unacked", False)
+        for _f in (_cf(cfg) or []):
+            if str(_f).startswith("E038") and not _gate_unacked:
+                print(f"advisory {_f}")
+            else:
+                lint.append(_f)
+    lint += extra
     errs = [f for f in lint if f.startswith("E")]
     warns = [f for f in lint if f.startswith("W")]
     infos = [f for f in lint if f.startswith("I")]
@@ -168,6 +234,16 @@ def cmd_close(args) -> None:
     print(f"lint   {', '.join(counts)}")
     for f in errs[:20]:
         print(f"       {f}")
+    _acs = globals().get("admit_close_summary")
+    if _acs is not None:
+        _line = _acs(cfg)
+        if _line:
+            print(f"admit  {_line}")
+    _mcb = globals().get("memory_close_block")
+    if _mcb is not None:
+        _block = _mcb(cfg)
+        if _block:
+            print(_block)
     # The cache `wake` reads for its [app] verdict: this command ran the build/test
     # phases for real, so it is the one that may name the verdict for them.
     if "integrity" in cfg.modules:
@@ -182,11 +258,10 @@ def cmd_close(args) -> None:
         n, hits = secret_hits(cfg)
         print(f"secret {n} source(s), {len(hits)} hit(s)" + (" — " + "; ".join(hits) if hits else ""))
         red |= bool(hits)
-    gate = cfg.get("core", "gate")
-    if gate and not args.no_gate:
-        r = subprocess.run(gate, shell=True, cwd=cfg.root, capture_output=True, text=True)
+    if gate_argv and not args.no_gate:
+        r = subprocess.run(gate_argv, shell=False, cwd=cfg.root, capture_output=True, text=True)
         tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
-        print(f"gate   `{gate}`: {'ok' if r.returncode == 0 else 'FAILED'}" + ("".join(f"\n       {t}" for t in tail)))
+        print(f"gate   `{shlex.join(gate_argv)}`: {'ok' if r.returncode == 0 else 'FAILED'}" + ("".join(f"\n       {t}" for t in tail)))
         red |= r.returncode != 0
     if cfg.get("card", "privacy") == "local":
         print("privacy local: no card or federation; the paths below hold private data, so commit them only to a repo that stays private")

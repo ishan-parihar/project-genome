@@ -81,6 +81,76 @@ def ignore_runtime(root: Path) -> list[str]:
     return changes
 
 
+# The five kernel-v2 opt-in tables `genome init --v2` scaffolds (SA4 §3.1).
+# Presence IS the enablement — a section opts the repo in without a modules-list
+# edit, `enabled = false` declares it silently, and no profile ever lists them.
+# Defaults are the safe end of each table: contract warns rather than enforces,
+# structure only reports, admit uses its spec defaults, memory stays OFF (its own
+# spec default), and domains carries no `enabled` key at all.
+V2_SECTION_TOML = {
+    "contract": '''[contract]
+enabled = true
+mode = "warn"                # warn | enforce | ci — warn prints advisories, enforce gates close
+# protected = []            # <= protected_max entries: "path", "glob:pat", "role:<name>", "fm:covers"
+# protected_max = 15
+# ack_trailer = "Contract-Ack:"
+# ack_ttl_hours = 72
+# amend_token_ttl_minutes = 30
+# reviewers = []            # humans allowed to `contract amend --approve`
+''',
+    "structure": '''[structure]
+enabled = true
+# kind = "auto"             # auto | rust | python | ts | lean | empirical | corpus | kb | mixed
+# manifest = ""            # comma-separated manifest path overrides per kind
+sync = "report"             # report | apply — apply writes ONLY the [structure] allow list
+# allow = []               # paths `structure sync --apply` may declare
+# ephemeral_denylist = []  # path globs never counted as structure
+''',
+    "admit": '''[admit]
+enabled = true
+# ledger = "docs/kb/ADMITTED.jsonl"   # the append-only expiring ledger
+# receipts = "docs/kb/RECEIPTS.jsonl" # hash-chained machine receipts
+# default_ttl_days = 90
+# active_warn = 10          # warn when this many admissions are active
+# expiry_warn_days = 14     # warn this many days before expiry
+# receipts_ttl_days = 7     # receipts older than this prune from `receipts list`
+# tiers = "receipt"         # receipt | off — evidence-tier enforcement for new admissions
+''',
+    "memory": '''[memory]
+enabled = false            # opt-in: the wake/close adapter stays off until declared on
+# bank = ""                # empty -> the repo_id-derived bank name
+# wake_budget_bytes = 4096 # clamp 512-16384 — the grounding block `wake` may spend
+# timeout_seconds = 5      # clamp 1-30 — the memory-wire call budget
+# close_emit = true        # emit the memory block at close
+# binary = ""              # empty -> MEMORY_WIRE_BIN -> `memory-wire` on PATH
+''',
+    "domains": '''[domains]
+# packs = []               # built-in pack names or repo-local pack dirs
+# extra_dirs = []          # e.g. "genome/domains" — *.toml packs, loaded, never executed
+''',
+}
+
+
+def ensure_v2_sections(root: Path) -> list[str]:
+    """`genome init --v2`: append the five kernel-v2 opt-in tables to genome.toml.
+
+    Presence IS the enablement, so each missing section is appended verbatim;
+    a section already declared is left byte-for-byte alone — init never
+    overwrites a hand-tuned table.
+    """
+    p = root / "genome.toml"
+    text = read(p)
+    made = []
+    for sec, body in V2_SECTION_TOML.items():
+        if re.search(rf"(?m)^\s*\[{re.escape(sec)}\]", text):
+            continue
+        text = text.rstrip("\n") + "\n\n" + body
+        made.append(f"genome.toml (+[{sec}])")
+    if made:
+        p.write_text(text)
+    return made
+
+
 def wt_hooks(root: Path) -> list[str]:
     """When worktrunk is installed, wire its lifecycle to genome: wake on worktree start, lint
     before a merge. No wt, or hooks already present → nothing written; a later init offers again."""
@@ -143,12 +213,15 @@ def cmd_init(args) -> None:
         if chain:
             bp_preflight(cfg, chain)
         made = scaffold_roles(cfg) + ignore_runtime(root)
+        if getattr(args, "v2", False):
+            made += ensure_v2_sections(root)
         if "agents" in cfg.modules:
             made += wt_hooks(root)
             note = agents_note(root)
         if chain:
             made += bp_apply(root, chain)
-        print(f"genome init: genome.toml kept; {len(made)} change(s): missing roles at their mapped paths, runtime ignores")
+        print(f"genome init: genome.toml {'amended (+v2 sections)' if getattr(args, 'v2', False) else 'kept'}; "
+              f"{len(made)} change(s): missing roles at their mapped paths, runtime ignores")
         for m in made:
             print(f"  + {m}")
         if "agents" in cfg.modules and note:
@@ -245,6 +318,8 @@ def cmd_init(args) -> None:
     if chain:
         bp_preflight(find_cfg(root), chain)
         made += bp_apply(root, chain)
+    if getattr(args, "v2", False):
+        made += ensure_v2_sections(root)
     print(f"genome init [{', '.join(mods)}]: created {len(made)}, kept {len(kept)} existing")
     for m in made:
         print(f"  + {m}")
@@ -282,8 +357,13 @@ MODULE_HELP = {
     "dept": "schema_version=3: PR-* department-process records and bindings lint (PR001-PR007)",
     "guard": "guard --json PreToolUse decisions + guard install host adapters (opt-in runtime)",
     "daemon": "mcp | serve | hooks install — JSON-RPC stdio, loopback HTTP, git-hook index refresh",
-    "layout": "layout allow|list|check — [layout] topology guardrails, E031-E036/W031 (presence opt-in)",
+    "layout": "layout allow|list|check — [layout] topology guardrails, E031-E035/W031 (presence opt-in)",
     "learn": "skill-link + learn-queue — [skills] skill-debt gate and staged proposals, W032/E036 (presence opt-in)",
+    "contract": "contract status|propose|amend|paths|install-hook — [contract] protected surface (presence opt-in)",
+    "structure": "structure check|map|sync — [structure] manifest-derived architecture graph (presence opt-in)",
+    "admit": "admit add|list|resolve|migrate-v1 — [admit] expiring ADMITTED ledger + receipts + trust (presence opt-in)",
+    "memory": "memory status|bank|grounding — [memory] episodic adapter (presence opt-in, off by default)",
+    "domains": "domains list|show|detect|apply|validate — [domains] declarative packs (presence opt-in)",
 }
 
 

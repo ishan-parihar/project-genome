@@ -90,6 +90,7 @@ MUTATION_RE = re.compile(r"python3\s+(scripts/mutation_check\.py)\s*#\s*(\d+)/(\
 # set is asserted here, and the table must still name every one of them.
 EXPECTED_SUITES = {
     "scripts/test_genome.py",
+    "scripts/test_v2_spine.py",
     "scripts/test_package.py",
     "scripts/test_package_modes.py",
     "scripts/check_docs_lint.py",

@@ -122,7 +122,12 @@ A new zone is appended at the end of its file, unless the file holds a placehold
 Zone names for `records.zones`: `records` (both tables), `decisions`, `regressions` (a Severity column when the
 records carry one) and `idmap`. A whole generated file is a short header plus one zone.
 
-Other emitters run from `genome close` through `core.emitters`.
+Other emitters run from `genome close` through `core.emitters`. Since the kernel
+v2 close hardening they are **argv, never a shell string**: the v2 form is an
+array of argv arrays (`emitters = [["cmd", "arg"], ...]`), a legacy string entry
+is `shlex.split`, and `shell=True` is gone outright. An entry that is not runnable
+argv — a scalar, an unbalanced quote — or a declared no-op (`true`, `:`,
+`exit 0`) is an `E040` finding at close, not a silent pass.
 
 ## CI triggers are operator-owned
 
@@ -179,10 +184,17 @@ but a contents line helps a human, and an agent reading by offset.
   ID in the question pins that record. It prints `path:start-end § heading (n lines)`, then any routing-table rows
   whose question matches. `--show [N]` prints the best section.
 - **close** does six things, then exits 2 if anything is red:
-  1. emits the zones and runs `core.emitters`;
-  2. lints;
+  1. emits the zones and runs `core.emitters` (argv arrays or `shlex.split`
+     strings, `shell=False` — see above);
+  2. lints (kernel v2: a `[contract]` module's `contract_close_findings` merge
+     into this stream when present — `E038`-class unacked protected diffs stay
+     errors only under `mode = "enforce"` without `--allow-unacked`, otherwise
+     they print as advisories);
   3. scans for secrets (ops);
-  4. runs `core.gate`;
+  4. runs `core.gate` — argv under the same contract as emitters; a declared
+     no-op gate (`true`, `:`, `exit 0`) or non-argv value is `E040` even under
+     `--no-gate`, because a gate that gates nothing is a config defect. An empty
+     `gate` is the scaffold default and means "no gate";
   5. prints a judgement checklist: state updated? worklog written? changed records cited? plus the
      `core.checklist` items;
   6. prints the named-path `git add` line: every changed and untracked file (never a whole directory), shell-quoted,
@@ -196,6 +208,42 @@ but a contents line helps a human, and an agent reading by offset.
 
 W008 fires when a README heading and a docs page heading match. W009 fires when a docs page is reachable from
 neither the README nor another page. Internal genome roles under `docs/` are exempt from both.
+
+## Kernel v2 opt-in surfaces
+
+Five `genome.toml` tables opt a repo into the v2 surface, each **presence-gated** exactly like
+`[layout]`: the section existing adds its module to `cfg.modules`, `enabled = false` declares it
+silently, `schema_version` stays `2`, and no init profile lists them. `genome init --v2` scaffolds
+all five with safe defaults and never overwrites a declared section. The tables are `[contract]`
+(protected surface + `Contract-Ack` state machine), `[structure]` (manifest↔tree drift, both
+directions), `[admit]` (the append-only expiring `ADMITTED.jsonl` ledger plus hash-chained
+`RECEIPTS.jsonl` and the T0–T3 trust vocabulary), `[memory]` (the memory-wire adapter, `enabled`
+defaults `false`), and `[domains]` (declarative domain packs — data, loaded via `layout_loads`,
+never executed). Per-key value validation lives in each module; `E017` rejects unknown keys.
+
+The v2 verbs — `contract`, `structure`, `admit`, `trust`, `receipts`, `skill`, `memory`,
+`domains` — are registered on the CLI and take `--json`, but each dies honestly until its work
+package lands. `genome admin <area>` is a pure alias layer over the machine surfaces: every area
+(`installs upgrade migrate state repo-id card federate resolve fleet kb hooks guard mcp serve
+layout learn-queue skill-link wf claim unclaim claim-register done post feed label blueprint
+index`) rewrites to the bare command, so flags and the `--json` contract are identical by
+construction. New flags on v1 commands: `wake --intent --paths` (the opt-in wake card),
+`verify --reviewer` (identity on the receipt), `close --allow-unacked` (the deliberate override
+for an unacked protected diff under `[contract] mode = "enforce"`), and `init --v2`.
+
+**Honest enforcement clause (verbatim-frozen, SA4 ADR-001):** the contract's layers are labeled
+by what they actually stop —
+
+| layer | stops | does NOT stop |
+|---|---|---|
+| L0 guard step | ordinary Write/Edit tool calls on protected paths | `Bash` `python -c`, `sed -i`, env-var spoofing of `GENOME_*`, hosts without hooks |
+| L1 lint/close | committing through genome's own gates | `git commit --no-verify`, non-genome workflows |
+| L2 pre-commit/CI | any commit touching protected paths **in a repo where the hook/CI is installed and branch protection requires it** | local `--no-verify` (CI still catches on push), forks without CI |
+
+`[contract] mode` moves the guard decision and the close gate, never the code letter: `enforce`
+→ guard DENY + close red on unacked protected diffs, `warn` → guard WARN + close advisory,
+`ci` → guard silent while lint/CI still fire. The only non-agent-spoofable layer is remote CI +
+branch protection, and this table says so.
 
 ## Extensions — repo-local checks behind an explicit trust flag
 

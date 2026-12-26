@@ -3,11 +3,14 @@
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state", "guard", "hooks", "layout"}  # commands with a --json form
+            "repo-id", "state", "guard", "hooks", "layout",
+            # kernel v2 verbs (SA4 §3): every one takes --json
+            "contract", "structure", "admit", "trust", "receipts", "skill", "memory", "domains"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
            "objective", "dept",   # objective/dept are schema_version=3 opt-ins; no profile enables them
            "guard", "daemon",      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
-           "layout", "learn")      # Wave-5 opt-ins (topology guardrails, skill learn-queue); no profile enables them
+           "layout", "learn",      # Wave-5 opt-ins (topology guardrails, skill learn-queue); no profile enables them
+           "contract", "structure", "admit", "memory", "domains")  # kernel v2 (SA4): presence-gated on their [section], never in a profile
 PROFILES = {
     # `integrity` is in every profile but `team`: a project-grade repo should always be
     # able to answer "does it still build", "are its required docs there" and "is its
@@ -17,7 +20,8 @@ PROFILES = {
     "software": ["core", "records", "integrity"],
     "research": ["core", "records", "research", "ops", "integrity"],
     "team": ["core", "records", "agents"],
-    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon", "layout", "learn")],
+    "full": [m for m in MODULES if m not in ("objective", "dept", "guard", "daemon", "layout", "learn",
+                                            "contract", "structure", "admit", "memory", "domains")],
 }
 LEGACY_MODULES = ["core", "records", "agents"]  # what a kb.toml repo already had
 
@@ -97,6 +101,14 @@ MODULE_ROLES = {
     # not own a doc role) and `learn` keeps its queue under the skills home.
     "layout": [],
     "learn": [],
+    # Kernel v2 surfaces own no role path either: their state lives in the
+    # declared ledgers ([admit] ledger/receipts) and XDG caches, never in a
+    # scaffolded doc role.
+    "contract": [],
+    "structure": [],
+    "admit": [],
+    "memory": [],
+    "domains": [],
 }
 APPEND_ONLY = ("ledger", "worklog", "feed", "prereg", "quarantine")
 TOMBSTONE = re.compile(r"<!--\s*kb: tombstone target=\"([^\"]+)\"")
@@ -130,9 +142,18 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.26-2"
+VERSION = "2026.12.27-0"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
+
+# Kernel v2 verb dispatch (SA4 WP-1): the spine registers `contract`, `structure`,
+# `admit`, `trust`, `receipts`, `skill`, `memory`, `domains` in 19_main.py ahead of
+# their implementations. Each WP file ends with `V2_HANDLERS["<verb>"] = cmd_<verb>`;
+# the dict lives HERE, not in 19_main.py, because the build concatenates src/ in
+# name order — an 18i-18p module executes before 19_main and could not see a
+# dict defined there. `_v2_fn` (19_main.py) resolves the handler at call time and
+# dies honestly while a WP is unbuilt.
+V2_HANDLERS: dict = {}
 
 # ---------------------------------------------------------------- sensitive file dictionary
 #
@@ -285,7 +306,7 @@ CONFIG_KEYS = {
              "context_bytes", "context_for", "dated_pattern",
              "emitters", "evidence_roots", "gate", "ledger_tocs", "living_plans", "never_commit", "pointer_ignore", "resume", "resume_heading",
              "resume_lines", "toc_lines", "transients_mode", "vendored_cli_patch", "wake_bytes", "wake_lines", "worklog_form",
-             "worklog_index", "worklog_width"},
+             "worklog_index", "worklog_width", "wake_card"},
     "agents": {"claim_ttl_minutes"},
     "records": {"archive", "mode", "prefix", "recon_hours", "width", "zones", "required", "governed_by"},
     "research": {"classes", "figure_pattern", "hyp_prefix", "hyp_statuses", "surfaces", "quarantine_surfaces",
@@ -336,6 +357,18 @@ CONFIG_KEYS = {
     # declared module runs only under GENOME_ALLOW_EXTENSIONS=1, inside the repo
     # root, with a read-only context — see references/core.md § extensions.
     "extensions": {"lint_module", "wake_module"},
+    # Kernel v2 opt-in tables (SA4 §3.1): presence-gated exactly like [layout] —
+    # the section IS the enablement (`enabled = false` declares silently), no
+    # profile lists them, and `schema_version` stays 2. Per-key value validation
+    # lives in each module's own _cfg(); E017 rejects unknown keys here.
+    "contract": {"enabled", "mode", "protected", "protected_max", "ack_trailer",
+                 "ack_ttl_hours", "amend_token_ttl_minutes", "reviewers"},
+    "structure": {"enabled", "kind", "manifest", "sync", "allow", "ephemeral_denylist"},
+    "admit": {"enabled", "ledger", "receipts", "default_ttl_days", "active_warn",
+              "expiry_warn_days", "receipts_ttl_days", "tiers"},
+    "memory": {"enabled", "bank", "wake_budget_bytes", "timeout_seconds",
+               "close_emit", "binary"},
+    "domains": {"packs", "extra_dirs"},
 }
 STALE_DOCS = ("*.md", "*.yaml", "*.yml", "*.toml", "*.txt", "*.rst")  # stale paths matter where people read
 # The root files an ordinary software repo carries, and that no role points at.
