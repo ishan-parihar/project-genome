@@ -58,8 +58,8 @@
     },
     "pi": {
       "status": "degraded",
-      "entry": "pi/genome-learning.ts",
-      "notes": "copy to ~/.pi/agent/extensions/genome-learning/index.ts"
+      "entry": "omp/genome-learning.ts",
+      "notes": "shared with omp (comment-only fork removed in WP-5); copy to ~/.pi/agent/extensions/genome-learning/index.ts"
     },
     "cursor": {
       "status": "degraded",

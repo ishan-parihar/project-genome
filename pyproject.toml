@@ -112,6 +112,10 @@ include = [
     "CONTRIBUTING.md",
     "src/",
     "blueprints/",
+    # domains/*.toml are embedded into scripts/genome as DOMAINS by
+    # scripts/build.py, and the sdist ships the sources they are generated
+    # from — same class of omission the scripts/ comment above documents.
+    "domains/",
     "references/",
     "SKILL.md",
     "README.md",

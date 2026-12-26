@@ -95,7 +95,7 @@ allowed_dirs = ["evidence", "benchmarks", "docs/kb"]
 enabled = true
 mode = "warn"
 kind = "python"
-allowed_top_dirs = ["assets", "blueprints", "dist", "docs", "evals", "evidence", "plugins", "project_genome", "references", "research", "scratch", "scripts", "src", "tests"]
+allowed_top_dirs = ["assets", "blueprints", "dist", "docs", "domains", "evals", "evidence", "plugins", "project_genome", "references", "research", "scratch", "scripts", "src", "tests"]
 allowed_top_files = ["*.genome-lock", "FUNDING.yml", "install.ps1", "install.sh"]
 canonical_homes = { audits = "docs/audit", plans = "docs/plans" }
 

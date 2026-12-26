@@ -1,0 +1,34 @@
+# domains/ts-web.toml — declarative domain pack (SA4 §6.1 schema, §6.4 content).
+# The detect probe is a conjunction: package.json AND a tsconfig*.json must
+# both be present (mirrors _layout_detect_kind, src/18g_layout.py) — a
+# package.json-only repo is JavaScript, not TypeScript web.
+schema = 1
+name = "ts-web"
+version = 1
+description = "TypeScript web app: package.json + tsconfig, npm gate, workspace sub-trees."
+detect = ["package.json&tsconfig*.json"]
+
+[layout]
+kind = "ts-next"
+
+[structure]
+kind = "ts"
+manifest = "package.json"
+units = ["src", "app", "pages", "components", "lib", "packages", "apps", "routes", "features"]
+
+[receipts]
+gate_cmd = "npm test"
+audit_cmd = ""
+replicate_cmd = ""
+
+[trust]
+zero_sorry = false
+prereg_required = false
+edition_hash_required = false
+commentary_globs = []
+
+[docs]
+required = []
+
+[memory]
+bank_suffix = ""

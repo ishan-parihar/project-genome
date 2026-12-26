@@ -505,6 +505,13 @@ class _LayoutCtx:
         ig = sec.get("ignore_globs")
         self.ignore = [str(x) for x in ig] if isinstance(ig, list) \
             else list(_LAYOUT_DEFAULT_IGNORE)
+        # Kernel v2 (SA4 §6.5): active domain packs may contribute ephemeral
+        # ignore globs (.lake/ and friends) via their [layout] ignore_globs.
+        # The helper self-gates on [domains]/[structure] presence, so a v1
+        # repo's ignore set is byte-identical (G1); additive-only, deduped.
+        for x in _domain_pack_ignore_globs(cfg):
+            if x not in self.ignore:
+                self.ignore.append(x)
         try:
             self.max_children = int(sec.get("max_children_per_dir", 12))
         except (TypeError, ValueError):

@@ -117,9 +117,9 @@ def v2_handlers_die_clean(root: Path) -> None:
         ("skill", "reject", "X-1", "--reason", "r"), ("skill", "prune"),
         ("skill", "tiers"), ("skill", "receipts"),
         ("memory", "status"), ("memory", "bank"), ("memory", "grounding"),
-        ("domains", "list"), ("domains", "show", "x"), ("domains", "detect"),
-        ("domains", "apply"), ("domains", "validate"),
     ]
+    # `domains` is NOT in this list: WP-5 landed its handler, so its verbs
+    # work for real and are covered by scripts/test_v2_domains_debloat.py.
     for v in verbs:
         r = run(root, *v, ok=False)
         blob = r.stdout + r.stderr
