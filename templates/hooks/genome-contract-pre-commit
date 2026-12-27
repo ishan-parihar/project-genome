@@ -1,0 +1,95 @@
+#!/bin/sh
+# genome-contract-pre-commit — [contract] protected-surface gate (SA4 §3.2, L2).
+# Installed by `genome contract install-hook --target pre-commit --apply`.
+#
+# Blocks a commit that stages protected paths unless the ack state is current:
+# either HEAD's message carries `Contract-Ack: <contract_hash>` (the ack
+# commit's trailer covers the range it opens) or the ADMITTED ledger already
+# holds a `contract-approval` row for the current hash (the amend flow's ack
+# commit is imminent — the hook lets it land so the trailer can ride on it).
+#
+# Honest limits (D25): `git commit --no-verify` bypasses this entirely, and a
+# host without hooks never runs it — the CI template is the layer that cannot
+# be skipped locally.
+set -u
+GENOME="${GENOME_BIN:-genome}"
+command -v "$GENOME" >/dev/null 2>&1 || {
+    echo "genome-contract: $GENOME not on PATH — skipping contract gate" >&2
+    exit 0
+}
+
+staged=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null) || exit 0
+[ -z "$staged" ] && exit 0
+
+status_json=$("$GENOME" contract status --json 2>/dev/null) || exit 0
+[ -z "$status_json" ] && exit 0
+paths_json=$("$GENOME" contract paths --json 2>/dev/null) || exit 0
+[ -z "$paths_json" ] && exit 0
+
+# staged ∩ protected, matched against resolved paths AND declared glob:
+# entries (gmatch dialect: `*` in-segment, `**` across, `?` one char)
+unacked=$(printf '%s\n' "$staged" | STATUS_JSON="$status_json" PATHS_JSON="$paths_json" python3 -c '
+import json, os, re, sys
+try:
+    status = json.loads(os.environ.get("STATUS_JSON") or "{}")
+    doc = json.loads(os.environ.get("PATHS_JSON") or "{}")
+except Exception:
+    sys.exit(0)
+hash = str(status.get("hash") or "")
+if not hash:
+    sys.exit(0)
+paths = [r.get("path", "") for r in doc.get("protected", []) if r.get("path")]
+pats = []
+for r in doc.get("protected", []):
+    e = str(r.get("entry") or "")
+    if e.startswith("glob:"):
+        pats.append(e[5:].lstrip("/"))
+def rx(p):
+    out = []
+    for t in re.findall(r"\*\*/?|\*|\?|[^*?]+", p):
+        if t == "**/":
+            out.append("(?:.*/)?")
+        elif t == "**":
+            out.append(".*")
+        elif t == "*":
+            out.append("[^/]*")
+        elif t == "?":
+            out.append("[^/]")
+        else:
+            out.append(re.escape(t))
+    return re.compile("".join(out))
+res = [rx(p) for p in pats]
+for line in sys.stdin:
+    f = line.strip()
+    if not f:
+        continue
+    if f in paths or any(r.fullmatch(f) for r in res):
+        # dirty-unacked rows in status are the ones that must not commit;
+        # clean rows are already committed state and pass through
+        print(f)
+' 2>/dev/null) || unacked=""
+[ -z "$unacked" ] && exit 0
+
+hash=$(printf '%s' "$status_json" | sed -n 's/.*"hash":"\([0-9a-f]*\)".*/\1/p')
+[ -z "$hash" ] && exit 0
+
+# 1) HEAD carries the current ack trailer -> the range is covered.
+if git log -1 --format=%B 2>/dev/null | grep -q "Contract-Ack: $hash"; then
+    exit 0
+fi
+
+# 2) A contract-approval row for the current hash exists -> the amend flow's
+#    ack commit is imminent; let it land (it must carry the trailer).
+ledger="docs/kb/ADMITTED.jsonl"
+if [ -f "$ledger" ] && grep -F '"contract-approval"' "$ledger" 2>/dev/null \
+        | grep -qF "contract:$hash"; then
+    exit 0
+fi
+
+echo "genome-contract: refusing commit — staged protected path(s):" >&2
+printf '%s\n' "$unacked" | sed 's/^/  /' >&2
+echo "  approve the contract change, then commit with the trailer:" >&2
+echo "    genome contract amend --approve --reviewer <id> --reason <why>" >&2
+echo "    git commit -m \"...\" -m \"Contract-Ack: $hash\"" >&2
+echo "  (bypass: git commit --no-verify — CI still enforces; see SA4 §3.2)" >&2
+exit 1
