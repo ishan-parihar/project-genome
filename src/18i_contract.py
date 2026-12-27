@@ -933,8 +933,20 @@ fi
 
 # 2) The approval-row bypass counts only when the ADMITTED chain verifies —
 #    `contract status` reports approval_chain_ok, and a broken/tampered chain
-#    yields no trusted approval evidence (fail-closed, kernel v2 F1).
-chain_ok=$(printf '%s' "$status_json" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("approval_chain_ok", True) else "0")' 2>/dev/null) || chain_ok=0
+#    yields no trusted approval evidence (fail-closed, kernel v2 F1). A
+#    genome too old to report the key is NOT a pass: refuse loudly instead of
+#    failing open on missing evidence.
+chain_ok=$(printf '%s' "$status_json" | python3 -c 'import json,sys
+try:
+    v = json.load(sys.stdin).get("approval_chain_ok")
+except Exception:
+    v = None
+print("1" if v is True else ("0" if v is False else "missing"))' 2>/dev/null) || chain_ok="missing"
+if [ "$chain_ok" = "missing" ]; then
+    gver=$("$GENOME" --version 2>/dev/null | sed -n 's/^genome //p')
+    echo "genome-contract: GENOME_BIN (${gver:-unknown}) lacks approval_chain_ok — upgrade genome or set GENOME_BIN" >&2
+    exit 1
+fi
 if [ "$chain_ok" != "1" ]; then
     echo "genome-contract: ADMITTED approval chain is broken — refusing commit" >&2
     exit 1

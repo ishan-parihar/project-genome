@@ -426,6 +426,42 @@ def precommit_hook_blocks_unacked(root: Path) -> None:
     assert r.returncode == 0, r.stderr
 
 
+@case
+def precommit_hook_fails_loud_on_missing_chain_key(root: Path) -> None:
+    """Regression: a GENOME_BIN whose `contract status --json` omits
+    approval_chain_ok must NOT fail open — the hook exits 1 loudly, naming the
+    binary and the missing key, instead of treating absent evidence as ok."""
+    repo = root / "repo"
+    init_repo(repo, '[contract]\nmode = "enforce"\n')
+    (repo / "docs" / "INTENT.md").write_text("# i\n")
+    commit_all(repo, "intent")
+    run(repo, "contract", "install-hook", "--target", "pre-commit", "--apply")
+
+    stub = root / "genome-stub"
+    stub.write_text(
+        "#!/bin/sh\n"
+        "case \"$1\" in\n"
+        "  \"--version\") echo \"genome 0.0.0-stub\";;\n"
+        # NOTE: deliberately NO approval_chain_ok key — the fail-open bug
+        "  contract)\n"
+        "    case \"$2\" in\n"
+        "      status) echo '{\"hash\":\"deadbeef\",\"mode\":\"warn\"}';;\n"
+        "      paths) echo '{\"protected\":[{\"path\":\"docs/INTENT.md\"}]}';;\n"
+        "    esac;;\n"
+        "esac\n"
+        "exit 0\n")
+    stub.chmod(0o755)
+
+    (repo / "docs" / "INTENT.md").write_text("# i v2\n")
+    git(repo, "add", "docs/INTENT.md")
+    r = subprocess.run(["git", "commit", "-qm", "change"], cwd=repo,
+                       capture_output=True, text=True,
+                       env={**os.environ, "GENOME_BIN": str(stub)})
+    assert r.returncode == 1, r.stderr
+    assert "lacks approval_chain_ok" in r.stderr, r.stderr
+    assert "0.0.0-stub" in r.stderr, r.stderr
+
+
 # ---------------------------------------------------------------- F1: chain fail-closed + dedup + CI honesty
 
 @case

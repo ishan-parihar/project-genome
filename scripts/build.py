@@ -18,9 +18,31 @@ import json
 import os
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
+
+
+def _atomic_write(path: Path, text: str, default_mode: int = 0o644) -> None:
+    """Write `text` to `path` atomically: temp file in the same directory,
+    the destination's existing mode preserved (`default_mode` for a new
+    file), then os.replace — a reader never sees a half-written artifact."""
+    mode = path.stat().st_mode & 0o7777 if path.exists() else default_mode
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".")
+    try:
+        with os.fdopen(fd, "w") as f:
+            f.write(text)
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 single_file = "--single-file" in sys.argv
 out = root / "dist" / "genome.py" if single_file else root / "scripts" / "genome"
 parts = sorted((root / "src").glob("[0-9][0-9]*_*.py"))
@@ -122,7 +144,7 @@ if single_file:
             if n not in stdlib:
                 sys.exit(f"non-stdlib import in build: {n}")
     out.parent.mkdir(exist_ok=True)
-    out.write_text(built)
+    _atomic_write(out, built)
     print(f"wrote {out.relative_to(root)} ({len(built.splitlines())} lines)")
     print(f"sha256 {hashlib.sha256(built.encode()).hexdigest()}")
     sys.exit(0)
@@ -155,8 +177,7 @@ if prior and prior != sha:
              "A released version's checksum must not change: the fleet's vendored copies are compared\n"
              "against it by sha, and a new checksum makes every one of them look hand-patched.\n"
              "Bump VERSION in src/01_constants.py instead.")
-out.write_text(built)
-out.chmod(0o755)
+_atomic_write(out, built, default_mode=0o755)
 if os.environ.get("GENOME_NO_LEDGER") != "1":
     # GENOME_NO_LEDGER=1 marks a TRANSIENT build: the artifact is built and used, but the
     # ledger must not learn its checksum, because a test build's row is a trust record for
