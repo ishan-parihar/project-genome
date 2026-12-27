@@ -186,6 +186,27 @@ def admit_expired_e330(root: Path) -> None:
 
 
 @case
+def admit_audit_rows_never_expire(root: Path) -> None:
+    """WP-2<->WP-3 seam: `contract-approval` rows are audit records (ten-year
+    horizon) and `resolution` rows are closers — an expired-dated row of either
+    kind must NOT raise E330/W331 (or count toward W330)."""
+    admit_repo(root)
+    ledger_append(root / "docs/kb/ADMITTED.jsonl", {
+        "kind": "contract-approval", "path_or_claim": "contract:abc123",
+        "reason": "amend approved", "owner": "reviewer",
+        "created": "2020-01-01", "expires": "2020-02-01",
+        "evidence_tier": "T1", "status": "active"}, "ADM")
+    ledger_append(root / "docs/kb/ADMITTED.jsonl", {
+        "kind": "resolution", "resolves": "ADM-20260101-0001",
+        "path_or_claim": "contract:abc123", "reason": "closed",
+        "owner": "reviewer", "created": "2020-01-02", "expires": "2020-02-02",
+        "evidence_tier": "T1", "status": "active"}, "ADM")
+    lint = run(root, "lint", "--only", "admit", ok=False).stdout
+    assert "E330" not in lint and "W331" not in lint, lint
+    assert "contract:abc123" not in lint, lint
+
+
+@case
 def admit_resolve_append_only(root: Path) -> None:
     """resolve appends a resolution row — the admission row is never rewritten —
     and a second resolve of the same id dies."""

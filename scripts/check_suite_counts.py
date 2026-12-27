@@ -91,6 +91,10 @@ MUTATION_RE = re.compile(r"python3\s+(scripts/mutation_check\.py)\s*#\s*(\d+)/(\
 EXPECTED_SUITES = {
     "scripts/test_genome.py",
     "scripts/test_v2_spine.py",
+    "scripts/test_v2_contract_structure.py",
+    "scripts/test_v2_admit_trust.py",
+    "scripts/test_v2_wake_skill_memory.py",
+    "scripts/test_v2_domains_debloat.py",
     "scripts/test_package.py",
     "scripts/test_package_modes.py",
     "scripts/check_docs_lint.py",

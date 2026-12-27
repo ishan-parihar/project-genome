@@ -102,35 +102,47 @@ def v2_unknown_section_still_e017(root: Path) -> None:
 
 @case
 def v2_handlers_die_clean(root: Path) -> None:
-    """Every registered v2 verb parses, then dies honestly — no NameError, no
-    traceback — until its WP populates V2_HANDLERS. WP-4 landed `skill` and
-    `memory`, so those verbs left this list: they now do real work (covered by
-    test_v2_wake_skill_memory.py) instead of the not-in-this-build die."""
+    """All four WPs landed, so every v2 verb dispatches to a REAL handler —
+    none may die with `not in this build` or a NameError/traceback. On a v1
+    repo the section-gated verbs (contract, structure, admit, trust,
+    receipts, memory) die honestly naming the missing opt-in; the skill and
+    domains verbs are live v1 surfaces (learn-queue delegation, pack scan)
+    and must simply never crash or claim the build lacks them."""
     write_toml(root)
-    verbs = [
+    gated = [
         ("contract", "status"), ("contract", "propose"), ("contract", "amend", "--approve"),
         ("contract", "paths"), ("contract", "install-hook", "--target", "pre-commit"),
         ("structure", "check"), ("structure", "map"), ("structure", "sync"),
         ("admit", "add"), ("admit", "list"), ("admit", "resolve", "X-1", "--reason", "r"),
         ("admit", "migrate-v1"), ("trust", "all"),
         ("receipts", "record", "--cmd", "x"), ("receipts", "list"), ("receipts", "verify"),
+        ("memory", "status"), ("memory", "bank"), ("memory", "grounding"),
+    ]
+    live = [
         ("skill", "new"), ("skill", "link"), ("skill", "search", "q"), ("skill", "submit"),
         ("skill", "list"), ("skill", "validate"), ("skill", "approve", "X-1"),
         ("skill", "reject", "X-1", "--reason", "r"), ("skill", "prune"),
         ("skill", "tiers"), ("skill", "receipts"),
-        ("memory", "status"), ("memory", "bank"), ("memory", "grounding"),
         ("domains", "list"), ("domains", "show", "x"), ("domains", "detect"),
         ("domains", "apply"), ("domains", "validate"),
     ]
-    for v in verbs:
+    for v in gated:
         r = run(root, *v, ok=False)
         blob = r.stdout + r.stderr
         assert r.returncode != 0, f"{' '.join(v)} exited 0"
-        assert "V2_HANDLERS" in blob or "not in this build" in blob, (v, blob)
+        # the honest die names the missing opt-in — never the unset-handler die
+        assert "not in this build" not in blob, (v, blob)
+        assert ("presence-gated" in blob or "no enabled [admit] section" in blob
+                or "not enabled" in blob), (v, blob)
+        assert "Traceback" not in blob and "NameError" not in blob, (v, blob)
+    for v in live:
+        r = run(root, *v, ok=False)
+        blob = r.stdout + r.stderr
+        assert "not in this build" not in blob, (v, blob)
         assert "Traceback" not in blob and "NameError" not in blob, (v, blob)
     # --json keeps the one-document contract even on the honest die
     r = run(root, "contract", "status", "--json", ok=False)
-    assert '"error"' in r.stdout or "V2_HANDLERS" in r.stdout + r.stderr, r.stdout + r.stderr
+    assert '"error"' in r.stdout, r.stdout + r.stderr
 
 
 # ---------------------------------------------------------------- admin aliases

@@ -23877,16 +23877,16 @@ def _adm_load_input(args) -> dict:
     if getattr(args, "file", None):
         src = sys.stdin.read() if args.file == "-" else read(Path(args.file))
         if not src.strip():
-            die("admit add: empty input", ERR)
+            die("E333 admit add: empty input", ERR)
         try:
             obj = json.loads(src)
         except json.JSONDecodeError as e:
-            die(f"admit add: input is not JSON ({e})", ERR)
+            die(f"E333 admit add: input is not JSON ({e})", ERR)
     else:
         obj = {k: getattr(args, k, None) for k in
                ("kind", "path_or_claim", "reason", "owner", "expires", "evidence_tier")}
     if not isinstance(obj, dict):
-        die("admit add: input must be a JSON object", ERR)
+        die("E333 admit add: input must be a JSON object", ERR)
     return obj
 
 
@@ -23897,19 +23897,19 @@ def _adm_validate_add(obj: dict, cfg: Cfg) -> dict:
     owner = str(obj.get("owner") or "").strip()
     tier = str(obj.get("evidence_tier") or "T2").strip()
     if not kind or kind not in _ADM_KINDS or kind in _ADM_ADD_DENY_KINDS:
-        die(f"admit add: --kind must be one of {sorted(_ADM_KINDS - _ADM_ADD_DENY_KINDS)}", ERR)
+        die(f"E333 admit add: --kind must be one of {sorted(_ADM_KINDS - _ADM_ADD_DENY_KINDS)}", ERR)
     if not poc:
-        die("admit add: --path-or-claim is required", ERR)
+        die("E333 admit add: --path-or-claim is required", ERR)
     if not reason:
-        die("admit add: --reason is required", ERR)
+        die("E333 admit add: --reason is required", ERR)
     if not owner:
-        die("admit add: --owner is required", ERR)
+        die("E333 admit add: --owner is required", ERR)
     if tier not in _ADM_TIERS:
-        die(f"admit add: --evidence-tier must be one of {sorted(_ADM_TIERS)}", ERR)
+        die(f"E333 admit add: --evidence-tier must be one of {sorted(_ADM_TIERS)}", ERR)
     ac = _adm_cfg(cfg)
     ttl = ac["default_ttl_days"]
     if ttl <= 0:
-        die("admit add: [admit] default_ttl_days must be > 0 to derive an expiry", ERR)
+        die("E333 admit add: [admit] default_ttl_days must be > 0 to derive an expiry", ERR)
     created = today()
     exp = str(obj.get("expires") or "").strip()
     if not exp:
@@ -23917,9 +23917,9 @@ def _adm_validate_add(obj: dict, cfg: Cfg) -> dict:
     try:
         expd = dt.date.fromisoformat(exp)
     except ValueError:
-        die(f"admit add: --expires `{exp}` is not YYYY-MM-DD", ERR)
+        die(f"E333 admit add: --expires `{exp}` is not YYYY-MM-DD", ERR)
     if expd <= dt.date.fromisoformat(created):
-        die(f"admit add: --expires `{exp}` must be after created `{created}`", ERR)
+        die(f"E333 admit add: --expires `{exp}` must be after created `{created}`", ERR)
     return {"kind": kind, "path_or_claim": poc, "reason": reason, "owner": owner,
             "created": created, "expires": exp, "evidence_tier": tier, "status": "active"}
 
@@ -24104,8 +24104,12 @@ def _lint_admit(cfg: Cfg) -> list[str]:
         code = "E331" if "chain break" in e or "edited" in e or "not a JSON" in e else "E332"
         out.append(f"{code} {cfg.rel(_adm_path(cfg))}: {e}")
     admissions, resolved, expired = _adm_effective(_adm_rows(cfg))
+    # contract-approval rows are contract audit records (a ten-year horizon,
+    # WP-2 §3.4), not debt awaiting expiry; resolution rows are closers, never
+    # admissions. Neither may raise E330/W331 (or count toward W330).
     live = [r for r in admissions
-            if str(r.get("status")) in ("active", "open") and r.get("id") not in resolved]
+            if str(r.get("status")) in ("active", "open") and r.get("id") not in resolved
+            and str(r.get("kind")) not in ("contract-approval", "resolution")]
     t = dt.date.today()
     n_expired = 0
     for r in live:

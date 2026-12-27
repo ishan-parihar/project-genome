@@ -119,6 +119,14 @@ def emitted() -> dict[str, list[str]]:
         # schema_version=3 repo and were likewise invisible until 2026-12-23.
         for m in re.finditer(r'_v3_findings\([^)]*?"([A-Z]{1,3}\d{3})"', text):
             out.setdefault(m.group(1), []).append(f.name)
+        # the die-refusal form: `die("E405 ...")` — a coded refusal dies with the
+        # code as the message head, the same output-string role an `out.append`
+        # plays. Measured 2026-12-27 on the WP-2..WP-5 merge: E045, E405 and the
+        # admit-add E333 refusals were live and documented, yet this scan could
+        # not see them, so the frontier reported all three PHANTOM. (`die(f"...`
+        # is already covered by the f-string form above.)
+        for m in re.finditer(r'die\("([A-Z]{1,3}\d{3})\b', text):
+            out.setdefault(m.group(1), []).append(f.name)
         # the runtime-prefix form: `f"{err}659 {path} ..."` and `f"{err}660 ..."`.
         # A check whose severity depends on repo state computes the prefix from a variable,
         # so a literal-only scan reads it as emitting nothing at all. Measured 2026-12-02:

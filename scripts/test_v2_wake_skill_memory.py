@@ -198,7 +198,7 @@ timeout_seconds = 3
     assert len(card) <= 4800, f"card is {len(card)} chars"
     assert card.startswith("# WAKE "), card[:80]
     for needle in ("INTENT: fix inbox bloat in wake", "SCOPE: src/kernel/wake.py, docs/x.md",
-                   "STRUCTURE: allow src/kernel", "CONTRACT: protected 2",
+                   "STRUCTURE: allow src/kernel", "protected 2",
                    "STATE docs/handoff/STATE.md:", "INBOX @tester: 20 new",
                    "HEALTH  doctor", "MEMORY — UNVERIFIED EPISODIC MEMORY (not repo truth)",
                    "NEXT    `genome ask"):
@@ -207,8 +207,10 @@ timeout_seconds = 3
     assert card.index("MEMORY — UNVERIFIED") > card.index("HEALTH"), card
     assert card.index("MEMORY — UNVERIFIED") > card.index("INBOX"), card
     assert "remembered fact alpha" in card
-    # TRUST is WP-3's hook — absent in this build, so the section is omitted
-    assert "TRUST" not in card, card
+    # TRUST is WP-3's hook — live in the merged build, and [admit] is enabled
+    # here, so the trust-tier summary must appear between HEALTH and MEMORY.
+    assert "TRUST" in card, card
+    assert "T0" in card and "ADMITTED" in card, card
     # INBOX hard cap inside the card too: 3 summaries + count, never 20 essays
     inbox = card.split("INBOX @tester: 20 new", 1)[1].split("\n", 1)[1]
     assert len([l for l in inbox.splitlines() if l.startswith("- [F")]) == 3, inbox

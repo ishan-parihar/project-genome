@@ -34,9 +34,9 @@ plain stdlib script. The build is byte-stable: the same `src/` always produces t
 why `scripts/releases.txt` can compare checksums.
 
 ```
-src/NN_*.py           40 source modules, the only place the CLI is edited
+src/NN_*.py           47 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (21,619 lines) — generated, never hand-edited
+scripts/genome        the built artifact (26,783 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       17 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
@@ -73,8 +73,9 @@ opt-ins join by the same presence rule, each gated on its own `genome.toml` sect
 `[admit]` (expiring ADMITTED ledger + receipts + trust), `[memory]` (episodic adapter,
 off by default) and `[domains]` (declarative packs). `genome init --v2` scaffolds all
 five; `genome admin <area>` aliases the machine surfaces; and the v2 verbs
-(`contract structure admit trust receipts skill memory domains`) are registered but
-die honestly until their work package lands.
+(`contract structure admit trust receipts skill memory domains`) are all live —
+each still dies honestly (an opt-in message, never a traceback) when its own
+`genome.toml` section is absent.
 
 ## Gate
 
@@ -90,7 +91,11 @@ byte parity with the vendored `scripts/genome`.
 | suite | what it proves | last measured |
 |---|---|---|
 | `scripts/test_genome.py` | 100/100 cases: the CLI against a scratch copy, never your project | 2026-12-24 |
-| `scripts/test_v2_spine.py` | 10/10 cases: the kernel-v2 spine — presence-gating, honest handler dies, admin aliases, argv emitters/gate E040, the new flags, and the G1 byte-identity harness | 2026-12-26 |
+| `scripts/test_v2_spine.py` | 10/10 cases: the kernel-v2 spine — presence-gating, honest gated dies vs live skill/domains handlers, admin aliases, argv emitters/gate E040, the new flags, and the G1 byte-identity harness | 2026-12-27 |
+| `scripts/test_v2_contract_structure.py` | 13/13 cases: `[contract]` protected surface + Contract-Ack and `[structure]` manifest↔tree drift, end to end | 2026-12-27 |
+| `scripts/test_v2_admit_trust.py` | 16/16 cases: the expiring ADMITTED ledger, receipts, and trust tiers — including the audit-row expiry exemption | 2026-12-27 |
+| `scripts/test_v2_wake_skill_memory.py` | 10/10 cases: Wake Card v2 `TRUST:` line, the skill adapter, and the episodic memory surface | 2026-12-27 |
+| `scripts/test_v2_domains_debloat.py` | 7/7 cases: declarative domain packs, ignore_globs, and the debloat sweep | 2026-12-27 |
 | `scripts/test_package.py` | 10/10: the wheel installs, the console script and `-m` both run, byte parity, the installed-mode cases read no live machine state, and the sdist ships the files its own suites need | 2026-11-05 |
 | `scripts/test_package_modes.py` | 8/8: the sdist path, the whole command surface in installed mode, the exit codes a CI job chains on, and the Python floor | 2026-11-05 |
 | `scripts/check_docs_lint.py` | 11/11: the docs gate — a failing check fails the gate, `--staged` reports on the commit, `--json` stdout is one document | 2026-11-05 |
@@ -167,19 +172,20 @@ both installers after a reset discarded a working-tree copy in operant).
    contract, then E1xx records, E2xx research, E3xx ops, E4xx/W4xx verification,
    E5xx/W5xx kinds, E6xx/W6xx/I6xx integrity + typology + seed, and the multi-letter
    OB0xx/PR0xx schema_version-3 families — each documented in `references/lint-rules.md`
-   (`references/v3.md` for OB/PR). The flat allocation is **28 E-codes and 19 W-codes**:
-   E001-E006, E008-E010, E013-E023, E030-E036, E040 (max emitted **E040**) and
-   W000, W006-W018, W020-W021, W030-W032 (max **W032**). Kernel v2 allocates further
-   ranges per SA4 §7 — E037-E045/W033-W036 to `[contract]` (W037 reserved, do not
-   mint), E320-E324/W320-W322 to `[structure]`, E330-E336/W330-W332 to `[admit]`+trust,
-   and E405-E406/W405-W406 to `verify` hardening — each emitted as its work package
-   lands and marked `(reserved — WP-n)` in `references/lint-rules.md` until then.
+   (`references/v3.md` for OB/PR). The flat allocation is **35 E-codes and 23 W-codes**:
+   E001-E006, E008-E010, E013-E023, E030-E044 (max emitted **E044**) and
+   W000, W006-W018, W020-W021, W030-W036 (max **W036**). Kernel v2 allocated further
+   ranges per SA4 §7 — E037-E045/W033-W037 to `[contract]` (W037 reserved, do not
+   mint), E320-E324/W320-W322 to `[structure]` (W322 reserved, do not mint),
+   E330-E336/W330-W332 to `[admit]`+trust, and E405-E406/W405-W406 to `verify`
+   hardening — all live since the WP-2..WP-5 merge; `references/lint-rules.md`
+   marks only the two reserved rows `(reserved)`.
    The gaps — **E007, E011,
    E012** and **W001-W005** — are deliberately not reused, because older fleet copies may
    carry them with meanings a new code cannot derive; **E024-E029** and **W019, W022-W029**
    sit unallocated between the core contract and the ops ranges; the same rule holds
    inside each family range. (The 2026-10-28 audit's "44/21" totals counted every code the module
-   can emit, including ones assembled at runtime; the flat 26/17 here is what
+   can emit, including ones assembled at runtime; the flat 35/23 here is what
    `src/` literally emits in the E0xx/W0xx space.) This is the rule the KB-protocol
    addendum was written to enforce
    (`docs/plans/2026-10-28-KB-GATE-NUMBERING-ADDENDUM.md`).
@@ -189,7 +195,7 @@ both installers after a reset discarded a working-tree copy in operant).
     silently logged-only, so an unapplied ruling is indistinguishable from an
     unimplemented one until someone reads the queue. The applied path is the check.
 
-<!-- genome:zone stack sha=e1a9e580e0ce -->
+<!-- genome:zone stack sha=1c2941d5bc36 -->
 **Generated by `genome outline` from the tree. Facts only — how the parts fit together is in `docs/OUTLINE.md`.**
 
 ### Language and layout — read from `pyproject.toml`, not from the directory name
@@ -197,14 +203,14 @@ both installers after a reset discarded a working-tree copy in operant).
 | fact | value |
 |---|---|
 | language | `python` |
-| source | `project_genome/` · `project_genome//` · `scripts//` · `docs/kb//` · `src//` · `blueprints//` · `references//` · `src/` |
+| source | `project_genome/` · `project_genome//` · `scripts//` · `docs/kb//` · `src//` · `blueprints//` · `domains//` · `references//` · `src/` |
 | entry point | `project_genome/__init__.py` |
 
 ### Size — files under the source dirs, excluding build output and vendored code
 
 | language | files |
 |---|---|
-| python | 108 |
+| python | 126 |
 
 ### Gate — `AGENTS.md` declares it, or it is probed from the manifest
 
@@ -222,5 +228,5 @@ pytest -q
 
 | from | to |
 |---|---|
-| not derivable — the walker reads `project_genome/` only; `project_genome//`, `scripts//`, `docs/kb//`, `src//`, `blueprints//`, `references//`, `src/` was not scanned |
+| not derivable — the walker reads `project_genome/` only; `project_genome//`, `scripts//`, `docs/kb//`, `src//`, `blueprints//`, `domains//`, `references//`, `src/` was not scanned |
 <!-- genome:end stack -->
