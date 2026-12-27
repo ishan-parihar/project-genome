@@ -1031,13 +1031,19 @@ def _layout_check(cfg: Cfg, args) -> None:
 # unparsable file no-ops: the guard never fails on absent telemetry.
 
 def _guard_skill_tier_path() -> Path:
-    # GENOME_TIERS_PATH mirrors the override `genome learn-queue` honors
-    # (src/18h_learn.py::_tiers_path), so guard and learn-queue always read the
-    # same file — including under test redirection.
+    # ADR-006 resolution, identical to 18h_learn::_tiers_path — one ladder for
+    # every caller: GENOME_TIERS_PATH env -> canonical
+    # ~/.config/genome/tiers.toml -> legacy skill-management tiers.toml as
+    # read-fallback only (legacy stays readable forever; canonical wins once
+    # it exists). `tiers --write` migrates legacy -> canonical on first write.
     env = os.environ.get("GENOME_TIERS_PATH")
     if env:
         return Path(env)
-    return Path.home() / ".agents" / "skills" / "skill-management" / "tiers.toml"
+    canon = Path.home() / ".config" / "genome" / "tiers.toml"
+    legacy = Path.home() / ".agents" / "skills" / "skill-management" / "tiers.toml"
+    if canon.exists() or not legacy.exists():
+        return canon
+    return legacy
 
 
 def tiers_toml_status() -> tuple[str, str]:
