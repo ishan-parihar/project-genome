@@ -5,6 +5,14 @@ lines per code; `--code E303 --all` shows every line for one code, and `--only <
 
 Errors are doctrine violations. Warnings are hygiene, or judgement the linter can only point at.
 
+## Contents
+
+[core](#core) · [records](#records) · [research](#research) · [ops](#ops) ·
+[layout](#layout-topology-guardrails-layout) · [kernel v2](#kernel-v2-opt-in-surfaces) ·
+[agents](#agents) · [doctor](#doctor-informational) ·
+[kinds & drift](#kinds-drift-added-with-the-kernel-upgrade) ·
+[integrity](#integrity-app--docs--directory) · [typology](#typology-document-classes--code-budgets)
+
 ## core
 
 | Code | Meaning | Fix |
@@ -135,6 +143,75 @@ row) and `genome layout list` shows it. The guard's step-7 verdict uses the same
 | W031 | a directory's child-directory count exceeds `[layout] max_children_per_dir` (default 12; dot-children and ignored dirs exempt), or a `Cargo.toml` member glob matches no directory, or the layout TOML parser cannot verify `Cargo.toml` | group children into sub-trees; fix the stale member glob; simplify the TOML the subset parser cannot read |
 | W032 | skill-debt warn (Contract C, `learn` module): commits or changed files under `[skills] tracked_globs` since the last `docs/skills/LEDGER.jsonl` anchor exceed `warn_commits`/`warn_files` — or the anchor commit is unreachable (shallow clone, rewritten history) | run `genome skill-link` to anchor the surface, or add a `No-Skill-Change: <reason>` trailer to exempt a commit (never exempts a new `**/SKILL.md`) |
 | E036 | skill-debt error (Contract C, `learn` module): the same counters cross `error_commits`/`error_files` — the churn surface is outgrowing its skill coverage | same as W032; the error means the debt is now gate-failing, not advisory |
+
+## kernel v2 (opt-in surfaces)
+
+The five v2 tables — `[contract]`, `[structure]`, `[admit]`, `[memory]`,
+`[domains]` — are **presence-gated**: the section in `genome.toml` is the
+enablement, `enabled = false` declares it silently, and no init profile lists
+them. Their codes mint in the family ranges SA4 §7 froze: flat E037–E045 /
+W033–W037 for `[contract]`, E32x/W32x for `[structure]`, E33x/W33x for
+`[admit]`+trust, and E405–E406/W405–W406 for `verify` hardening. All WP-2..WP-5
+rows are live emitters as of the v2 merge; **W037 and W322 are reserved — do not
+mint** (W322 stays free for a WP-5 hotfix inside the allocated block).
+Severity is fixed by letter; `[contract] mode` moves the *guard decision* and
+the close gate, never the code.
+
+### `[contract]` — flat core-contract family (E037–E045 / W033–W037)
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E037 | protected-path violation: the lint finding and the guard step's DENY/WARN code — one code, both surfaces | declare the path in `[contract] protected` deliberately, or move the write outside the protected set |
+| E038 | protected path dirty in git with no current `Contract-Ack:` trailer in the covering commit range | `genome contract propose` → human `contract amend --approve` → commit carries the printed `Contract-Ack: <hash>` trailer; `close --allow-unacked` is the deliberate override |
+| E039 | `contract propose` pending amendment expired (`amend_token_ttl_minutes`) or was superseded | re-run `genome contract propose` for a fresh token |
+| E040 | `[contract]`/`[core]` v2 config invalid — emitted today by `close`: `core.gate`/`core.emitters` entries that are not runnable argv (a scalar, an unbalanced quote), or declared no-ops (`true`, `:`, `exit 0`, argv forms); the same code later covers `protected`>`protected_max`, bad `mode`, empty `ack_trailer` | give `gate`/`emitters` a real argv array or plain command string — never a shell string; fix the named `[contract]` key |
+| E041 | commit range touching protected paths lacks any `Contract-Ack:` trailer (close/CI check) | same ack flow as E038 |
+| E042 | `Contract-Ack:` hash ≠ current `contract_hash` — a stale or self-minted ack | re-approve the amendment so the trailer names the current hash |
+| E043 | ack present but no matching `contract-approval` row in ADMITTED.jsonl — the approval was bypassed | run `genome contract amend --approve` so the ledger row and the trailer agree |
+| E044 | `contract amend --approve --reviewer` names someone outside a non-empty `[contract] reviewers` | pass a listed reviewer, or empty the allowlist deliberately |
+| E045 | `contract amend --approve` with neither a TTY nor a valid `--token` | approve interactively, or mint a token with `genome contract propose` |
+| W033 | protected set at ≥80% of `protected_max` — review-the-list advisory | shrink `[contract] protected` or raise `protected_max` deliberately |
+| W034 | `mode="warn"` summary: N protected paths would deny under `enforce` | advisory only; switch `mode` when the deny list is trusted |
+| W035 | a declared protected path is absent on disk (info-grade) | fix the path or drop the entry |
+| W036 | `Contract-Ack` trailer older than `ack_ttl_hours` but the diff since is empty — stale-ack hygiene | refresh the ack on the next protected change |
+| W037 | reserved — do not mint (kept free inside the allocated block for a hotfix) | — |
+
+### `[structure]` — ops family (E320–E324 / W320–W322)
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E320 | manifest-declared unit missing on disk (direction A: manifest → tree) | create the unit or fix the manifest declaration |
+| E321 | tree code container not manifest/`allow`/layout-covered (direction B: tree → manifest) | declare it in `[structure] allow`, the manifest, or `[layout]` |
+| E322 | an ephemeral/build dir (`dist build coverage tmp scratch catboost_info playwright-report test-results .genome node_modules target __pycache__ .venv venv graphify-out out`) declared in `[layout]`/`[structure]`/pack allowed sets — the denylist is non-overridable | remove the declaration; `[structure] ephemeral_denylist` may only add names |
+| E323 | `[structure]` config invalid — bad `kind`, manifest path escapes root, malformed `allow` entry | fix the named key in `genome.toml` |
+| E324 | `structure sync --apply` attempted to write a foreign manifest — refused; genome writes `[structure] allow` only | declare the unit via `genome structure sync --apply` (writes `allow`) or edit the manifest yourself |
+| W320 | `kind="auto"` detection disagrees with the pack-suggested kind | set `[structure] kind` explicitly |
+| W321 | manifest parse degraded (`LayoutTomlError`/bad JSON) — the check skipped that file | simplify the TOML the subset parser cannot read |
+| W322 | reserved — do not mint (kept free inside the allocated block) | — |
+
+### `[admit]` + trust — ops continuation (E330–E336 / W330–W332)
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E330 | ADMITTED row `expires < today` while `status="active"` | `genome admit resolve <id> --reason …` or re-admit with a new expiry |
+| E331 | ADMITTED.jsonl hash-chain break (`prev_hash`/`hash` mismatch, non-JSON line) | repair the ledger row by hand — it is append-only, never rewritten silently |
+| E332 | ADMITTED row missing a required key or bad vocab (`kind`/`status`/`evidence_tier`/date parse) | fix the row's fields to the frozen vocabulary |
+| E333 | `admit add` without `reason`/`owner`/valid `expires` (CLI die; E333 in `--json`) | pass `--reason`, `--owner`, and `--expires` (or rely on `default_ttl_days`) |
+| E334 | RECEIPTS.jsonl hash-chain break | same repair rule as E331 |
+| E335 | receipt/trust inconsistency: T0/T1 claimed where the rules cap at T2 (commentary, missing prereg/edition hash, `sorry`>0) | the trust derivation is honest — fix the claim or the artifact, never the cap |
+| E336 | `[domains]` pack unknown, unparsable, or invalid schema | fix the pack TOML or drop it from `[domains] packs`/`extra_dirs` |
+| W330 | active ADMITTED rows above `[admit] active_warn` | resolve stale rows or raise the warn threshold deliberately |
+| W331 | an ADMITTED row expires within `[admit] expiry_warn_days` | renew (`admit add` a successor) or resolve before it lapses |
+| W332 | RECEIPTS ledger has no fresh receipt for an enabled gate (advisory staleness) | re-run the gated command so a fresh receipt lands |
+
+### `verify` hardening — verification family (E405–E406 / W405–W406)
+
+| Code | Meaning | Fix |
+|---|---|---|
+| E405 | `genome verify --reviewed` without `--reviewer` — reviewer identity is mandatory in v2 | pass `--reviewer <name>` |
+| E406 | a manual's `covers_sha256` drifted: covered file contents changed since `verified` — the deterministic upgrade of W401's name-only diff | re-review the manual and `genome verify <manual> --reviewed --reviewer …` |
+| W405 | `verify` used without `[contract] reviewers` context — the reviewer identity is self-asserted | advisory; declare `[contract] reviewers` to make it an allowlist |
+| W406 | `verified_by` absent on a pre-v2 `verified` entry (migration hygiene) | re-verify once with `--reviewer` to stamp the identity |
 
 ## agents
 

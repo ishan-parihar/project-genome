@@ -25,6 +25,13 @@ class Cfg:
         # themselves read the flag and stay silent.
         if isinstance(data.get("layout"), dict):
             self.modules.add("layout")
+        # Kernel v2 surfaces (SA4 §3.1): same presence-gate as [layout] — the
+        # section opts the repo into the module without a modules-list edit, and
+        # `enabled = false` still declares it so `--only <mod>` resolves while
+        # the module's own checks read the flag and stay silent.
+        for sec in ("contract", "structure", "admit", "memory", "domains"):
+            if isinstance(data.get(sec), dict):
+                self.modules.add(sec)
         raw = data.get("paths", {})
         self.declared = {k for k, v in raw.items() if isinstance(v, str) or _record_roots(k, v)}
         self.zones_declared = "zones" in data.get("records", {})

@@ -87,6 +87,48 @@ def purpose_of(cfg: Cfg) -> str:
     return ""
 
 
+def _normalize_cover_pattern(cfg: Cfg, p: str) -> str:
+    """One covers-pattern normal form (kernel v2 F2): a bare directory spec —
+    `src/`, `src`, `./src` naming an existing repo dir — means everything
+    under it, so it becomes `src/**`. Without this, `covers: ["src/"]` hashed
+    to the empty set (e3b0c44…), W404 never fired, and trust T1 could never
+    match. Glob patterns and bare FILE names pass through untouched; a bare
+    name matching nothing stays as-is so W404 still reports the typo."""
+    p = p.strip().strip('"\'')
+    if not p or any(c in p for c in "*?["):
+        return p
+    q = p.rstrip("/")
+    while q.startswith("./"):
+        q = q[2:]
+    q = q.strip("/")
+    if q and (cfg.root / q).is_dir():
+        return q + "/**"
+    return p
+
+
+def _normalize_cover_patterns(cfg: Cfg, covers: list[str]) -> list[str]:
+    return [_normalize_cover_pattern(cfg, c) for c in covers]
+
+
+def cover_match(cfg: Cfg, target: str, patterns: list[str]) -> bool:
+    """Does `target` — a file path OR an existing directory — fall under any
+    of `patterns` (covers entries or commentary globs)?
+
+    Dir-level targets match through a sentinel child (`dir/.`): `genome trust
+    corpora/commentary` asks about the whole dir, and `corpora/commentary/**`
+    must answer yes for it (kernel v2 F7). The is_dir guard keeps a FILE
+    named `commentary` from being read as the directory."""
+    t = (target or "").strip().lstrip("/")
+    if not t:
+        return False
+    for c in patterns:
+        if gmatch(t, c, cfg):
+            return True
+        if (cfg.root / t).is_dir() and gmatch(t + "/.", c, cfg):
+            return True
+    return False
+
+
 def manual_docs(cfg: Cfg) -> list[tuple[Path, list[str], str]]:
     """(doc, covers, verified) for every doc that declares `covers` in its front-matter."""
     pats = cfg.get("drift", "paths", ["**/README.md", "**/AGENTS.md", "docs/**/*.md"])
@@ -95,7 +137,8 @@ def manual_docs(cfg: Cfg) -> list[tuple[Path, list[str], str]]:
         f = cfg.root / rel
         fm = frontmatter(read(f)[:4000])
         if fm.get("covers"):
-            out.append((f, [c.strip().strip('"\'') for c in re.split(r"[,\[\]]", fm["covers"]) if c.strip().strip('"\'')], fm.get("verified", "")))
+            covers = [c.strip().strip('"\'') for c in re.split(r"[,\[\]]", fm["covers"]) if c.strip().strip('"\'')]
+            out.append((f, _normalize_cover_patterns(cfg, covers), fm.get("verified", "")))
     return out
 
 
@@ -106,8 +149,37 @@ def stale_files(cfg: Cfg, covers: list[str], verified: str) -> list[str] | None:
     return sh(cfg.root, "git", "diff", "--name-only", f"{verified}..HEAD", "--", *[f":(glob){c}" for c in covers]).split()
 
 
+def _covers_sha256(cfg: Cfg, covers: list[str]) -> str:
+    """sha256 over the sorted (path, content-sha256) pairs of tracked files
+    matching the covers globs — the deterministic, content-level anchor that
+    upgrades W401/E401's name-only diff (kernel v2 WP-2, E406)."""
+    h = hashlib.sha256()
+    for rel in sorted(f for f in tracked(cfg)
+                      if any(gmatch(f, c, cfg) for c in covers)):
+        try:
+            data = (cfg.root / rel).read_bytes()
+        except OSError:
+            continue
+        h.update(rel.encode() + b"\0"
+                 + hashlib.sha256(data).hexdigest().encode() + b"\n")
+    return h.hexdigest()
+
+
+def _contract_enabled(cfg: Cfg) -> bool:
+    """[contract] presence-gate, same semantics as 18i's _contract_table —
+    duplicated tiny on purpose: 18c sorts before 18i in the build."""
+    sec = cfg.sec.get("contract")
+    if not isinstance(sec, dict) or not sec:
+        return False
+    en = sec.get("enabled", True)
+    return not (en is False or (isinstance(en, str)
+                                and en.strip().lower() in ("false", "no", "0", "off")))
+
+
 def lint_drift(cfg: Cfg) -> list[str]:
-    """W401/E401 a manual's covered code changed since it was verified · W402 no verified sha · W403 sha unknown · W404 covers matches nothing."""
+    """W401/E401 a manual's covered code changed since it was verified · W402 no verified sha · W403 sha unknown · W404 covers matches nothing ·
+    W405 self-asserted reviewer identity (no [contract] reviewers allowlist) · W406 pre-v2 verified entry lacks verified_by ·
+    E406 covers_sha256 drifted (content-level, the deterministic 401 upgrade)."""
     if not is_git(cfg):
         return []
     sev = "E" if cfg.get("drift", "mode", "warn") == "error" else "W"
@@ -115,6 +187,7 @@ def lint_drift(cfg: Cfg) -> list[str]:
     if sev == "W" and until and cfg.get("core", "gate") and dt.date.today().isoformat() > str(until):
         sev = "E"
     out, files = [], tracked(cfg)
+    saw_reviewer = False
     for f, covers, verified in manual_docs(cfg):
         rel = cfg.rel(f)
         if not any(gmatch(x, c, cfg) for c in covers for x in files):
@@ -123,17 +196,46 @@ def lint_drift(cfg: Cfg) -> list[str]:
         if not verified:
             out.append(f"W402 {rel} declares covers but no `verified` sha — after reviewing it, run `genome verify {rel} --reviewed`")
             continue
+        fm = frontmatter(read(f)[:4000])
+        if fm.get("verified_by"):
+            saw_reviewer = True
+        elif _contract_enabled(cfg):
+            out.append(f"W406 {rel} verified entry lacks `verified_by` — pre-v2 "
+                       "migration hygiene; re-verify with `--reviewer <id>`")
+        # E406: the content hash is the stronger check — when present (and the
+        # repo still runs [contract]) it replaces the name-only 401 diff for
+        # this manual. v1 receipts never carry covers_sha256, so their W401
+        # path is untouched.
+        csha = str(fm.get("covers_sha256") or "").strip()
+        if csha and _contract_enabled(cfg):
+            if _covers_sha256(cfg, covers) != csha:
+                out.append(f"E406 {rel} covers_sha256 drifted — covered file "
+                           "contents changed since verified; review, then "
+                           f"`genome verify {rel} --reviewed --reviewer <id>`")
+            continue
         changed = stale_files(cfg, covers, verified)
         if changed is None:
             out.append(f"W403 {rel}: verified sha {verified} is not in this repository's history")
         elif changed:
             out.append(f"{sev}401 {rel} is stale: {len(changed)} covered path(s) changed since {verified} "
                        f"({', '.join(changed[:3])}{' …' if len(changed) > 3 else ''}) — review, then `genome verify {rel} --reviewed`")
+    # W405: on a [contract] repo with no reviewers allowlist, every recorded
+    # reviewer identity is self-asserted — advisory, emitted once per lint
+    if saw_reviewer and _contract_enabled(cfg):
+        allow = cfg.get("contract", "reviewers", [])
+        if not (isinstance(allow, list) and allow):
+            out.append("W405 verify reviewer identities are self-asserted — "
+                       "[contract] `reviewers` is empty; declare the allowlist "
+                       "to make identity checkable")
     return out
 
 
 def cmd_verify(args) -> None:
-    """Record that a person or agent has compared this manual with the code it covers, at the current HEAD."""
+    """Record that a person or agent has compared this manual with the code it covers, at the current HEAD.
+    Kernel v2 (WP-2/ADR-001): on a [contract]-enabled repo `--reviewer` is
+    mandatory (E405), self-attestation is refused, and a declared reviewers
+    allowlist is enforced (E044); every receipt records verified_by /
+    verified_at / covers_sha256."""
     cfg = find_cfg()
     if not args.reviewed:
         die("verify records that you read the manual against its covered code: pass --reviewed once you have")
@@ -143,14 +245,41 @@ def cmd_verify(args) -> None:
     fm = frontmatter(read(p))
     if not fm.get("covers") and not args.covers:
         die(f"{args.doc} has no `covers` front-matter: pass --covers 'glob, glob' to declare what it describes")
+    reviewer = str(getattr(args, "reviewer", "") or "").strip()
+    if _contract_enabled(cfg):
+        if not reviewer:
+            die("E405 `genome verify --reviewed` on a [contract]-enabled repo "
+                "needs --reviewer <id> — reviewer identity is mandatory in v2",
+                ERR)
+        ids = {agent_identity(cfg, args), agent_id(args)}
+        if reviewer in ids:
+            die(f"verify --reviewer {reviewer!r} is the current agent/session "
+                "identity — self-attestation refused; a second identity must "
+                "record the review", ERR)
+        allow = cfg.get("contract", "reviewers", [])
+        if isinstance(allow, list) and allow:
+            allowed = {str(x).strip() for x in allow}
+            if reviewer not in allowed:
+                die(f"E044 reviewer `{reviewer}` is not in [contract] "
+                    f"reviewers ({', '.join(sorted(allowed))})", ERR)
     sha = args.sha or head_sha(cfg)
     if not sha:
         die("verify records a commit: commit the manual and the code it covers first, then verify")
+    covers = _normalize_cover_patterns(cfg, [c.strip().strip('"\'') for c in
+              re.split(r"[,\[\]]", fm.get("covers") or args.covers or "")
+              if c.strip().strip('"\'')])
+    contract_on = _contract_enabled(cfg)
     fields = {"verified": sha}
+    if contract_on:
+        fields["covers_sha256"] = _covers_sha256(cfg, covers)
+    if reviewer:
+        fields["verified_by"] = reviewer
+        fields["verified_at"] = now()
     if args.covers:
         fields["covers"] = args.covers
     atomic_write(p, set_front(read(p), fields))
-    print(f"{cfg.rel(p)}: verified {sha}")
+    extra = f" by {reviewer}" if reviewer else ""
+    print(f"{cfg.rel(p)}: verified {sha}{extra}")
 
 
 def register_summary(cfg: Cfg) -> tuple[dict[str, int], list[dict]]:

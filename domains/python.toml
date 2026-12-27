@@ -1,0 +1,35 @@
+# domains/python.toml — declarative domain pack (SA4 §6.1 schema, §6.3 content).
+schema = 1
+name = "python"
+version = 1
+description = "Python project: pyproject/setup/requirements probes, pytest gate."
+detect = ["pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt"]
+
+[layout]
+kind = "python"
+
+[structure]
+kind = "python"
+manifest = "pyproject.toml"
+units = []
+
+[receipts]
+gate_cmd = "pytest -q"
+audit_cmd = ""
+replicate_cmd = ""
+
+[trust]
+zero_sorry = false
+prereg_required = false
+edition_hash_required = false
+commentary_globs = []
+
+# advisory / v2.1 consumer — merged into domains_effective() but
+# no v2.0 module reads it yet; it documents intent, it does not enforce.
+[docs]
+required = []
+
+# advisory / v2.1 consumer — same: schema-validated,
+# surfaced by domains_effective(), consumed by no v2.0 module.
+[memory]
+bank_suffix = ""

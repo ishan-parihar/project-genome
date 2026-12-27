@@ -52,7 +52,7 @@ The CLI is `scripts/genome`: one file, stdlib only, Python ≥ 3.11. It finds th
 
 Not modules, available in every repo: **blueprints** (ready-made and custom knowledge bases: `references/blueprints.md`), **kinds** (declare your own entity types with lifecycles and typed relations: `references/kinds.md`), the **index and graph** (`ask --index`, `graph`, `place`), and **federation and drift** (`card`, `federate`, `ask --all`, `covers`/`verified`, `upgrade`: `references/federation.md`).
 
-Two presence-gated opt-ins sit beside the modules: a `[layout]` table turns on the topology guardrails (E031–E036/W031 — `genome layout allow|list|check`, and `guard` step 7 shares the same verdict), and a `[skills]` table turns on the zero-LLM skill-debt gate (W032 warn / E036 error) plus the learn queue (`genome skill-link` anchors `docs/skills/LEDGER.jsonl`; `genome learn-queue submit|list|validate|approve|reject|prune|tiers|receipts` stages proposals a human approves — nothing self-applies). Neither is in any init profile; both stay silent until declared.
+Two presence-gated opt-ins sit beside the modules: a `[layout]` table turns on the topology guardrails (E031–E035/W031 — `genome layout allow|list|check`, and `guard` step 7 shares the same verdict), and a `[skills]` table turns on the zero-LLM skill-debt gate (W032 warn / E036 error) plus the learn queue (`genome skill-link` anchors `docs/skills/LEDGER.jsonl`; `genome learn-queue submit|list|validate|approve|reject|prune|tiers|receipts` stages proposals a human approves — nothing self-applies). Neither is in any init profile; both stay silent until declared. Five kernel-v2 opt-ins join by the same presence rule — `[contract]`, `[structure]`, `[admit]`, `[memory]` (off by default) and `[domains]` — with `genome init --v2` scaffolding all five and `genome admin <area>` aliasing the machine surfaces; the v2 verbs are registered but die honestly until their work package lands.
 
 **Profiles** (`genome init --profile …`):
 
@@ -229,7 +229,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | ops | `secrets` (plus the ops lint gates) |
 | integrity | (no commands: it adds the app/docs/dir lint checks under `--only integrity`) |
 | agents | `wf new\|add\|list` `claim` `done` `unclaim` `claim-register` `label` `post` `feed` |
-| kinds | `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
+| kinds | `kinds` (the declared kinds and their counts) `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
 | blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
 | index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `graph install\|update\|check-update\|status\|rollup` `place "<text>"` `atlas [--path P] [--depth N]` |
 | runtime (opt-in) | `guard --json [--enforce]` `guard install --host H [--apply]` `mcp` (11 read-only tools) `serve` `hooks install [--apply]` |
@@ -239,6 +239,7 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 | estate | `installs list\|verify\|register\|unregister\|scan\|relocate [--dry-run]\|upgrade` `kb list\|show\|lint` `fleet list\|upgrade\|lint` |
 | transients | `tadopt <path> [--status S] [--target P] [--nothing-durable W] [--evidence E]` `transients list\|lint` |
 | typology | `compile [--check\|--dry-run]` `categorize [--dir D] [--apply\|--dry-run]` `budgets [--all]` `archive [--apply\|--dry-run\|--rollback ID]` |
+| kernel v2 (opt-in) | `contract status\|propose\|amend\|paths\|install-hook` `structure check\|map\|sync` `admit add\|list\|resolve\|migrate-v1` `trust <target>` `receipts record\|list\|verify` `skill new\|link\|search\|submit\|list\|validate\|approve\|reject\|prune\|tiers\|receipts` `memory status\|bank\|grounding` `domains list\|show\|detect\|apply\|validate` `admin <area>` — each v2 verb dies honestly until its WP lands; `admin` rewrites to the bare command |
 
 `--json` is on `ask`, `lint`, `remediate`, `doctor`, `rec list`, `new`, `show`, `find`, `graph`, `place`, `atlas` and `card`: one compact document, ids and line ranges, for piping. `wake` has two machine forms of its own document: `--json` (one parseable line) and `--compact` (dense `key=value` lines, no braces).
 

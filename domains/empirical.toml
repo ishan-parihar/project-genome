@@ -1,0 +1,37 @@
+# domains/empirical.toml — declarative domain pack (SA4 §6.1 schema, §6.6 content).
+# T0 receipts need a prereg_sha256 match (§5.3); replicate_cmd stays empty by
+# default — T0 is unreachable until the repo declares one. Honest, not broken.
+schema = 1
+name = "empirical"
+version = 1
+description = "Empirical research repo: experiments/studies manifests, prereg-gated trust."
+detect = ["experiments/", "studies/", "docs/kb/PREREG.md"]
+
+[layout]
+allowed_top_dirs = ["studies", "experiments", "data", "results"]
+
+[structure]
+kind = "empirical"
+manifest = "experiments/*.toml"
+units = ["studies/"]
+
+[receipts]
+gate_cmd = ""
+audit_cmd = ""
+replicate_cmd = ""
+
+[trust]
+zero_sorry = false
+prereg_required = true
+edition_hash_required = false
+commentary_globs = []
+
+# advisory / v2.1 consumer — merged into domains_effective() but
+# no v2.0 module reads it yet; it documents intent, it does not enforce.
+[docs]
+required = []
+
+# advisory / v2.1 consumer — same: schema-validated,
+# surfaced by domains_effective(), consumed by no v2.0 module.
+[memory]
+bank_suffix = ""

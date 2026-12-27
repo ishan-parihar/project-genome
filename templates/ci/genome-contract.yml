@@ -1,0 +1,101 @@
+# genome-contract — [contract] protected-surface CI gate (SA4 §3.2, L2).
+# Copy to .github/workflows/genome-contract.yml via
+# `genome contract install-hook --target ci --apply`.
+#
+# This is the layer `git commit --no-verify` cannot skip: it inspects the PR
+# head commit's message and the protected-path diff on the runner, and the
+# lint step below is ENFORCING (no --advisory, no || true) — a contract-code
+# finding fails the check.
+#
+# Threat boundary (honest): the `Contract-Ack:` trailer and the unkeyed
+# docs/kb/ADMITTED.jsonl approval chain are tamper-EVIDENT honesty
+# guardrails, not a cryptographic boundary — anyone who can push to the repo
+# can forge a trailer or append a well-formed approval row (the chain
+# detects breakage after the fact; it cannot prove who wrote a row). The
+# non-spoofable enforcement lives in two places a forger cannot reach:
+#   1. THIS workflow as a required status check on protected-path PRs;
+#   2. protected-branch review — add a CODEOWNERS entry for the protected
+#      paths so a human approves every contract-touching diff.
+name: genome-contract
+on:
+  pull_request:
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install genome CLI
+        run: |
+          if [ -f scripts/genome ]; then
+            sudo install -m 755 scripts/genome /usr/local/bin/genome
+          else
+            python3 -m pip install genome-cli || true
+          fi
+      - name: Contract lint codes
+        run: |
+          genome lint --code E037 E041 E043 E044
+      - name: Contract-Ack trailer on protected diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          changed=$(git diff --name-only "$BASE_SHA...$HEAD_SHA")
+          [ -z "$changed" ] && exit 0
+          status_json=$(genome contract status --json 2>/dev/null || true)
+          paths_json=$(genome contract paths --json 2>/dev/null || true)
+          [ -z "$status_json" ] && exit 0
+          [ -z "$paths_json" ] && exit 0
+          unacked=$(printf '%s\n' "$changed" | STATUS_JSON="$status_json" PATHS_JSON="$paths_json" python3 -c '
+          import json, os, re, sys
+          try:
+              status = json.loads(os.environ.get("STATUS_JSON") or "{}")
+              doc = json.loads(os.environ.get("PATHS_JSON") or "{}")
+          except Exception:
+              sys.exit(0)
+          if not str(status.get("hash") or ""):
+              sys.exit(0)
+          paths = [r.get("path", "") for r in doc.get("protected", []) if r.get("path")]
+          pats = []
+          for r in doc.get("protected", []):
+              e = str(r.get("entry") or "")
+              if e.startswith("glob:"):
+                  pats.append(e[5:].lstrip("/"))
+          def rx(p):
+              out = []
+              for t in re.findall(r"\*\*/?|\*|\?|[^*?]+", p):
+                  if t == "**/":
+                      out.append("(?:.*/)?")
+                  elif t == "**":
+                      out.append(".*")
+                  elif t == "*":
+                      out.append("[^/]*")
+                  elif t == "?":
+                      out.append("[^/]")
+                  else:
+                      out.append(re.escape(t))
+              return re.compile("".join(out))
+          res = [rx(p) for p in pats]
+          for line in sys.stdin:
+              f = line.strip()
+              if f and (f in paths or any(r.fullmatch(f) for r in res)):
+                  print(f)
+          ' 2>/dev/null || true)
+          [ -z "$unacked" ] && exit 0
+          hash=$(printf '%s' "$status_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("hash",""))')
+          [ -z "$hash" ] && exit 0
+          msg=$(git log -1 --format=%B "$HEAD_SHA")
+          if ! printf '%s' "$msg" | grep -q "Contract-Ack: $hash"; then
+            echo "::error::PR touches [contract] protected paths without a current Contract-Ack trailer"
+            echo "protected paths touched:"
+            printf '%s\n' "$unacked"
+            echo "expected trailer: Contract-Ack: $hash"
+            echo "approve via: genome contract amend --approve --reviewer <id> --reason <why>"
+            exit 1
+          fi

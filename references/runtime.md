@@ -79,9 +79,13 @@ The pipeline, first match wins:
    predicate `genome layout check` runs) on the repo-relative target → `DENY`
    under `mode = "deny"`, `WARN`/`REDIRECT` under `mode = "warn"`. No `[layout]`
    table → the step does not exist.
-8. **Budget pre-check** — a write that would exceed `[code_budgets]` → `WARN`
+8. **Contract protected surface** *(kernel v2, `[contract]`-gated, lands WP-2)* —
+   `contract_verdict(cfg, rel)`, the predicate lint shares: `DENY` under
+   `mode = "enforce"`, `WARN`+`REDIRECT` under `warn`, silent under `ci`
+   (`E037`). No `[contract]` → no step; bypasses in `references/core.md` § kernel v2.
+9. **Budget pre-check** — a write that would exceed `[code_budgets]` → `WARN`
    (`W030`). Advisory only; the lint still owns the verdict.
-9. Default → `ALLOW`.
+10. Default → `ALLOW`.
 
 `[guard] mode = "warn"` is the **default**; `"enforce"` turns the advisory
 decisions into `DENY`. `--enforce` is a different, narrower thing: the decision

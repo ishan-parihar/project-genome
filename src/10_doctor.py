@@ -486,17 +486,35 @@ def _guard_hook_audit() -> tuple[list[str], list[str]]:
         cand = home / ".local" / "bin" / "genome"
         bin_path = str(cand) if cand.is_file() and os.access(cand, os.X_OK) \
             else (shutil.which("genome") or "")
+    # A uv/pipx entry-point shim carries no VERSION of its own and its bytes
+    # never match a release checksum — the skew check must inspect the real
+    # CLI it launches: the packaged project_genome/_genome.py inside the
+    # tool's site-packages, or the vendored single-file script itself
+    # (_package_cli, src/16b_installs.py). Only when nothing resolves do we
+    # probe the resolved path as-is (vendored scripts, test fakes).
+    probe: list[str] | None = None
+    real_path = bin_path
+    if bin_path:
+        try:
+            pkg_cli = globals().get("_package_cli")
+            real = pkg_cli(Path(bin_path)) if pkg_cli else Path(bin_path)
+            if real != Path(bin_path) and real.is_file():
+                real_path = str(real)
+                probe = [sys.executable, str(real)]
+        except Exception:
+            pass
     ver = ""
     guard_ok = "NO"
     if bin_path:
+        argv = probe or [bin_path]
         try:
-            r = subprocess.run([bin_path, "--version"], capture_output=True,
+            r = subprocess.run([*argv, "--version"], capture_output=True,
                                text=True, timeout=5)
             ver = (r.stdout or r.stderr).splitlines()[0] if (r.stdout or r.stderr).splitlines() else ""
         except (OSError, subprocess.TimeoutExpired, IndexError):
             pass
         try:
-            r = subprocess.run([bin_path, "guard", "--json"], input="{}",
+            r = subprocess.run([*argv, "guard", "--json"], input="{}",
                                capture_output=True, text=True, timeout=5)
             if r.returncode == 0:
                 d = json.loads(r.stdout[r.stdout.index("{"):])
@@ -512,10 +530,11 @@ def _guard_hook_audit() -> tuple[list[str], list[str]]:
             finds.append(f"guard hook skew risk: {cfgp} runs a raw `genome guard` command — "
                          f"replace it with the canonical wrapper (`genome guard install --host "
                          f"claude-code --apply` writes `{home}/.local/bin/genome-hook` and merges it)")
-    info.append(f"guard hook audit: genome bin={bin_path or '(none on PATH)'} "
+    shim_note = f" (via shim {bin_path})" if real_path != bin_path else ""
+    info.append(f"guard hook audit: genome bin={real_path or '(none on PATH)'}{shim_note} "
                 f"version={ver or '?'} guard={'yes' if guard_ok == 'yes' else 'NO'}")
     if guard_ok == "NO" and bin_path:
-        finds.append(f"guard hook skew risk: resolved genome `{bin_path}` ({ver or 'unknown'}) "
+        finds.append(f"guard hook skew risk: resolved genome `{real_path}` ({ver or 'unknown'}) "
                      f"does not answer `guard --json` — every hook call will fail open at best, "
                      f"block everything at worst; reinstall a current genome")
     return finds, info

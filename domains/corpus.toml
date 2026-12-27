@@ -1,0 +1,37 @@
+# domains/corpus.toml — declarative domain pack (SA4 §6.1 schema, §6.7 content).
+# Primary texts vs commentary are a hard boundary: commentary_globs caps
+# commentary at T2 forever — interpretation is never verified text (§5.4).
+schema = 1
+name = "corpus"
+version = 1
+description = "Text corpus repo: primary sources vs T2-capped commentary, edition-hash trust."
+detect = ["corpora/", "corpus.toml", "texts/"]
+
+[layout]
+allowed_top_dirs = ["corpora", "texts", "commentary"]
+
+[structure]
+kind = "corpus"
+manifest = "corpus.toml"
+units = ["corpora/", "texts/"]
+
+[receipts]
+gate_cmd = ""
+audit_cmd = ""
+replicate_cmd = ""
+
+[trust]
+zero_sorry = false
+prereg_required = false
+edition_hash_required = true
+commentary_globs = ["corpora/*/commentary/**", "texts/*/commentary/**"]
+
+# advisory / v2.1 consumer — merged into domains_effective() but
+# no v2.0 module reads it yet; it documents intent, it does not enforce.
+[docs]
+required = []
+
+# advisory / v2.1 consumer — same: schema-validated,
+# surfaced by domains_effective(), consumed by no v2.0 module.
+[memory]
+bank_suffix = ""

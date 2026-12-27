@@ -709,11 +709,38 @@ def _skill_mgmt_dir() -> Path:
     return _skills_root() / "skill-management"
 
 
+def _tiers_canonical() -> Path:
+    """ADR-006: tiers.toml's canonical home is genome's own config dir, not
+    inside skill-management — honest ownership (R24 §4)."""
+    return Path.home() / ".config" / "genome" / "tiers.toml"
+
+
+def _tiers_legacy() -> Path:
+    return _skill_mgmt_dir() / "tiers.toml"
+
+
 def _tiers_path() -> Path:
+    """READ resolution (ADR-006, frozen): GENOME_TIERS_PATH env ->
+    ~/.config/genome/tiers.toml -> legacy skill-management tiers.toml as
+    read-fallback only. Legacy stays readable forever; canonical wins once it
+    exists. Mirrors 18g_layout._guard_skill_tier_path — one ladder, all callers."""
     env = os.environ.get("GENOME_TIERS_PATH")
     if env:
         return Path(env)
-    return _skill_mgmt_dir() / "tiers.toml"
+    canon = _tiers_canonical()
+    legacy = _tiers_legacy()
+    if canon.exists() or not legacy.exists():
+        return canon
+    return legacy
+
+
+def _tiers_write_path() -> Path:
+    """WRITE resolution: env -> canonical only. `tiers --write` never writes
+    the legacy path again."""
+    env = os.environ.get("GENOME_TIERS_PATH")
+    if env:
+        return Path(env)
+    return _tiers_canonical()
 
 
 def _find_script(cfg: Cfg, env_name: str, filename: str) -> Path | None:
@@ -1437,7 +1464,19 @@ def _lq_tiers(args) -> None:
         die(f"generated tiers.toml failed verify-parse ({e}) — not written", ERR)
     write = bool(getattr(args, "write", False))
     if write:
-        atomic_write(_tiers_path(), text)
+        wpath = _tiers_write_path()
+        # one-way migration (ADR-006): the first write seeds canonical verbatim
+        # from legacy, then the generated document lands on canonical only.
+        legacy = _tiers_legacy()
+        if not os.environ.get("GENOME_TIERS_PATH") and not wpath.exists() \
+                and legacy.is_file():
+            try:
+                wpath.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(legacy, wpath)
+            except OSError:
+                pass
+        atomic_write(wpath, text)
+        meta["path"] = str(wpath)
         meta["written"] = True
     else:
         meta["written"] = False

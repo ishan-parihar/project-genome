@@ -1,6 +1,73 @@
 # ---------------------------------------------------------------- main
+#
+# ---- kernel v2 spine (SA4 WP-1) ----
+#
+# `V2_HANDLERS` itself lives in 01_constants.py: the build concatenates src/ in
+# name order, so an 18i-18p WP module executes BEFORE this file and can only
+# populate a dict that already exists. Each WP ends with
+# `V2_HANDLERS["<verb>"] = cmd_<verb>`; `_v2_fn` resolves at call time, so a verb
+# whose WP has not landed dies honestly instead of raising NameError.
+def _v2_fn(name: str):
+    def _run(args) -> None:
+        fn = V2_HANDLERS.get(name)
+        if fn is None:
+            die(f"`genome {name}` is registered by the kernel-v2 spine but its module "
+                f"is not in this build (V2_HANDLERS[{name!r}] unset)", ERR)
+        fn(args)
+    return _run
+
+
+# `run_lint` (09_lint_checks.py) dispatches CHECKS[mod] for every enabled module.
+# The v2 modules are presence-gated, so a repo carrying e.g. `[contract]` reaches
+# that loop the moment the section exists — before WP-2..5's real emitters land.
+# The no-op keeps `lint` and `lint --only <mod>` resolving; each WP overwrites its
+# entry with the real check (`CHECKS["contract"] = ...` beats setdefault).
+for _v2_mod in ("contract", "structure", "admit", "memory", "domains"):
+    CHECKS.setdefault(_v2_mod, lambda cfg: [])
+
+
+# `genome admin <area>` is a pure alias layer (SA4 §8.2): every area maps 1:1 to
+# a bare v1 command that keeps working unchanged. Dispatch rewrites argv and lets
+# the real parser handle it — identical flags, identical --json contract, and no
+# duplicated argument surface that could drift from the command it aliases.
+_ADMIN_AREAS = (
+    "installs", "upgrade", "migrate", "state", "repo-id",
+    "card", "federate", "resolve", "fleet", "kb",
+    "hooks", "guard", "mcp", "serve",
+    "layout", "learn-queue", "skill-link",
+    "wf", "claim", "unclaim", "claim-register", "done", "post", "feed", "label",
+    "blueprint", "index",
+)
+
+_ADMIN_AREA_GROUPS = (
+    ("estate", ("installs", "upgrade", "migrate", "state", "repo-id")),
+    ("federation", ("card", "federate", "resolve", "fleet", "kb")),
+    ("runtime", ("hooks", "guard", "mcp", "serve")),
+    ("surfaces", ("layout", "learn-queue", "skill-link")),
+    ("agents", ("wf", "claim", "unclaim", "claim-register", "done", "post", "feed", "label")),
+    ("misc", ("blueprint", "index")),
+)
+
+
+def _admin_list() -> None:
+    print("genome admin — machine surfaces, grouped; each alias runs the bare command unchanged:")
+    for label, areas in _ADMIN_AREA_GROUPS:
+        print(f"  {label:11} {' '.join(areas)}")
+
 
 def main() -> None:
+    # `admin` intercepts before argparse: `genome admin <area> ...` rewrites to
+    # `genome <area> ...` so the alias inherits the real parser's flags, help and
+    # --json failure contract exactly. Bare `admin` (or -h/--help) prints the area
+    # list; an unknown area dies like any other bad argument.
+    argv = sys.argv[1:]
+    if argv[:1] == ["admin"]:
+        if len(argv) == 1 or argv[1] in ("-h", "--help"):
+            _admin_list()
+            return
+        if argv[1] not in _ADMIN_AREAS:
+            die(f"unknown admin area `{argv[1]}` — `genome admin` lists the areas", ERR)
+        sys.argv = [sys.argv[0], argv[1], *argv[2:]]
     p = argparse.ArgumentParser(prog="genome", description=__doc__.splitlines()[0])
     p.add_argument("--version", action="version", version=f"genome {VERSION}")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -19,6 +86,9 @@ def main() -> None:
                    help="declare an observable surface (library, cli, service, web, agent, data, ops, knowledge, "
                         "or a custom `[project] custom.<name>`); repeatable or comma list")
     s.add_argument("--blueprint", action="append", metavar="NAME|FILE", help="apply a blueprint (kinds, views, playbook, routes, seed); repeatable or comma list; works on an existing genome")
+    s.add_argument("--v2", action="store_true",
+                   help="also scaffold the five kernel-v2 opt-in tables "
+                        "([contract] [structure] [admit] [memory] [domains]); never overwrites an existing section")
     s.add_argument("--force", action="store_true")
     add("modules", cmd_modules, "show which modules are on")
     s = add("lint", cmd_lint, "check every enabled module (exit 2 on error)")
@@ -62,6 +132,9 @@ def main() -> None:
     add("outline-check", cmd_outline_check, "exit 2 when the stack outline zone is stale (a gate)")
     s = add("wake", cmd_wake, "one-call orientation: state, resume, asks, jobs, inbox, health")
     s.add_argument("--write", action="store_true", help="regenerate the handoff zone (was `handoff --write`)")
+    s.add_argument("--intent", help="kernel v2 (WP-4): frame the wake for a task — "
+                                    "grounds the memory card and narrows the brief; ignored by v1")
+    s.add_argument("--paths", help="kernel v2 (WP-4): comma-separated paths the intent touches")
     s.add_argument("--full", action="store_true", help="do not cap the worklog dump (capped to 200 chars/line otherwise)")
     s.add_argument("--compact", action="store_true",
                    help="dense key=value lines instead of the sectioned text form")
@@ -163,7 +236,7 @@ def main() -> None:
     la.add_argument("--json", action="store_true")
     ll = ls.add_parser("list", help="the [layout] allow-list")
     ll.add_argument("--json", action="store_true")
-    lc = ls.add_parser("check", help="lint the repo topology against [layout] (E031-E036, W031)")
+    lc = ls.add_parser("check", help="lint the repo topology against [layout] (E031-E035, W031)")
     lc.add_argument("--json", action="store_true")
     s = add("skill-link", cmd_skill_link,
             "append a hash-chained skill-link anchor to docs/skills/LEDGER.jsonl")
@@ -253,6 +326,7 @@ def main() -> None:
     s.add_argument("--root", help="which member, when several share the name `repo:<name>`")
     s = add("verify", cmd_verify, "record that a manual was reviewed against the code it covers (sets `verified`)")
     s.add_argument("doc"); s.add_argument("--reviewed", action="store_true"); s.add_argument("--sha"); s.add_argument("--covers")
+    s.add_argument("--reviewer", help="kernel v2 (WP-2): reviewer identity recorded on the receipt")
     s = add("upgrade", cmd_upgrade, "compare this repo's CLI with the skill's copy; --apply swaps it in")
     s.add_argument("--apply", action="store_true"); s.add_argument("--accept-patch-loss", action="store_true")
     add("migrate", cmd_migrate, "bring genome.toml to this CLI's schema_version")
@@ -263,6 +337,9 @@ def main() -> None:
     s.add_argument("--no-gate", action="store_true")
     s.add_argument("--allow-unapplied", action="store_true", dest="allow_unapplied",
                    help="close over a `W013` ruling that is logged but not applied to an owner")
+    s.add_argument("--allow-unacked", action="store_true", dest="allow_unacked",
+                   help="kernel v2: close over an unacked protected diff on purpose "
+                        "([contract] mode=enforce only; prints the finding as an advisory)")
     s = add("handoff", cmd_handoff, "alias of `wake --write`: the state snapshot from git + register + worklog")
     s.add_argument("--write", action="store_true")
     s = add("status", cmd_status, "supervised register transition")
@@ -416,6 +493,173 @@ def main() -> None:
     s.add_argument("--reply"); s.add_argument("--agent")
     s = add("feed", cmd_feed, "read the feed (your mentions)")
     s.add_argument("--wf", dest="workflow"); s.add_argument("--to"); s.add_argument("--since")
+
+    # ---- kernel v2 verbs (SA4 §3) ----
+    # Registered ahead of their WP implementations: `_v2_fn` dies honestly until
+    # the matching `V2_HANDLERS["<verb>"]` lands (01_constants.py owns the dict so
+    # 18i-18p modules can populate it before this file executes). Every verb is in
+    # JSON_CMDS, so `add()` already hung a top-level `--json` on it; each
+    # sub-subparser ALSO declares `--json` so the documented
+    # `<verb> <sub> --json` position works (an argparse default never clobbers a
+    # flag already set, so both positions set args.json correctly).
+    s = add("admin", _v2_fn("admin"),
+            "machine surfaces grouped: `genome admin <area>` aliases the bare command unchanged")
+    # `admin` never reaches this fn — main() intercepts `admin` argv before
+    # argparse (see the top of main). The registration exists so `genome --help`
+    # lists the namespace; the fn is a defensive fallback.
+
+    s = add("contract", _v2_fn("contract"),
+            "protected contract surface: status | propose | amend | paths | install-hook")
+    cs = s.add_subparsers(dest="contract_cmd", required=True)
+    for c in ("status", "propose", "paths"):
+        cs.add_parser(c).add_argument("--json", action="store_true")
+    ca = cs.add_parser("amend", help="approve a pending contract amendment")
+    ca.add_argument("--approve", action="store_true")
+    ca.add_argument("--reviewer"); ca.add_argument("--reason"); ca.add_argument("--token")
+    ca.add_argument("--force", action="store_true",
+                    help="re-approve even when contract:<hash> is already in ADMITTED.jsonl")
+    ca.add_argument("--json", action="store_true")
+    ch = cs.add_parser("install-hook", help="emit the pre-commit/CI contract gate (dry-run unless --apply)")
+    ch.add_argument("--target", choices=["pre-commit", "ci"], required=True)
+    ch.add_argument("--apply", action="store_true")
+    ch.add_argument("--json", action="store_true")
+
+    s = add("structure", _v2_fn("structure"),
+            "manifest-derived architecture graph: check | map | sync")
+    ss = s.add_subparsers(dest="structure_cmd", required=True)
+    for c in ("check", "map"):
+        ss.add_parser(c).add_argument("--json", action="store_true")
+    sy = ss.add_parser("sync", help="reconcile declarations; --apply writes [structure] allow only")
+    sy.add_argument("--apply", action="store_true")
+    sy.add_argument("--json", action="store_true")
+
+    s = add("admit", _v2_fn("admit"),
+            "the append-only expiring ADMITTED ledger: add | list | resolve | migrate-v1")
+    ads = s.add_subparsers(dest="admit_cmd", required=True)
+    ad = ads.add_parser("add", help="admit a path or claim (flags, --file JSON, or JSON on stdin)")
+    ad.add_argument("--file", metavar="PATH|-", help="admission JSON file (`-` = stdin)")
+    ad.add_argument("--kind"); ad.add_argument("--path-or-claim", dest="path_or_claim")
+    ad.add_argument("--reason"); ad.add_argument("--owner"); ad.add_argument("--expires")
+    ad.add_argument("--evidence-tier", dest="evidence_tier")
+    ad.add_argument("--json", action="store_true")
+    al = ads.add_parser("list", help="admissions (default: active)")
+    al.add_argument("--status", choices=["active", "resolved", "expired", "all"], default="active")
+    al.add_argument("--kind"); al.add_argument("--verify", action="store_true")
+    al.add_argument("--json", action="store_true")
+    ar = ads.add_parser("resolve", help="resolve an admission (--reason required)")
+    ar.add_argument("id"); ar.add_argument("--reason", required=True)
+    ar.add_argument("--json", action="store_true")
+    am = ads.add_parser("migrate-v1", help="carry existing CLAIMED/ADMITTED prose into the ledger")
+    am.add_argument("--apply", action="store_true")
+    am.add_argument("--json", action="store_true")
+
+    s = add("trust", _v2_fn("trust"),
+            "receipt-derived trust tier for a path, claim, or `all`")
+    s.add_argument("target")
+
+    s = add("receipts", _v2_fn("receipts"), "machine receipts ledger: record | list | verify")
+    rs = s.add_subparsers(dest="receipts_cmd", required=True)
+    rc = rs.add_parser("record", help="record one command receipt (hash-chained)")
+    rc.add_argument("--contract-id", dest="contract_id")
+    rc.add_argument("--cmd", required=True)
+    rc.add_argument("--exit-code", dest="exit_code", type=int, default=0)
+    rc.add_argument("--stdout-file", dest="stdout_file")
+    rc.add_argument("--input-sha", dest="input_sha")
+    rc.add_argument("--json", action="store_true")
+    for c in ("list", "verify"):
+        rs.add_parser(c).add_argument("--json", action="store_true")
+
+    s = add("skill", _v2_fn("skill"),
+            "skill surface: new | link | search | submit | list | validate | approve | reject | prune | tiers | receipts")
+    sk = s.add_subparsers(dest="skill_cmd", required=True)
+    sn = sk.add_parser("new", help="scaffold a new skill directory (candidates via the skill scripts)")
+    sn.add_argument("name", nargs="?")
+    sn.add_argument("--json", action="store_true")
+    sl = sk.add_parser("link", help="alias of `genome skill-link`")
+    sl.add_argument("--commits"); sl.add_argument("--skill"); sl.add_argument("--new", action="store_true")
+    sl.add_argument("--dir"); sl.add_argument("--summary"); sl.add_argument("--no-skill-reason",
+                                                                        dest="no_skill_reason")
+    sl.add_argument("--json", action="store_true")
+    sq = sk.add_parser("search", help="search installed skills (delegates to the skill scripts)")
+    sq.add_argument("query", nargs="*")
+    sq.add_argument("--json", action="store_true")
+    # The queue subcommands mirror `learn-queue`'s flags exactly so WP-4 can
+    # delegate without an argument-surface translation layer.
+    q = sk.add_parser("submit", help="submit a proposal (flags, --file JSON, or JSON on stdin)")
+    q.add_argument("--file", metavar="PATH|-", help="proposal JSON file (`-` = stdin)")
+    q.add_argument("--kind", choices=["lesson", "failure", "skill", "fix", "lint_rule",
+                                      "prose", "rule", "dont_do"])
+    q.add_argument("--title"); q.add_argument("--desc")
+    q.add_argument("--body"); q.add_argument("--body-file", metavar="PATH|-",
+                                             help="proposal body from a file (`-` = stdin)")
+    q.add_argument("--body-stdin", action="store_true", help="read the body from stdin")
+    q.add_argument("--scope", choices=["repo", "global"])
+    q.add_argument("--applicability", choices=["repo", "global", "conditional"])
+    q.add_argument("--condition")
+    q.add_argument("--evidence", action="append", help="existing repo path (repeatable)")
+    q.add_argument("--evidence-exempt", help="why no evidence path is needed (audited)")
+    q.add_argument("--evidence-session", action="append", dest="evidence_session",
+                   help="session id that produced the evidence (repeatable; >=2 required to approve)")
+    q.add_argument("--submitted-by", help="harness/agent name recorded on the row")
+    q.add_argument("--trigger"); q.add_argument("--error"); q.add_argument("--consequence")
+    q.add_argument("--defense"); q.add_argument("--reason")
+    q.add_argument("--slug"); q.add_argument("--name")
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("list", help="queued proposals (default: pending)")
+    q.add_argument("--status", choices=["pending", "approved", "rejected", "stale",
+                                        "archived", "all"], default="pending")
+    q.add_argument("--kind", help="filter by kind (`dont_do` reads the ledger store)")
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("validate", help="re-run static validation on one id or all pending")
+    q.add_argument("id", nargs="?", help="proposal id, or `all`")
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("approve", help="approve a pending proposal (validate -> snapshot -> apply -> receipt)")
+    q.add_argument("id")
+    q.add_argument("--scope", choices=["repo", "global"], help="override the proposal scope")
+    q.add_argument("--force-single", action="store_true", dest="force_single",
+                   help="approve single-session evidence anyway (human override)")
+    q.add_argument("--force-injection", action="store_true", dest="force_injection",
+                   help="approve an injection_risk-flagged skill proposal anyway "
+                        "(explicit human override; recorded in the receipt)")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run",
+                   help="run every gate, write nothing")
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("reject", help="reject a pending proposal (--reason required; writes a dont_do row)")
+    q.add_argument("id"); q.add_argument("--reason", required=True)
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("prune", help="lifecycle transitions: stale -> archive (never deletes; ledger rows kept)")
+    q.add_argument("--older-than", type=int, dest="older_than", metavar="DAYS",
+                   help="rejected proposals older than this archive (default: [skills] stale_after_days)")
+    q.add_argument("--apply", action="store_true", help="execute (default: dry-run report)")
+    q.add_argument("--dry-run", action="store_true", dest="dry_run", help="explicit dry-run (the default)")
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("tiers", help="generate ~/.agents/skills/skill-management/tiers.toml (dry-run unless --write)")
+    q.add_argument("--write", action="store_true", help="atomically write tiers.toml")
+    q.add_argument("--lock", action="append", metavar="NAME",
+                   help="add a skill name to the locked set (repeatable)")
+    q.add_argument("--json", action="store_true")
+    q = sk.add_parser("receipts", help="hash-chained approval receipts from the ledger")
+    q.add_argument("--id", help="filter by proposal id")
+    q.add_argument("--verify", action="store_true", help="re-walk the hash chain")
+    q.add_argument("--json", action="store_true")
+
+    s = add("memory", _v2_fn("memory"), "episodic memory adapter: status | bank | grounding")
+    ms = s.add_subparsers(dest="memory_cmd", required=True)
+    for c in ("status", "bank", "grounding"):
+        ms.add_parser(c).add_argument("--json", action="store_true")
+
+    s = add("domains", _v2_fn("domains"),
+            "declarative domain packs: list | show | detect | apply | validate")
+    ds = s.add_subparsers(dest="domains_cmd", required=True)
+    ds.add_parser("list").add_argument("--json", action="store_true")
+    d = ds.add_parser("show", help="one pack's manifest and files")
+    d.add_argument("name"); d.add_argument("--json", action="store_true")
+    ds.add_parser("detect", help="which packs fit this repo").add_argument("--json", action="store_true")
+    d = ds.add_parser("apply", help="write a pack's files into the repo (--write commits nothing)")
+    d.add_argument("name", nargs="?"); d.add_argument("--write", action="store_true")
+    d.add_argument("--json", action="store_true")
+    d = ds.add_parser("validate", help="lint a pack directory (default: every discovered pack)")
+    d.add_argument("dir", nargs="?"); d.add_argument("--json", action="store_true")
 
     apply_overrides(Path.cwd().resolve())
     try:

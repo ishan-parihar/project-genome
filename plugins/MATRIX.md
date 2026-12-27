@@ -12,7 +12,7 @@ instead — the gap is stated, not hidden.
 | OpenCode | plugin `index.ts` (dual V1 `server()` / V2 `setup(ctx)`) | **SUPPORTED** | **advisory only** — no PreToolUse sandbox; enforce with `GENOME_GUARD_ENFORCE=1` | `chat.message`/`session.hook("prompt")` + turn-end → `learn-queue submit` |
 | jcode | bridge into `jcode-plugins/self-improve-plugin` | **DEGRADED→SUPPORTED** via `BRIDGE.md` + `dream-cap.patch` (separate repo edit) | none added (jcode has no PreToolUse) | CURATION parse → `learn-queue submit` when `genome.toml` upward; legacy `ledger.jsonl` kept for non-genome repos |
 | omp | extension `omp/genome-learning.ts` → `~/.omp/agent/extensions/` | **DEGRADED** (extension API, no manifest) | none | `agent_end` digest → `learn-queue submit`; `before_agent_start` recall hint |
-| pi | extension `pi/genome-learning.ts` → `~/.pi/agent/extensions/genome-learning/index.ts` | **DEGRADED** | none | same as omp |
+| pi | shared `omp/genome-learning.ts` → `~/.pi/agent/extensions/genome-learning/index.ts` | **DEGRADED** | none | same as omp |
 | Cursor | `genome guard install --host cursor` snippet + session-end hook | **DEGRADED** — no PreToolUse hook surface | snippet staged for manual `hooks.json` wiring | session-end digest → `learn-queue submit` |
 | Devin | session-end hook (herdr/orca-style config) | **DEGRADED** | none | session-end digest → `learn-queue submit` |
 | agent-plugin | `agent-plugin/plugin.json` (agent-plugins.org 1.0.0) | **SUPPORTED** (spec-level manifest describing the above) | n/a — declarative | n/a |
@@ -40,9 +40,9 @@ patch -p1 < <repo>/plugins/jcode/dream-cap.patch
 # omp
 cp <repo>/plugins/omp/genome-learning.ts ~/.omp/agent/extensions/genome-learning.ts
 
-# pi
+# pi (same file as omp — the fork was comment-only, removed in WP-5)
 mkdir -p ~/.pi/agent/extensions/genome-learning
-cp <repo>/plugins/pi/genome-learning.ts ~/.pi/agent/extensions/genome-learning/index.ts
+cp <repo>/plugins/omp/genome-learning.ts ~/.pi/agent/extensions/genome-learning/index.ts
 
 # Cursor (degraded)
 genome guard install --host cursor            # prints the snippet; wire it into ~/.cursor/hooks.json manually
