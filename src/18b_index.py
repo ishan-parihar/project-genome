@@ -501,6 +501,26 @@ def label(info: dict[str, dict], i: str) -> str:
     return f"{i} {info[i]['title'][:50]}".rstrip() if i in info else i
 
 
+def ontology_only(und: dict[str, set[str]], edges: list[tuple[str, str, str]]) -> set[str]:
+    """Taxonomy parents: `is_a`/`part_of` targets that carry NO claim edge of their own.
+
+    WHY. A category parent ("Neurological substrate") is a `concept` like any other, so it enters the
+    graph and pairs against every sibling through one child. MEASURED 2026-11-25 on a throwaway copy:
+    three `is_a` edges left the triad count at 10 while introducing
+    `IIEF-EF ?—? Neurological substrate via Pudendal nerve compression` — a taxonomy artifact `lint`
+    cannot see and a reader cannot tell from a real bridge.
+
+    THE TEST IS STRUCTURAL, AND THE FIRST TWO FORMS WERE WRONG IN OPPOSITE DIRECTIONS:
+      * source-side only → excluded all 21 children, 10 triads → 0 (a false negative from the flag);
+      * target + ancestor closure → pulled in real concepts, also 10 → 0.
+    A parent is a node that is POINTED AT by `is_a`/`part_of` and has no `claim` edge: it was minted to
+    hold the taxonomy, so nothing was ever observed about it. A child has a claim edge and stays.
+    """
+    claim_n = {a for a, r, _ in edges if r == "claim"}
+    parents = {d for _, r, d in edges if r in ("is_a", "part_of") and d in und}
+    return {n for n in parents if n not in claim_n}
+
+
 def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
     """direction of each edge, from the `claim` entities that carry it. An edge with no claim behind it is
     absent from the map, so `--signed` treats it as compatible rather than as a conflict."""
@@ -508,16 +528,31 @@ def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
         return {}
     ents, _ = load_entities(cfg)
     out: dict[tuple[str, str], str] = {}
+    opposing: dict[tuple[str, str], set[str]] = {}
     for e in ents.values():
         if e["kind"] != "claim":
             continue
         d = e["fields"].get("direction")
         if not d or d in ("unclear", "mixed", "associated"):
             continue
-        for t in e["rels"].get("subject", []):
-            out[(e["id"], t)] = d
-        for t in e["rels"].get("object", []):
-            out[(t, e["id"])] = d
+        # KEY ON THE CONCEPT PAIR, not on the claim id. The `--signed` filter in cmd_graph
+        # looks up `pol.get((a, b))` / `pol.get((b, c))` where a, b, c are all concept ids from
+        # `open_triads` — so a key of (claim_id, concept) is never read and the flag silently
+        # filtered nothing (measured 2026-12-01: `graph gaps --kind concept --signed` returned
+        # the same 180 triads and dropped no via-node, the only difference being via-list order).
+        # subject → object IS the direction of that claim's assertion, and it is the pair the
+        # filter needs.
+        for s in e["rels"].get("subject", []):
+            for t in e["rels"].get("object", []):
+                opposing.setdefault((s, t), set()).add(d)
+    # A pair that two claims assert in OPPOSITE directions is not one direction. Overwriting by
+    # iteration order would silently pick whichever claim loaded last, so a corpus with a real
+    # disagreement would look resolved (measured 2026-12-01: 9 concept pairs carry conflicting
+    # directions, e.g. CO-0001→CO-0002 both `no-effect` and `increases`). `mixed` is the enum value
+    # `polarity()`'s own skip-list already treats as "no polarity asserted", and the filter in
+    # cmd_graph then keeps the triad instead of dropping it on an artefact of file order.
+    for (s, t), ds in opposing.items():
+        out[(s, t)] = ds.pop() if len(ds) == 1 else "mixed"
     return out
 
 
@@ -583,7 +618,22 @@ def cmd_graph(args) -> None:
         bs = [(a, b) for a, b in find_bridges(und) if crosses(a, b)]
         res, text = bs, [f"{label(info, a)} — {label(info, b)}" for a, b in bs] or ["no bridges"]
     elif q == "gaps":
-        tr = open_triads(und, args.top, crosses if args.across else None, args.max_degree)
+        pool = und
+        if getattr(args, "exclude_ontology", False):
+            drop = ontology_only(und, edges)
+            if drop:
+                # EXCLUDE FROM BOTH SIDES, not just the via-node pool. `open_triads` indexes
+                # `und[a]` for its endpoints, so leaving a dropped node as an endpoint raises a
+                # KeyError (measured 2026-11-25 on the C4a probe). A taxonomy parent is not an
+                # endpoint either: "IIEF-EF ?—? Neurological substrate" is not a bridge.
+                pool = {n: (ns - drop) for n, ns in und.items() if n not in drop}
+                note_ont = [f"{len(drop)} taxonomy-only node(s) excluded: "
+                             f"{', '.join(sorted(drop)[:4])}{'…' if len(drop) > 4 else ''}"]
+            else:
+                note_ont = ["no taxonomy-only node found — nothing excluded"]
+        else:
+            note_ont = []
+        tr = open_triads(pool, args.top, crosses if args.across else None, args.max_degree)
         if args.signed:
             pol = polarity(cfg, und)
             kept = []
@@ -593,9 +643,9 @@ def cmd_graph(args) -> None:
                     kept.append((a, c, ok))
             tr = kept
         res = [{"a": a, "c": c, "via": bs} for a, c, bs in tr]
-        note = []
+        note = note_ont
         if args.max_degree:
-            note = [f"via-nodes above degree {args.max_degree} suppressed as hubs"]
+            note += [f"via-nodes above degree {args.max_degree} suppressed as hubs"]
         if args.signed:
             note += ["signed: a via-node whose two edges point opposite ways is dropped (an inhibitor and an activator of the same pathway are not the same bridge)"]
         text = note + ([f"{label(info, a)}  ?—?  {label(info, c)}   via {', '.join(bs[:4])}" for a, c, bs in tr] or ["no open triads"])

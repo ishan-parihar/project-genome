@@ -406,7 +406,15 @@ def precommit_hook_blocks_unacked(root: Path) -> None:
     assert hook.is_file() and os.access(hook, os.X_OK)
 
     (repo / "docs" / "INTENT.md").write_text("# i\n")
-    commit_all(repo, "intent")
+    # Baseline commit must land BEFORE any ack exists. The hook resolves
+    # GENOME_BIN-or-PATH `genome`; once a contract-capable genome is installed
+    # on PATH the hook would (correctly) refuse this initial protected-path
+    # commit. Point GENOME_BIN at a nonexistent path for the baseline only —
+    # the hook's documented fail-open ("not on PATH — skipping") — so the case
+    # stays deterministic regardless of the host's installed genome.
+    git(repo, "add", "-A")
+    subprocess.run(["git", "commit", "-qm", "intent"], cwd=repo, check=True,
+                   env={**os.environ, "GENOME_BIN": "/nonexistent-genome"})
     (repo / "docs" / "INTENT.md").write_text("# i v2\n")
     git(repo, "add", "docs/INTENT.md")
 

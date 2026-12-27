@@ -149,3 +149,108 @@ def cmd_prereg(args) -> None:
         raise SystemExit(ERR if bad else 0)
 
 
+
+
+NO_RESULTS = re.compile(r"^no (trials|results|papers|matches|data)\b", re.I)
+
+
+def sourcehound(argv: list[str]) -> tuple[int, str]:
+    """(returncode, stdout+stderr) from the `sourcehound` CLI — the only literature bridge this
+    process has. It is a separate binary, not an MCP server, so the fork is a subprocess."""
+    exe = shutil.which("sourcehound")
+    if not exe:
+        return 127, "sourcehound is not on PATH"
+    try:
+        r = subprocess.run([exe, *argv, "--format", "json"], capture_output=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
+    return r.returncode, (r.stdout or b"").decode("utf-8", "replace") + (r.stderr or b"").decode("utf-8", "replace")
+
+
+def probe(out: tuple[int, str], key: str) -> tuple[int | None, str]:
+    """(hit count or None if the leg did not answer, one-line summary) from a sourcehound call.
+
+    A non-zero exit or unparseable body is None, not 0: `0 hits` is a measurement and `could
+    not ask` is a failure, and collapsing them is the exact defect this command exists to fix.
+    """
+    rc, body = out
+    if rc == 0:
+        d = decode_json(body)
+        if d is None:
+            return None, f"FAILED (unparseable response) — {body.strip()[:120]}"
+        n = d.get(key)
+        if not isinstance(n, int):
+            return None, f"FAILED (no `{key}` in response) — {sorted(d)[:6]}"
+        return (0, "0 hits") if n == 0 else (n, f"{n} candidate hit(s) — read each one before "
+                                             f"recording any as on-target")
+    # sourcehound reports an upstream miss as a non-zero exit with a structured `error`, so the
+    # exit code alone cannot tell "the database said no" from "the database was never asked".
+    m = re.search(r'"error"\s*:\s*"([^"]*)"', body)
+    if m:
+        msg = m.group(1)
+        return (0, f"0 hits (upstream: {msg})") if NO_RESULTS.match(msg) else (None, f"FAILED (upstream) — {msg[:120]}")
+    return None, f"FAILED (exit {rc}) — {body.strip()[:120]}"
+
+
+def decode_json(body: str) -> dict | None:
+    """The first JSON object in a sourcehound reply, or None. The CLI appends a one-line human
+    hint after the payload, which is valid for a terminal and invalid for `json.loads`."""
+    i = body.find("{")
+    if i < 0:
+        return None
+    try:
+        d, _ = json.JSONDecoder().raw_decode(body[i:])
+        return d if isinstance(d, dict) else None
+    except ValueError:
+        return None
+
+
+def cmd_falsify(args) -> None:
+    """Build a step-9b disconfirmation query from a hypothesis's `bridges` concepts.
+
+    A hypothesis is only falsifiable if something could show it is wrong. This assembles the
+    query from the concept ids the hypothesis bridges, so the search is derived from the graph
+    rather than typed by hand, and records it as a `search` row the novelty gate can read.
+    """
+    cfg = find_cfg()
+    ents, _ = load_entities(cfg)
+    e = ents.get(args.id)
+    if e is None:
+        die(f"no entity `{args.id}`")
+    if e["kind"] != "hypothesis":
+        die(f"`{args.id}` is a {e['kind']}, not a hypothesis")
+    terms = []
+    for t in e["rels"].get("bridges", []):
+        te = ents.get(t)
+        if te:
+            terms.append(te.get("title") or te["fields"].get("title") or t)
+    if not terms:
+        die(f"`{args.id}` bridges no concept: `genome link {args.id} bridges CO-nnn` first")
+    q = " AND ".join(terms[:3])
+    print(f"falsify {args.id}")
+    print(f"  query: {q}")
+    # The falsification search is the load-bearing step, so this command RUNS it against
+    # every reachable source rather than printing the command and hoping the operator does:
+    # a falsify that silently answers "none found" is a certificate that nothing exists when
+    # it is only a certificate that one database was consulted. Each leg reports separately
+    # so a leg that could not run is visible instead of looking like zero hits.
+    legs = [("ClinicalTrials.gov", ["call", "data.query", json.dumps({"dataset": "trials", "query": q})], "total", ""),
+            ("papers (arXiv + PubMed)", ["call", "papers.search",
+                                         json.dumps({"query": q, "limit": 20})], "total",
+             "— one shared backend, not the whole literature: treat a 0 here as unsearched, not as absent")]
+    seen, ran = 0, []
+    for name, argv, key, caveat in legs:
+        hits, note = probe(sourcehound(argv), key)
+        print(f"  {name}: {note}{' ' + caveat if caveat else ''}")
+        if hits is None:
+            continue
+        seen += hits
+        ran.append(name)
+    # A leg that never ran is not a leg that found nothing. Say which legs answered, so the
+    # operator can see the search's actual coverage instead of reading `hits=0` as a result.
+    if not ran:
+        print("  NO LEG ANSWERED — this is not evidence of absence; run the search yourself")
+    print(f"  then:  genome new search --title \"falsify {args.id}\" --set database=<covered above> "
+          f"--set query=\"{q}\" --set executed={'yes' if ran else 'no'} --set hits={seen if ran else 0} "
+          f"--set on_target=<n you verified by reading each hit>")
+    print(f"         genome link {args.id} tested_by SR-nnnn")

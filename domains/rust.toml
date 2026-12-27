@@ -12,6 +12,10 @@ kind = "rust-workspace"
 allowed_top_dirs = ["crates", "src", "tests", "benches", "examples", "xtask"]
 allowed_top_files = ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml"]
 allowed_nested_globs = ["crates/*"]
+# Non-workspace container dirs are vendored/audit material, never declared
+# architecture: [structure] prunes them from the tree-unit walk the same way
+# 18g prunes them from layout (SA4 §6.5 additive union).
+ignore_globs = ["vendor/**", "research/audits/**"]
 
 [structure]
 kind = "rust"

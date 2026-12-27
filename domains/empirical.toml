@@ -5,7 +5,7 @@ schema = 1
 name = "empirical"
 version = 1
 description = "Empirical research repo: experiments/studies manifests, prereg-gated trust."
-detect = ["experiments/", "studies/", "docs/kb/PREREG.md"]
+detect = ["experiments/", "studies/", "docs/kb/PREREG.md", "prereg/"]
 
 [layout]
 allowed_top_dirs = ["studies", "experiments", "data", "results"]

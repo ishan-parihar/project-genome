@@ -238,6 +238,7 @@ the close gate, never the code.
 |---|---|---|
 | E501–E511, E513, W501–W502, W506–W507 | a declared kind or one of its entities breaks its schema (E510 an edge to a tainted target, E511 a required relation missing, E513 a live row duplicating another's `key_fields` tuple); W506 a membership glob that matches at any depth on an old `schema_version`, W507 a retired `[paths]` key still declared | `references/kinds.md` lists each; W506/W507 name the `genome migrate` rewrite |
 | W511–W512 | an entity transitively downstream of a tainted target (W511), or a hypothesis past `proposed` with no prediction or test (W512) | W511: review each hop, or clear the taint (`genome impact` shows the closure); W512: record the prediction or the test, or rewind the state |
+| W509 | a generated file carries a `genome:zone` that no declared view writes — an orphan left behind when its view was deleted | `genome emit` drops it (never hand-delete a zone you did not derive) |
 | W401 / E401 | a manual's `covers` paths changed after its `verified` sha | review the manual, then `genome verify <doc> --reviewed` |
 | W402 | `covers` without `verified` | review, then `genome verify` |
 | W403 | the `verified` sha is not in this repo's history | re-verify at a current commit |

@@ -417,6 +417,10 @@ def load_entities(cfg: Cfg) -> tuple[dict[str, dict], list[str]]:
                 if e:
                     found.append(e)
                 elif f.name not in ("README.md", "INDEX.md"):
+                    # A tombstone is a deliberate pointer the archive workflow leaves behind, so it
+                    # carries no `id`/`kind` front-matter by design. It is not a malformed entity.
+                    if TOMBSTONE.search(f.read_text(errors="replace")):
+                        continue
                     bad.append(f"W501 {cfg.rel(f)} is in kind `{k['name']}`'s directory but has no `id` and `kind: {k['name']}` front-matter")
         for e in found:
             if e["id"] in ents:
@@ -571,13 +575,30 @@ def lint_kinds(cfg: Cfg) -> list[str]:
         if not path.exists() or not is_git(cfg):
             continue
         if k["mutability"] == "append-only" and k["store"] == "jsonl":
+            # Only a removal that is STILL removed is a violation. An in-place rewrite later
+            # repaired by restoring the original rows and appending the change as set ops is a
+            # defect that was caught and fixed; keeping it in the error list forever means the
+            # tree can never be green again after one such commit. So the test is whether the
+            # log still CONTAINS the lines that commit removed.
             log = sh(cfg.root, "git", "log", "--numstat", "--format=%h", "--", k["path"])
+            commits = []
             commit = None
             for ln in log.splitlines():
+                if not ln.strip():
+                    continue  # `git log --numstat` separates the hash from its rows with a blank line
                 m = re.fullmatch(r"(\d+)\t(\d+)\t.*", ln)
                 if not m:
                     commit = ln
                 elif int(m.group(2)):
+                    commits.append(commit)
+            # A removal that a later commit repaired is closed, not permanent: the lines a
+            # commit removed must be present in the log now, or the removal still stands.
+            live = {l.strip() for l in path.read_text().splitlines()}
+            for commit in commits:
+                removed = {l.strip()[1:] for l in
+                           sh(cfg.root, "git", "show", commit, "--", k["path"]).splitlines()
+                           if l.strip().startswith("-{")}
+                if any(r not in live for r in removed):
                     out.append(f"E508 {k['path']}: commit {commit} removed lines from an append-only log")
         elif k["mutability"] == "immutable" and k["store"] == "dir":
             for f in sorted(path.glob("*.md")):
@@ -828,6 +849,68 @@ def evidence_ok(cfg: Cfg, ev: str, ents: dict[str, dict]) -> bool:
     return ev.startswith(("commit:", "http://", "https://")) or (cfg.root / ev).exists() or ev in ents
 
 
+def applied_sha_for(e: dict, cfg: Cfg, ents: dict) -> str:
+    """The `applied_sha` value an entity captures when it moves to `applied`, or "".
+
+    WHY THIS IS COMPUTED RATHER THAN ASKED FOR (toe plan G8, T47). `applied_sha` exists so a
+    backpressure checker can tell a target that MOVED ON from one that was never in the gated
+    state: the hash is `sha256("state: <state>")[:16]` of the state the gated target was in at
+    application time. A capture the operator must remember to type is a capture that will be
+    forgotten, and the first thing a forgotten capture does is silently disable the check it
+    exists for. So the move path writes it, and only for a kind that DECLARES the field.
+
+    The `gates` field names `kind.state` pairs (comma-separated); `applies_to` is a RELATION on
+    the entity, arriving in e["rels"] as an already-split list. Returns "" when there is nothing
+    to capture: no `gates`, no gated target that is a record, or no target currently in its
+    gated state. An empty string is written as an absent field.
+    """
+    raw = e["fields"].get("gates", "")
+    pairs = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if "." in tok:
+            k, _, st = tok.partition(".")
+            pairs.append((k.strip(), st.strip()))
+    if not pairs:
+        return ""
+
+    targets = list(e["rels"].get("applies_to") or [])
+    if not targets:
+        return ""
+
+    # `cfg.path()` resolves ROLES from [paths], not kind names - it raises KeyError on a kind.
+    # The kind's own `path` in the schema is what locates its records, which is why this reads
+    # the spec rather than the role map.
+    where = {}
+    for kind, _st in pairs:
+        spec = kind_specs(cfg).get(kind)
+        if not spec or not spec.get("path"):
+            continue
+        base = cfg.root / spec["path"]
+        if not base.is_dir():
+            continue
+        for f in sorted(base.glob("*.md")):
+            txt = read(f)
+            m = re.search(r"^---\n(.*?)\n---", txt, re.S)
+            if not m:
+                continue
+            fm = m.group(1)
+            rid = (re.search(r'^id:\s*"?([^"\n]+)"?', fm, re.M) or [None, None])[1]
+            st = (re.search(r'^state:\s*"?([^"\n]+)"?', fm, re.M) or [None, None])[1]
+            if rid:
+                where[rid.strip()] = (kind, (st or "").strip())
+
+    states = []
+    for kind, gated in pairs:
+        for rid in targets:
+            hit = where.get(rid)
+            if hit and hit[0] == kind and hit[1] == gated:
+                states.append(gated)
+    if not states:
+        return ""
+    return hashlib.sha256(("state: " + states[0]).encode()).hexdigest()[:16]
+
+
 def cmd_move(args) -> None:
     """move <id>[,<id>…] <state>: every id is checked before any is moved."""
     cfg = find_cfg()
@@ -864,6 +947,19 @@ def cmd_move(args) -> None:
             else:
                 cur = parse_dir_entity(k, e["path"])
                 cur["state"], cur["history"] = args.state, cur["history"] + [entry]
+                # G8/T47: capture the gated target state at the moment an entity is applied, so a
+                # backpressure checker can later tell "moved on" from "never was". Only on the
+                # applied transition, and only for a kind that declares `applied_sha`.
+                if args.state == "applied" and "applied_sha" in k["fields"]:
+                    sha = applied_sha_for(cur, cfg, ents)
+                    if sha:
+                        cur["fields"]["applied_sha"] = sha
+                    else:
+                        cur["fields"].pop("applied_sha", None)
+                elif "applied_sha" in cur["fields"] and args.state != "applied":
+                    # Leaving `applied` gives up the capture: the hash described a moment that has
+                    # passed, and keeping it would make a re-opened entity look applied.
+                    cur["fields"].pop("applied_sha", None)
                 write_entity(cfg, k, cur)
         print(f"{e['id']}: → {args.state}")
 
@@ -881,6 +977,15 @@ def cmd_link(args, undo: bool = False) -> None:
         die(f"no entity `{missing[0]}`")
     allowed = [t for t in str(rs.get("to", "*")).split("|") if t]
     cur, changed = list(e["rels"].get(args.rel, [])), []
+    # `--replace` re-points a saturated relation in one guarded step. Without it a max=1 relation
+    # is a trap: the old target cannot be unlinked (E511 still needs `min`), and the new one cannot
+    # be linked (max is already taken), so a wrong `cites` could only be fixed by hand-editing the
+    # op-log. The unlink is queued here and written by `add_edge` only after every check passes.
+    dropped = []
+    if getattr(args, "replace", False) and rs.get("max") and len(cur) >= int(rs["max"]):
+        for t in cur:
+            if t not in targets:
+                dropped.append(t)
     for b in targets:
         if not undo and b in ents and "*" not in allowed and ents[b]["kind"] not in allowed:
             die(f"{args.rel} points at {allowed}, but {b} is `{ents[b]['kind']}`", ERR)
@@ -890,11 +995,24 @@ def cmd_link(args, undo: bool = False) -> None:
             cur.remove(b)
             changed.append(b)
         elif not undo and b not in cur:
-            if rs.get("max") and len(cur) >= int(rs["max"]):
-                die(f"{args.rel} allows at most {rs['max']} target(s) and {args.a} has {len(cur)}", ERR)
+            # Dropped targets already freed their slot, so the saturation test counts the slot the
+            # new target will occupy, not the ones the drop is about to vacate.
+            free = int(rs["max"]) - len(dropped) if rs.get("max") else None
+            if free is not None and len(cur) >= free:
+                if not dropped:
+                    die(f"{args.rel} allows at most {rs['max']} target(s) and {args.a} has {len(cur)} "
+                        f"(use --replace to re-point an existing target)", ERR)
             cur.append(b)
             changed.append(b)
-    probs = relation_problems(k, e, ents, e["state"], {**e["rels"], args.rel: cur})
+    # A dropped target is validated in its absence: the check that refuses the change is
+    # relation_problems against the target set that would exist afterwards, not the one before.
+    # Validated against the target set that exists AFTER the change: a swap removes the old
+    # target, so check-copy without the dropped ones, or E511 refuses the re-point it enables.
+    # `cur` is the post-loop target list: undo removals are already out of it, and --replace
+    # drops are still in it (they are unlinked only after every check passes), so exclude them
+    # here or E511 refuses the re-point it enables.
+    after = [b for b in cur if b not in dropped]
+    probs = relation_problems(k, e, ents, e["state"], {**e["rels"], args.rel: after})
     if undo:
         gone = [m for c, m in probs if c == "E511" and f"{args.a}.{args.rel} " in m]
         if gone:
@@ -903,9 +1021,12 @@ def cmd_link(args, undo: bool = False) -> None:
         tainted = [m.split(": `genome")[0] for c, m in probs if c == "E510" and any(f"→ {b} " in m for b in changed)]
         if tainted:
             die("cannot link: " + "; ".join(tainted) + f" (a tainted target is linked only from a `{k.get('quarantine')}` entity)", ERR)
+    for b in dropped:
+        add_edge(cfg, k, e, args.rel, b, True)
+        print(f"{args.a} {args.rel} -/-> {b}  (replaced)")
     for b in changed:
         add_edge(cfg, k, e, args.rel, b, undo)
-        print(f"{args.a} {args.rel} {'-/→' if undo else '→'} {b}")
+        print(f"{args.a} {args.rel} {'-/->' if undo else '->'} {b}")
 
 
 def add_edge(cfg: Cfg, k: dict, e: dict, rel: str, to: str, undo: bool = False) -> None:
@@ -1065,6 +1186,85 @@ def cmd_kinds(args) -> None:
     print(f"{len(specs)} kinds, {total} records")
 
 
+def _first_sentence(text: str, limit: int = 160) -> str:
+    """The first sentence of a statement, clamped to `limit` characters.
+
+    WHY A SENTENCE AND NOT A WORD COUNT. A claim's opening clause carries its subject, which is
+    what a reader needs to recognise it; the rest is derivation and qualification. Truncating at
+    a word boundary cuts mid-qualifier, which reads as a different claim.
+
+    HOW THE BOUNDARY IS CHOSEN. The first `. ` after a reasonable length. A `;` or `,` is not
+    a sentence end: `H_n(t) = (1/7^7 \\sum ...; the set-point is ...` is one claim, not two.
+
+    WHY IT IS ALSO CLAMPED. Sentence-finding alone is not enough: a claim whose statement is one
+    long sentence with no internal `. ` would return whole and one line would cost more than the
+    five records either side of it. The clamp is what bounds the digest; the full statement stays
+    one `genome show <id>` away, which is the point of the digest.
+    """
+    s = " ".join((text or "").split())
+    if len(s) <= limit:
+        return s
+    # The sentence must not only START past the floor, it must also END inside the clamp: a
+    # sentence that opens at char 53 and closes at char 240 is one long sentence, and returning
+    # it whole is what let a single claim cost 241 characters before this check existed.
+    cut = s.find(". ", limit // 3)
+    if 0 < cut <= limit:
+        return s[:cut + 1]
+    cut = s.rfind(" ", 0, limit)
+    return (s[:cut] if cut > 0 else s[:limit]) + " ..."
+
+
+def cmd_overview(args) -> None:
+    """A derived, call-time digest of the record set: one line per record, nothing committed.
+
+    WHY THIS IS DERIVED AND NOT A FIELD (toe plan 2026-11-23 addendum 9, P4). An authored
+    per-record `summary` DUPLICATES what a claim already carries, CANNOT BE GATED (a formal
+    claim shares almost no words with its prose, so any threshold loose enough to pass formal
+    claims also passes drifted ones), and is ungated prose that drifts — the exact defect class
+    behind every failure in this repo's history. Derived at call time, this digest cannot go
+    stale and needs no gate.
+
+    HOW IT IS GROUPED. Records are grouped by the section they sit in (`in_section`), which is
+    the corpus's own spine, and a record with no section is grouped under its own kind. The
+    grouping is the useful axis because it is what a reader asks first — what does this section
+    contain — and it is what `genome ask` resolves to.
+    """
+    cfg = find_cfg()
+    ents, bad = load_entities(cfg)
+    if bad and not args.json:
+        for m in bad[:5]:
+            print(f"note: {m}")
+    groups: dict[str, list[dict]] = {}
+    kind_order: dict[str, int] = {}
+    for e in sorted(ents.values(), key=lambda x: x["id"]):
+        sec = ",".join(e["rels"].get("in_section") or []) or e["kind"]
+        groups.setdefault(sec, []).append(e)
+        kind_order[e["kind"]] = len(kind_order)
+    if args.json:
+        out = []
+        for sec in sorted(groups):
+            out.append({"group": sec,
+                        "records": [{"id": e["id"], "state": e["state"], "title": e["title"],
+                                     "digest": _first_sentence(e["fields"].get("statement", "")
+                                                              or e["fields"].get("summary", "")
+                                                              or e["title"])} for e in groups[sec]]})
+        jprint(out)
+        return
+    # Warm surface first: the counts a reader needs before reading any line, and the kind each
+    # group's records come from — because `in_section` mixes kinds, and a reader needs to know
+    # which authority the line rests on.
+    for sec in sorted(groups):
+        rows_ = groups[sec]
+        kinds = ",".join(sorted({e["kind"] for e in rows_},
+                                 key=lambda k: kind_order.get(k, 99)))
+        print(f"\n## {sec}")
+        print(f"   {len(rows_)} record(s) - kinds: {kinds}")
+        for e in rows_:
+            one = _first_sentence(e["fields"].get("statement", "") or
+                                  e["fields"].get("summary", "") or e["title"])
+            print(f"   {e['id']:10} {e['state']:11} {one}")
+
+
 def view_hits(cfg: Cfg, v: dict) -> list[dict]:
     hits = find_entities(cfg, v.get("kind"), v.get("where", []), v.get("state"))
     sort = v.get("sort", "id")
@@ -1073,7 +1273,16 @@ def view_hits(cfg: Cfg, v: dict) -> list[dict]:
 
 
 def wake_views(cfg: Cfg) -> list[str]:
-    """`wake = true` views: a blueprint's work queue, 5 rows each, so orientation needs no further call."""
+    """`wake = true` views: a blueprint's work queue, 5 rows each, so orientation needs no further call.
+
+    A view's filter is a decision about what belongs in a queue, and a count taken through a filter
+    reads as a count of the kind. `unlifted-bridges` is the worked case (toe plan addendum 5, A4;
+    T38): it filters `direction=inward`, so `wake` printed "6" while eight bridges exist and the two
+    it omits are structurally invisible - the explanation lived in the schema, 200 lines from the
+    line that printed the number. So a view that leaves records behind says how many, by comparing
+    its own hits against the kind's whole record set. The number is derived from the view and the
+    store, so it cannot go stale, and a view with no filter has nothing to report.
+    """
     out, empty = [], []
     for name, v in cfg.views.items():
         if v.get("wake") and not v.get("group_count"):
@@ -1081,6 +1290,16 @@ def wake_views(cfg: Cfg) -> list[str]:
             if hits:
                 out.append(f"- {name}: {len(hits)}")
                 out += [f"    {e['id']} [{e['state']}] {e['title'][:70]}" for e in hits[:5]]
+                # How many of this kind the view's own predicate leaves out. Only meaningful when
+                # the view filters: an unfiltered view is the whole set and the line would be 0.
+                if v.get("where") or v.get("state"):
+                    # No filter = the kind's whole record set, from the same finder the view uses.
+                    allrecs = find_entities(cfg, v.get("kind"), [], None)
+                    left = len(allrecs) - len(hits)
+                    if left > 0:
+                        out.append(f"    ({left} more {v.get('kind')} record(s) exist outside this "
+                                   f"view's filter - run `genome view {name}` after widening it, or "
+                                   f"`genome find {v.get('kind')}` for all)")
             else:
                 empty.append(name)
     return out + ([f"- empty: {', '.join(empty)}"] if empty else [])
@@ -1098,6 +1317,86 @@ def render_view(cfg: Cfg, v: dict) -> str:
     for e in hits[:int(v.get("limit", 200))]:
         body += "| " + " | ".join(entity_value(e, c).replace("|", "\\|") for c in cols) + " |\n"
     return body
+
+
+def emitted_zone_slots(cfg: Cfg) -> dict[str, set[str]]:
+    """{file: zone names} every emitter writes, so a zone left behind by a removed view is visible.
+
+    A zone with no emitter is orphaned: `emit` never rewrites it, the stale-zone lint never
+    compares it, and E006 only sees a sha mismatch. The round-5 audit told the KB to drop a view
+    and the definition was dropped while its empty zone kept sitting in the generated doc, and
+    no gate said a word.
+    """
+    out: dict[str, set[str]] = {}
+    for name, v in cfg.views.items():
+        target = v.get("into")
+        if not target:
+            continue
+        path, _, zone = str(target).partition("#")
+        out.setdefault(path, set()).add(zone or name)
+    # `genome outline` writes its own zones (`stack`, and `gate` when opted in) into the same
+    # files — they are emitters too, or every AGENTS.md reads as one big orphan.
+    for t in outline_targets(cfg):
+        slots = out.setdefault(t, set())
+        slots.add(OUTLINE_ZONE)
+        if gate_zone_on(cfg, t):
+            slots.add(GATE_ZONE)
+    return out
+
+
+def drop_orphan_zones(cfg: Cfg) -> list[str]:
+    """Remove generated zones whose view is no longer declared. Returns the `file#zone` removed.
+
+    Class R: the zone is derived, so removing it cannot lose information the live schema still
+    declares. A hand-written zone has no emitter at all, so the same membership test that finds it
+    would also delete it — which would destroy work. Distinguishing them by sha cannot work
+    (`zone_sha` is content-derived, and a correctly-computed sha says nothing about who wrote it).
+    What DOES hold for a derived zone: nothing else in the live schema writes it. So an orphan a
+    declared emitter never wrote is dropped, and one whose sha does not match its body is left in
+    place for `orphan_zones` to report instead — that mismatch is the one observable sign of a
+    hand edit, and E006 already owns that finding.
+    """
+    slots = emitted_zone_slots(cfg)
+    gone = []
+    for path, keep in slots.items():
+        fp = cfg.root / path
+        if not fp.is_file():
+            continue
+        text = read(fp)
+        new = text
+        for m in list(ZONE_RE.finditer(new)):
+            if m.group(1) in keep:
+                continue
+            # a zone whose recorded sha does not match its body was hand-edited: E006 owns it.
+            # Deleting it would destroy the edit, so report (orphan_zones) rather than remove.
+            if zone_sha(m.group(3)) != m.group(2):
+                continue
+            gone.append(f"{path}#{m.group(1)}")
+            new = new[:m.start()] + new[m.end():]
+        if new != text:
+            new = re.sub(r"\n{3,}(?=<!-- genome:zone)", "\n\n", new.lstrip("\n"))
+            atomic_write(fp, new)
+    return gone
+
+
+def orphan_zones(cfg: Cfg) -> list[str]:
+    """Zones in a generated file that no live emitter writes (class R: `genome emit` drops them).
+
+    Membership only. A sha comparison is NOT a hand-written test: a zone with a correctly computed
+    sha is still only derived if a live emitter claims it. Whether deleting a specific zone is
+    safe belongs in `drop_orphan_zones`, which can see the zone and refuse; here the answer is the
+    fact itself.
+    """
+    slots = emitted_zone_slots(cfg)
+    out = []
+    for path, keep in slots.items():
+        fp = cfg.root / path
+        if not fp.is_file():
+            continue
+        for name, _ in zones(read(fp)).items():
+            if name not in keep:
+                out.append(f"{path}#{name}")
+    return out
 
 
 def emit_views(cfg: Cfg) -> list[str]:

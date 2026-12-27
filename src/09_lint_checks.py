@@ -361,9 +361,8 @@ def lint_core(cfg: Cfg) -> list[str]:
                 out.append(f"E013 asks {rid}: status `{st}` not in {ASK_VOCAB}")
             if st == "ruled" and applied in ("", "—"):
                 out.append(f"W013 asks {rid}: ruling not applied to any owner doc/record (feedback amends its owner the same session)")
-            ev_roots = [cfg.root] + cfg.evidence_roots()
             for t in re.findall(r"`([^`]+)`", applied):
-                if not any((b / t).exists() for b in ev_roots):
+                if not pointer_exists(cfg, t, names):
                     out.append(f"E013 asks {rid}: applied-to `{t}` missing")
             try:
                 age = (dt.date.today() - dt.date.fromisoformat(asked[:10])).days
@@ -541,7 +540,15 @@ def lint_records(cfg: Cfg) -> list[str]:
             out += [f"E105 {rel}: frontmatter `{k}` missing" for k in req.get(r["kind"], []) if not fm.get(k)]
         if fm.get("Date") and fm["Date"] != "unrecorded" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fm["Date"]):
             out.append(f"E105 {rel}: Date `{fm['Date']}` is not YYYY-MM-DD")
-        if r["sev"] and r["sev"] not in SEVERITIES:
+        # Severity binds live law only, exactly like `required` above: an archived record is
+        # frozen history and its frontmatter cannot be edited (`genome rec supersede` moves the
+        # file; it does not rewrite it). Checking the enum on `gone` records therefore produces a
+        # permanently red gate with no escape hatch: the only way to clear E105 on an archived
+        # record with a bad casing would be to rewrite immutable history. Measured 2026-11-21:
+        # RG-001 archived with Severity "medium" (lowercase), superseded by RG-002 with "Medium",
+        # and E105 kept firing on the archive. Required fields are already guarded by `if r in
+        # active` above; severity was not, which is an inconsistency rather than a policy.
+        if r in active and r["sev"] and r["sev"] not in SEVERITIES:
             out.append(f"E105 {rel}: Severity `{r['sev']}` not in {SEVERITIES}")
     # supersession is two-sided: a record that supersedes X names a retired X
     by_id = {r["id"]: r for r in active + gone}
@@ -722,10 +729,11 @@ def lint_ops(cfg: Cfg) -> list[str]:
                 sorted(set(code) - seen)]
     out += lint_external(cfg)
     out += lint_coverage(cfg)
-    # tracked bulk
+    # tracked bulk — committed files only: an uncommitted bulk file on disk is work in
+    # progress, not yet "tracked in git" (same rule as E035/E316/E317/E318).
     bulk, big = cfg.get("ops", "bulk_globs", []), cfg.get("ops", "max_bytes", 0)
     allow = set(cfg.get("ops", "bulk_allow", []))
-    for f in files:
+    for f in tracked_committed(cfg):
         if f in allow:
             continue
         if any(gmatch(f, g, cfg) for g in bulk):
@@ -773,7 +781,7 @@ def lint_agent_residue(cfg: Cfg) -> list[str]:
     if isinstance(exempt, str):
         exempt = [exempt]
     out = []
-    for f in tracked(cfg):
+    for f in tracked_committed(cfg):
         if not _agent_residue(f):
             continue
         if any(gmatch(f, g, cfg) for g in exempt):
@@ -799,7 +807,7 @@ def lint_binary_bloat(cfg: Cfg) -> list[str]:
     big = int(cfg.get("ops", "max_bytes", 0) or 0)
     allow = set(cfg.get("ops", "bulk_allow", []))
     out = []
-    for f in tracked(cfg):
+    for f in tracked_committed(cfg):
         if f in allow or any(gmatch(f, g, cfg) for g in allow):
             continue
         if Path(f).suffix.lower() in _E317_BINARY_EXTS:
@@ -830,7 +838,7 @@ def lint_runtime_state(cfg: Cfg) -> list[str]:
     if not is_git(cfg):
         return []
     out = []
-    for f in tracked(cfg):
+    for f in tracked_committed(cfg):
         base = f.rsplit("/", 1)[-1]
         if f.startswith(".genome/") or base.endswith((".genome-lock", ".genome-tmp", ".pyc")):
             out.append(f"E318 {f} is runtime state tracked in git — `git rm --cached` it "
@@ -1591,8 +1599,23 @@ def lint_agents(cfg: Cfg) -> list[str]:
 def lint_outline(cfg: Cfg) -> list[str]:
     """The same E-rule the records zones use, so a stale outline fails `genome lint` and
     `genome close` by the code a reader already knows, not a new one."""
-    return [f"E104 {s.rsplit(' (', 1)[0]}: zone `{OUTLINE_ZONE}` is stale — `genome outline`"
-            for s in outline_stale(cfg)]
+    out = []
+    for s in outline_stale(cfg):
+        head = s.rsplit(" (", 1)[0]
+        zone = head.rsplit("#", 1)[-1]
+        out.append(f"E104 {head}: zone `{zone}` is stale — `genome outline`")
+    return out
+
+
+def lint_orphan_zones(cfg: Cfg) -> list[str]:
+    """W509 goes the other direction from the stale-zone checks: a zone in a generated file
+    that NO live emitter writes. Every check above iterates the declared views, so it is
+    structurally blind to a zone whose view was deleted - which is exactly the hole that let
+    an empty table sit in a generated doc after the audit told the repo to remove the view.
+    `genome emit` drops what it can prove derived; a hand-edited orphan is reported, never
+    deleted."""
+    return [f"W509 {z} is a generated zone no declared view writes — `genome emit` drops it (never hand-delete it)"
+            for z in orphan_zones(cfg)]
 
 
 CHECKS = {"core": lint_core, "records": lint_records, "research": lint_research, "ops": lint_ops,
@@ -1652,6 +1675,7 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         # `[extensions]` is presence-gated like `learn`: the section declares the
         # seam, GENOME_ALLOW_EXTENSIONS=1 decides whether repo-local code runs.
         out += lint_extensions(cfg)
+        out += lint_orphan_zones(cfg)
     return out
 
 

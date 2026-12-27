@@ -225,11 +225,11 @@ commit stays deliberate and uses named paths. It exits 2 on any of:
 |---|---|
 | core | `init [--surface N]` `modules` `lint [--only M] [--code C…] [--all]` `remediate [--json]` `seed [--reviewed]` `doctor` `emit` `wake [--write\|--full\|--compact]` `ask` `context [--path F\|[:A-B]] [--budget B] [--for N] [--index]` `close` `--version` `handoff [--write]` `status <id> <state> --evidence p` `plan` `audit` `archive [--section H] [--generation G] [--by owner]` `log "<entry>"` `q add\|rule\|apply\|withdraw\|list` `state migrate` `repo-id` |
 | records | `rec recon <kw…>` `rec new ad\|rg "<title>" --recon T --orthogonal "<why>"` `rec amend ID --title --reason --body` `rec supersede ID --by ID` `rec merge IDs --into ID` `rec retire ID` `rec list [--all]` `rec show ID` `rec emit` |
-| research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` |
+| research | `figure <value>` `quarantine <fig…> --why` `hyp add\|verdict\|list` `prereg freeze <spec>\|check` `falsify <id>` |
 | ops | `secrets` (plus the ops lint gates) |
 | integrity | (no commands: it adds the app/docs/dir lint checks under `--only integrity`) |
 | agents | `wf new\|add\|list` `claim` `done` `unclaim` `claim-register` `label` `post` `feed` |
-| kinds | `kinds` (the declared kinds and their counts) `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
+| kinds | `kinds` (the declared kinds and their counts) `overview` (derived per-section digest) `new <kind> [--link rel=ID] \| --batch F` `move <id,…> <state>` `set` `link`/`unlink` `show <id,…>` `find <kind> --where` `view <name>` `impact <id> [--to S]` (preview a cascade) (all with `--json` where useful) |
 | blueprints | `init --blueprint N` `blueprint list\|show N\|[--playbook]\|new N\|[--from B]\|check [N]` |
 | index, graph | `index [--rebuild]` `ask --index` `graph neighbors\|path\|hubs\|cycles\|bridges\|gaps` `graph install\|update\|check-update\|status\|rollup` `place "<text>"` `atlas [--path P] [--depth N]` |
 | runtime (opt-in) | `guard --json [--enforce]` `guard install --host H [--apply]` `mcp` (11 read-only tools) `serve` `hooks install [--apply]` |

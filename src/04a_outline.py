@@ -16,6 +16,7 @@
 # something that had read a directory listing. Read the manifest, never the name.
 
 OUTLINE_ZONE = "stack"
+GATE_ZONE = "gate"
 OUTLINE_MANIFESTS = (("Cargo.toml", "rust"), ("pyproject.toml", "python"),
                      ("package.json", "javascript"), ("go.mod", "go"))
 # Never a source tree: build output, vendored code, data. A count that includes
@@ -241,6 +242,65 @@ def outline_body(cfg: Cfg) -> str:
     return "\n".join(L) + "\n"
 
 
+def gate_body(cfg: Cfg) -> str:
+    """The generated gate block: `genome lint` first, then every emitter genome.toml declares.
+
+    WHY (toe G2, T90). A hand-written gate block printed `./scripts/genome lint` and nothing
+    else, while `core.emitters` ran three commands. Nothing compared them, so a fresh agent
+    following AGENTS.md ran one of four gates and believed it had run the suite. The block is
+    generated for the same reason the `stack` zone is: a second place to state a fact is a
+    second place for it to be wrong. `genome outline` rewrites it and E104 fails lint when it
+    drifts.
+
+    WHAT IS SHOWN, and what is not. `genome lint` is listed first because it is the gate the
+    file declares, and then each emitter in the order genome.toml declares it. A comment in
+    genome.toml after the closing bracket is prose and is not carried here - if the reason an
+    emitter exists matters, it belongs beside the emitter in genome.toml, where a reader edits it.
+
+    WHY THE FENCE IS INDENTED FOUR SPACES. The zone is appended to AGENTS.md, which may already
+    hold an open fenced block (the `stack` zone contains one). An unindented ``` inside that
+    block closes it, and everything after it renders as prose - including this zone's end
+    marker, which then reads as nested inside the outer zone and fails the parser's start/end
+    matching. Indented four spaces, the fence stays inside any outer block and still renders as
+    a code block on its own.
+    """
+    toml = cfg.root / "genome.toml"
+    emitters: list[str] = []
+    if toml.is_file():
+        m = re.search(r"emitters\s*=\s*\[(.*?)\]", toml.read_text(encoding="utf-8"), re.S)
+        if m:
+            emitters = re.findall(r'"([^"]+)"', m.group(1))
+    lines = ["# The gate. The lint first, then every emitter genome.toml declares.", "", "    ```"]
+    lines.append("    ./scripts/genome lint")
+    for e in emitters:
+        cmd = e if e.startswith("python3") else f"python3 {e}"
+        lines.append(f"    {cmd}")
+    lines.append("    ```")
+    if not emitters:
+        lines.append("")
+        lines.append("    _No emitters declared in genome.toml. `genome lint` is the whole gate._")
+    else:
+        lines.append("")
+        lines.append(
+            f"    _{len(emitters)} emitter(s) run after the lint. This block is generated from "
+            f"`genome.toml` by `genome outline`; edit the emitters there, not here._")
+    return "\n".join(lines) + "\n"
+
+
+def gate_zone_on(cfg: Cfg, target: str) -> bool:
+    """Whether `genome outline` writes the `gate` zone into `target` — OPT-IN only.
+
+    The zone appears when the KB opts in (`[outline] gate_zone = true` in genome.toml) or when
+    the target file already carries a `genome:zone gate` marker (a repo that has the zone keeps
+    it fresh; a repo that never had one does not grow it). Without this gate every existing
+    AGENTS.md would gain a generated block on the next `genome outline` — drift by surprise.
+    """
+    if cfg.get("outline", "gate_zone"):
+        return True
+    p = cfg.root / target
+    return p.is_file() and GATE_ZONE in zones(read(p))
+
+
 def outline_targets(cfg: Cfg) -> list[str]:
     return [cfg.paths["agents"]]
 
@@ -248,10 +308,13 @@ def outline_targets(cfg: Cfg) -> list[str]:
 def emit_outline(cfg: Cfg) -> list[str]:
     changed = []
     for t in outline_targets(cfg):
-        if not (cfg.root / t).is_file():
+        p = cfg.root / t
+        if not p.is_file():
             continue  # `genome init` writes it; a KB without one has nowhere to put the zone
-        if write_zone(cfg.root / t, OUTLINE_ZONE, outline_body(cfg)):
+        if write_zone(p, OUTLINE_ZONE, outline_body(cfg)):
             changed.append(f"{t}#{OUTLINE_ZONE}")
+        if gate_zone_on(cfg, t) and write_zone(p, GATE_ZONE, gate_body(cfg)):
+            changed.append(f"{t}#{GATE_ZONE}")
     return changed
 
 
@@ -268,16 +331,19 @@ def outline_stale(cfg: Cfg) -> list[str]:
         p = cfg.root / t
         if not p.is_file():
             continue
-        body = outline_body(cfg)
-        got = zones(read(p)).get(OUTLINE_ZONE)
-        if got is None or got[1] != body:
-            out.append(f"{t}#{OUTLINE_ZONE}" + ("" if got is None else " (hand-edited or the tree moved)"))
+        checks = [(OUTLINE_ZONE, outline_body(cfg))]
+        if gate_zone_on(cfg, t):
+            checks.append((GATE_ZONE, gate_body(cfg)))
+        for name, body in checks:
+            got = zones(read(p)).get(name)
+            if got is None or got[1] != body:
+                out.append(f"{t}#{name}" + ("" if got is None else " (hand-edited or the tree moved)"))
     return out
 
 
 def cmd_outline(args) -> None:
     ch = emit_outline(find_cfg())
-    print(f"outline: {', '.join(ch)}" if ch else f"outline: {OUTLINE_ZONE} already current")
+    print(f"outline: {', '.join(ch)}" if ch else "outline zones already current")
 
 
 def cmd_outline_check(args) -> None:
@@ -285,4 +351,4 @@ def cmd_outline_check(args) -> None:
     if bad:
         print(f"outline: STALE — {', '.join(bad)}  (run `genome outline`)")
         raise SystemExit(ERR)
-    print(f"outline: {OUTLINE_ZONE} current")
+    print("outline zones current")
