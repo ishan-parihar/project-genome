@@ -786,7 +786,7 @@ def lint_layout_topology(cfg: Cfg) -> list[str]:
     # E035 — graphify output tracked in git (is_git only).
     if is_git(cfg):
         bad = set()
-        for f in tracked(cfg):
+        for f in tracked_committed(cfg):
             top = f.split("/", 1)[0]
             if top == "graphify-out" or top.startswith(".graphify"):
                 bad.add(top)

@@ -167,11 +167,17 @@ def main() -> None:
     s.add_argument("id"); s.add_argument("--set", action="append", metavar="FIELD=VALUE"); s.add_argument("--agent")
     s = add("link", cmd_link, "add a typed relation: link <a> <relation> <b>")
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
+    s.add_argument("--replace", action="store_true",
+                   help="re-point a saturated relation: the old target is unlinked in the same guarded step "
+                        "(a claim whose `cites` was wrong can then be corrected from the CLI, not by hand)")
     s = add("unlink", lambda a: cmd_link(a, True), "remove a typed relation")
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
     s = add("show", cmd_show, "entities: fields, relations both ways, recent history (show A,B,C reads several in one call)")
     s.add_argument("id")
     add("kinds", cmd_kinds, "the declared kinds and their record counts, from the tool's own loader")
+    s = add("overview", cmd_overview,
+            "a derived digest of every record: one line each, grouped by section (nothing committed)")
+    s.add_argument("--json", action="store_true")
     s = add("find", cmd_find, "entities of a kind: find <kind> [--state S] [--where 'field op value']")
     s.add_argument("kind"); s.add_argument("--state"); s.add_argument("--where", action="append")
     s.add_argument("--limit", type=int, default=50)
@@ -186,6 +192,7 @@ def main() -> None:
     s.add_argument("--across", metavar="REL|FIELD", help="namespace nodes by a relation's target or a field; keep only what crosses namespaces")
     s.add_argument("--max-degree", type=int, default=0, metavar="N", help="gaps: drop via-nodes whose degree exceeds N (hub suppression)")
     s.add_argument("--signed", action="store_true", help="gaps: drop a via-node whose two claim polarities oppose (inhibitor vs activator)")
+    s.add_argument("--exclude-ontology", action="store_true", help="gaps: drop taxonomy-only nodes (concepts whose only claim edges are is_a/part_of) as via-nodes")
     s = add("blueprint", cmd_blueprint, "blueprints: list | show NAME | new NAME [--from BASE] | check [NAME|FILE]")
     s.add_argument("bp_cmd", choices=["list", "show", "new", "check"]); s.add_argument("name", nargs="?")
     s.add_argument("--from", dest="base", metavar="BASE", help="new: extend this blueprint")
@@ -421,6 +428,8 @@ def main() -> None:
     s.add_argument("pr_cmd", choices=["freeze", "check"]); s.add_argument("spec", nargs="?")
     s.add_argument("--reason"); s.add_argument("--note")
     s.add_argument("--at", help="freeze the spec as committed at this ref (backfilling a pre-registration)")
+    s = add("falsify", cmd_falsify, "build a step-9b disconfirmation query from a hypothesis's bridges and run it")
+    s.add_argument("id")
     add("secrets", cmd_secrets, "scan staged+unstaged diffs for configured secret values")
 
     s = add("installs", cmd_installs, "the machine's genome installs: list | verify | register | unregister | scan | relocate | upgrade")

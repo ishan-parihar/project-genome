@@ -84,7 +84,17 @@ HEAVY_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "target", 
 
 
 def tracked(cfg: Cfg) -> list[str]:
-    out = sh(cfg.root, "git", "ls-files").splitlines()
+    """Files the repo holds, committed or not.
+
+    `-co --exclude-standard` rather than plain `ls-files`: a file that exists on disk but is not
+    yet committed is exactly the case an ownership-map check is for - a new root doc or a new
+    review round is new WORK, and the first version of E310 could not see either because
+    `git ls-files` omits untracked paths. Measured while mutation-testing the round-directory
+    rule: an untracked `research/audits/context-pack-TEST-MUT/` produced no E310, and the cause
+    was here, not in the rule. `-co` is the pattern `lint_root_placement` already uses for the
+    same reason.
+    """
+    out = sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard").splitlines()
     if out:
         return [f for f in out if os.path.lexists(cfg.root / f)]  # moved-but-uncommitted files are gone
     if is_git(cfg):
@@ -94,6 +104,20 @@ def tracked(cfg: Cfg) -> list[str]:
         dirs[:] = [d for d in dirs if d not in HEAVY_DIRS]
         found += [cfg.rel(Path(dirpath) / f) for f in files]
     return found
+
+
+def tracked_committed(cfg: Cfg) -> list[str]:
+    """Files actually committed to the index — the set a "tracked in git" lint code may flag.
+
+    `tracked()` deliberately includes uncommitted worktree files; checks like E035/E316/E317/E318
+    assert a file is IN git, so an untracked `graphify-out/` or `.pyc` on disk is not yet a defect.
+    With no git repo at all there is no index to be outside of, so — like `tracked()` — the tree
+    walk stands in and every on-disk file counts.
+    """
+    if not is_git(cfg):
+        return tracked(cfg)
+    return [f for f in sh(cfg.root, "git", "ls-files", "-c", "--exclude-standard").splitlines()
+            if os.path.lexists(cfg.root / f)]
 
 
 def is_git(cfg: Cfg) -> bool:
@@ -113,6 +137,10 @@ def pointer_exists(cfg: Cfg, t: str, files: list[str]) -> bool:
     tail = "/" + t.rstrip("/")
     if any(("/" + f).endswith(tail) or (tail + "/") in ("/" + f) for f in files):
         return True
+    if "/" in t:  # the file was moved: its old full path resolves when one live file carries that name (archived copies never do)
+        leaf = t.rsplit("/", 1)[-1]
+        if sum(1 for f in files if f.rsplit("/", 1)[-1] == leaf) == 1:
+            return True
     first = "/" + t.split("/")[0] + "/"  # untracked artefact under a tracked dir (e.g. scratch/…)
     bases = {("/" + f)[:("/" + f).find(first)] for f in files if first in "/" + f}
     return any((cfg.root / b.lstrip("/") / t).exists() for b in bases)
