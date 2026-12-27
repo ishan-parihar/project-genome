@@ -61,7 +61,7 @@ except ImportError:  # Windows: Guarded falls back to an exclusive-create lock f
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state", "guard", "hooks", "layout"}  # commands with a --json form
+            "repo-id", "state", "guard", "hooks", "layout", "kinds"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
            "objective", "dept",   # objective/dept are schema_version=3 opt-ins; no profile enables them
            "guard", "daemon",      # guard/daemon are Wave-3 opt-ins (PreToolUse pipeline, mcp/serve/hooks); no profile enables them
@@ -188,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.26-2"
+VERSION = "2026.12.27-1"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -1941,6 +1941,8 @@ def tracked(cfg: Cfg) -> list[str]:
     out = sh(cfg.root, "git", "ls-files").splitlines()
     if out:
         return [f for f in out if os.path.lexists(cfg.root / f)]  # moved-but-uncommitted files are gone
+    if is_git(cfg):
+        return []  # a repo with a zero-commit index tracks NOTHING — do not walk the tree
     found = []  # not a git repo: walk the tree, pruning dependency and build directories
     for dirpath, dirs, files in os.walk(cfg.root):
         dirs[:] = [d for d in dirs if d not in HEAVY_DIRS]
@@ -6510,6 +6512,8 @@ def agents_note(root: Path) -> str | None:
     """AGENTS.md is the hand-written contract — init keeps an existing one, never rewrites it. When
     that file predates the agents module, the worktrunk loop never landed in it and nothing else in
     the repo carries the protocol; say so instead of writing into the file."""
+    if shutil.which("wt") is None and not (root / ".config" / "wt.toml").exists():
+        return None  # no worktree loop on this machine and none was ever wired: nothing to adopt
     p = root / "AGENTS.md"
     if p.exists() and "Parallel agents — worktrees" not in p.read_text():
         return ("note: AGENTS.md predates the worktrunk loop — add the 'Parallel agents — worktrees' "
@@ -6556,6 +6560,13 @@ def cmd_init(args) -> None:
         if chain:
             bp_preflight(cfg, chain)
         made = scaffold_roles(cfg) + ignore_runtime(root)
+        if "outline" in cfg.modules:
+            om = root / "docs" / "OUTLINE.md"
+            if not om.exists():
+                om.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(om, OUTLINE_TPL)
+                made.append("docs/OUTLINE.md")
+            made += emit_outline(cfg)
         if "agents" in cfg.modules:
             made += wt_hooks(root)
             note = agents_note(root)
@@ -14947,6 +14958,37 @@ def cmd_find(args) -> None:
     print(f"{len(hits)} {args.kind}")
 
 
+def cmd_kinds(args) -> None:
+    """The declared kinds and their record counts, from the tool's own loader.
+
+    Ported upstream 2026-12 from toe's vendored patch (G10). kind_specs() is the
+    loader: blueprints deep-merge in name order, genome.toml merges last and wins —
+    printing its keys means prose counts and tool counts cannot diverge. Counts come
+    from load_entities (NOT toe's count_kind file-count): a jsonl kind is ONE file
+    holding N records, and geroscience's ray_node is exactly that case."""
+    cfg = find_cfg()
+    specs = kind_specs(cfg)
+    if args.json:
+        ents, _ = load_entities(cfg)
+        jprint([{"kind": k, "records": sum(1 for e in ents.values() if e["kind"] == k),
+                 "id": specs[k].get("id", "")} for k in sorted(specs)])
+        return
+    if not specs:
+        print("no kinds declared (declare one under [kinds.<name>] in genome.toml)")
+        return
+    ents, _ = load_entities(cfg)
+    counts = {}
+    for e in ents.values():
+        counts[e["kind"]] = counts.get(e["kind"], 0) + 1
+    width = max(len(k) for k in specs)
+    total = 0
+    for k in sorted(specs):
+        n = counts.get(k, 0)
+        total += n
+        print(f"{k:<{width}}  {n:>5}  {specs[k].get('id', '')}")
+    print(f"{len(specs)} kinds, {total} records")
+
+
 def view_hits(cfg: Cfg, v: dict) -> list[dict]:
     hits = find_entities(cfg, v.get("kind"), v.get("where", []), v.get("state"))
     sort = v.get("sort", "id")
@@ -18468,6 +18510,9 @@ _LAYOUT_BASE_FILE_GLOBS = (
     ".mailmap", ".git-blame-ignore-revs", "LICENSE*", "LICENCE*", "COPYING*",
     "NOTICE*", "AUTHORS*", "CREDITS*", "PATENTS*", "TODO", "CHANGELOG",
     "HISTORY", "NEWS", "README", "INSTALL",
+    # kernel runtime litter: Guarded's sidecar locks and atomic-write temps are
+    # never project truth, same class as .gitignore itself
+    "*.genome-lock", "*.genome-tmp",
 )
 _LAYOUT_DOC_EXTS = {".md", ".markdown", ".txt", ".rst", ".adoc", ".org",
                     ".csv", ".tsv"}
@@ -20837,6 +20882,7 @@ def main() -> None:
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
     s = add("show", cmd_show, "entities: fields, relations both ways, recent history (show A,B,C reads several in one call)")
     s.add_argument("id")
+    add("kinds", cmd_kinds, "the declared kinds and their record counts, from the tool's own loader")
     s = add("find", cmd_find, "entities of a kind: find <kind> [--state S] [--where 'field op value']")
     s.add_argument("kind"); s.add_argument("--state"); s.add_argument("--where", action="append")
     s.add_argument("--limit", type=int, default=50)

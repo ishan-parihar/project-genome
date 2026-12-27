@@ -58,6 +58,7 @@ belongs_to = { to = "emotion", max = 1 }
 | `genome link <a> <relation> <b>[,<b>…]` / `unlink` | typed edge(s); target kind, `max`, `min`, `required_in` and taint enforced. In `new --link`, repeat the flag per relation (`--link a=X --link b=Y`); commas separate targets of one relation only |
 | `genome show <id>[,<id>…] [--json]` | fields, body, edges in both directions, the last History lines |
 | `genome find <kind> [--state S] [--where 'field op value' …] [--limit N] [--json]` | ops `= != < > <= >= ~` |
+| `genome kinds [--json]` | the declared kinds with their record counts and id templates, counted by the tool's own loader (`load_entities`, so a `jsonl` kind counts its records, not its one file) |
 | `genome view <name>` | a saved query as a table: `[views.<name>] kind, where, columns, sort, limit, group_count, into = "doc.md#zone", wake = true` |
 
 A view with `wake = true` is listed in `wake` under QUEUE (5 rows each; empty ones collapse into one line).

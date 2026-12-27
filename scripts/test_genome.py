@@ -265,10 +265,16 @@ def coordination_fallback(root: Path) -> None:
 
 @case
 def init_agents_note(root: Path) -> None:
-    """a pre-existing AGENTS.md is kept — init says the worktrunk loop never landed instead of writing it"""
+    """a pre-existing AGENTS.md is kept — init says the worktrunk loop never landed instead of writing it.
+    The note is gated on a worktree loop actually existing: `wt` on PATH or a wired `.config/wt.toml`."""
     new_repo(root)
     (root / "AGENTS.md").write_text("# my repo — my own contract\n")
-    out = run(root, "init", "--profile", "team").stdout
+    if shutil.which("wt") is None:
+        out = run(root, "init", "--profile", "team").stdout
+        assert "worktrunk" not in out, out   # no loop on this machine and none was ever wired: nothing to adopt
+    (root / ".config").mkdir(exist_ok=True)
+    (root / ".config" / "wt.toml").write_text("# wired\n")
+    out = run(root, "init", "--profile", "team").stdout   # adoption path: genome.toml kept
     assert "predates the worktrunk loop" in out, out
     assert "Parallel agents — worktrees" not in (root / "AGENTS.md").read_text()
 
@@ -5594,6 +5600,85 @@ def archive_flat_dedup(root: Path) -> None:
     r = run(root, "archive", "docs/three/dup.md", "--reason", "old", ok=False)
     assert r.returncode != 0 and "archive already holds" in (r.stdout + r.stderr), (r.stdout, r.stderr)
     assert (root / "docs/three/dup.md").read_text() == "# dup\n\nDIFFERENT\n"
+
+
+@case
+def kinds_verb(root: Path) -> None:
+    """`genome kinds`: the declared kinds and their record counts, read through the same
+    loader every other verb uses — a jsonl kind counts records, not its one file."""
+    new_repo(root)
+    run(root, "init")
+    assert "no kinds declared" in run(root, "kinds").stdout
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[kinds.cell]
+path = "cells"
+id = "CL-{n:03}"
+fields = { note = "text" }
+[kinds.log]
+path = "logs/events.jsonl"
+store = "jsonl"
+id = "EV-{n:04}"
+fields = { what = "text" }
+''')
+    run(root, "new", "cell", "--title", "a")
+    run(root, "new", "cell", "--title", "b")
+    run(root, "new", "log", "--title", "first")
+    run(root, "new", "log", "--title", "second")
+    run(root, "new", "log", "--title", "third")
+    out = run(root, "kinds").stdout
+    assert "cell" in out and "CL-{n:03}" in out, out
+    assert "log" in out and "EV-{n:04}" in out, out
+    assert "2 kinds, 5 records" in out, out          # 2 dir entities + 3 jsonl records in ONE file
+    j = json.loads(run(root, "kinds", "--json").stdout)
+    assert {d["kind"]: d["records"] for d in j} == {"cell": 2, "log": 3}, j
+    assert all(d["id"] for d in j), j
+
+
+@case
+def e318_zero_commit(root: Path) -> None:
+    """E318 on a git repo with ZERO commits: `git ls-files` is legitimately empty, and the
+    index tracks nothing — walking the tree instead reported every litter file as tracked."""
+    new_repo(root)
+    run(root, "init")
+    (root / "scratch.genome-lock").write_text("litter\n")   # untracked runtime state on disk
+    out = run(root, "lint", "--code", "E318", ok=False).stdout
+    assert "E318" not in out, out
+    git(root, "add", "-A"); git(root, "commit", "-qm", "init")
+    out = run(root, "lint", "--code", "E318", ok=False).stdout
+    assert "E318" not in out, out   # *.genome-lock is gitignored: still untracked, still clean
+
+
+@case
+def init_adoption_outline(root: Path) -> None:
+    """Adoption-path `genome init` (genome.toml already present) fills the same outline gap
+    fresh init does: docs/OUTLINE.md exists and the stack zone points at a real file."""
+    new_repo(root)
+    run(root, "init", "--modules", "core,outline")
+    om = root / "docs" / "OUTLINE.md"
+    assert om.is_file() and "# Outline" in om.read_text()
+    om.unlink()                          # the adopted repo lost its prose half
+    run(root, "init")                    # adoption: genome.toml kept, gaps filled
+    assert om.is_file() and "# Outline" in om.read_text()
+    out = run(root, "lint", "--code", "E001", "--all", ok=False).stdout
+    assert "OUTLINE.md" not in out, out
+
+
+@case
+def layout_lock_glob(root: Path) -> None:
+    """[layout] E031: the kernel's own *.genome-lock / *.genome-tmp litter is legal at the
+    root; an undeclared root file of any other shape still flags."""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + "\n[layout]\nenabled = true\n")
+    (root / "TODO.md.genome-lock").write_text("litter\n")
+    (root / "data.genome-tmp").write_text("litter\n")
+    out = run(root, "lint", "--code", "E031", "--all", ok=False).stdout
+    assert "genome-lock" not in out and "genome-tmp" not in out, out
+    (root / "stray.lock").write_text("x\n")
+    out = run(root, "lint", "--code", "E031", "--all", ok=False).stdout
+    assert "E031 stray.lock" in out, out
+    if shutil.which("wt") is None:
+        # no worktree loop on this machine and none was ever wired: init says nothing about it
+        assert "worktrunk" not in run(root, "init").stdout
 
 
 if __name__ == "__main__":

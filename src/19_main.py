@@ -98,6 +98,7 @@ def main() -> None:
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
     s = add("show", cmd_show, "entities: fields, relations both ways, recent history (show A,B,C reads several in one call)")
     s.add_argument("id")
+    add("kinds", cmd_kinds, "the declared kinds and their record counts, from the tool's own loader")
     s = add("find", cmd_find, "entities of a kind: find <kind> [--state S] [--where 'field op value']")
     s.add_argument("kind"); s.add_argument("--state"); s.add_argument("--where", action="append")
     s.add_argument("--limit", type=int, default=50)

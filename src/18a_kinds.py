@@ -1005,6 +1005,37 @@ def cmd_find(args) -> None:
     print(f"{len(hits)} {args.kind}")
 
 
+def cmd_kinds(args) -> None:
+    """The declared kinds and their record counts, from the tool's own loader.
+
+    Ported upstream 2026-12 from toe's vendored patch (G10). kind_specs() is the
+    loader: blueprints deep-merge in name order, genome.toml merges last and wins —
+    printing its keys means prose counts and tool counts cannot diverge. Counts come
+    from load_entities (NOT toe's count_kind file-count): a jsonl kind is ONE file
+    holding N records, and geroscience's ray_node is exactly that case."""
+    cfg = find_cfg()
+    specs = kind_specs(cfg)
+    if args.json:
+        ents, _ = load_entities(cfg)
+        jprint([{"kind": k, "records": sum(1 for e in ents.values() if e["kind"] == k),
+                 "id": specs[k].get("id", "")} for k in sorted(specs)])
+        return
+    if not specs:
+        print("no kinds declared (declare one under [kinds.<name>] in genome.toml)")
+        return
+    ents, _ = load_entities(cfg)
+    counts = {}
+    for e in ents.values():
+        counts[e["kind"]] = counts.get(e["kind"], 0) + 1
+    width = max(len(k) for k in specs)
+    total = 0
+    for k in sorted(specs):
+        n = counts.get(k, 0)
+        total += n
+        print(f"{k:<{width}}  {n:>5}  {specs[k].get('id', '')}")
+    print(f"{len(specs)} kinds, {total} records")
+
+
 def view_hits(cfg: Cfg, v: dict) -> list[dict]:
     hits = find_entities(cfg, v.get("kind"), v.get("where", []), v.get("state"))
     sort = v.get("sort", "id")
