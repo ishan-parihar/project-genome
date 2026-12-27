@@ -94,13 +94,15 @@ and `sort` the view on it. In a batch a loop closes with forward references (`"l
 `"@1"` on line 2). `genome init --blueprint my-kb` works in an empty repo; `--profile` is only for extra modules.
 
 Relation keys: `to` (`kind|kind` or `*`) · `inverse` (label) · `max` · `min` · `required_in` · `taint` · `graph` ·
-`symmetric` · `default`. Kind keys: `path id store mutability fields states initial transitions evidence_on evidence_ref human_only quarantine retired_states relations description key_fields`; anything else is E501. A blueprint can extend another's kind by redeclaring it in a
+`symmetric` · `default`. Kind keys: `path id store mutability fields states initial transitions evidence_on evidence_ref human_only quarantine retired_states relations description key_fields rules field_defaults`; anything else is E501. A blueprint can extend another's kind by redeclaring it in a
 later file (`extends = ["base"]`, then `[kinds.engram.relations]` with only the new relation): files in
-`genome/kinds/` deep-merge in name order and `genome.toml` merges last.
+`genome/kinds/` deep-merge in name order and `genome.toml` merges last. When two files in one chain declare the
+same kind, each top-level key resolves last-in-chain-wins (dicts like `fields`/`relations` merge per inner key);
+`check` and `preflight` print a note naming the winner for every colliding key.
 
 ## The check
 
-`genome blueprint check [name|file]` (no argument checks every built-in) validates the declaration and then drives
+`genome blueprint check [name|file] [--fast]` (no argument checks every built-in) validates the declaration and then drives
 the real CLI in a scratch genome, a mechanical eval that costs nothing to write:
 
 - the declaration: header keys, summary, playbook, modules, routes, kinds (E501), view kinds and paths, seed kinds;
@@ -110,6 +112,10 @@ the real CLI in a scratch genome, a mechanical eval that costs nothing to write:
 - every `taint` edge: the target goes bad after the pointer exists, lint flags the pointer, a new pointer is refused,
   quarantining clears it;
 - every view renders, `graph hubs`, `place`, `index`, `wake`, `close`.
+
+`--fast` runs everything except the per-state walk and the taint probes (steps 3–4): declaration, the clean init,
+one entity per kind and edge per relation, lint, and the views/graph/search/orientation tail. The PASS line reads
+`PASS name (fast): …`. Use it while iterating on a declaration; run the full check before trusting a blueprint.
 
 It prints `PASS name: counts; N CLI calls; wake B bytes` or `FAIL name: <the first step that broke>` and keeps the
 scratch genome for inspection. Exit 2 on failure. A defect you introduce on purpose (an unreachable state, a

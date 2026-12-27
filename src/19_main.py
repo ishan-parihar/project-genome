@@ -98,6 +98,7 @@ def main() -> None:
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
     s = add("show", cmd_show, "entities: fields, relations both ways, recent history (show A,B,C reads several in one call)")
     s.add_argument("id")
+    add("kinds", cmd_kinds, "the declared kinds and their record counts, from the tool's own loader")
     s = add("find", cmd_find, "entities of a kind: find <kind> [--state S] [--where 'field op value']")
     s.add_argument("kind"); s.add_argument("--state"); s.add_argument("--where", action="append")
     s.add_argument("--limit", type=int, default=50)
@@ -117,6 +118,7 @@ def main() -> None:
     s.add_argument("--from", dest="base", metavar="BASE", help="new: extend this blueprint")
     s.add_argument("--toml", action="store_true", help="show: the raw file"); s.add_argument("--playbook", action="store_true", help="show: the loop only")
     s.add_argument("--keep", action="store_true", help="check: keep the scratch genome")
+    s.add_argument("--fast", action="store_true", help="check: declaration + smoke only; skip the per-state walk and taint probes")
     s = add("place", cmd_place, "where does this text land: candidate kinds, nearest entities, proposed edges")
     # `text` is OPTIONAL because `--file` is a whole other question asked through the same
     # command: `genome place --file plan` has no prose to place, and requiring it would force

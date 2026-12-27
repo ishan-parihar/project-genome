@@ -97,6 +97,8 @@ def agents_note(root: Path) -> str | None:
     """AGENTS.md is the hand-written contract — init keeps an existing one, never rewrites it. When
     that file predates the agents module, the worktrunk loop never landed in it and nothing else in
     the repo carries the protocol; say so instead of writing into the file."""
+    if shutil.which("wt") is None and not (root / ".config" / "wt.toml").exists():
+        return None  # no worktree loop on this machine and none was ever wired: nothing to adopt
     p = root / "AGENTS.md"
     if p.exists() and "Parallel agents — worktrees" not in p.read_text():
         return ("note: AGENTS.md predates the worktrunk loop — add the 'Parallel agents — worktrees' "
@@ -143,6 +145,13 @@ def cmd_init(args) -> None:
         if chain:
             bp_preflight(cfg, chain)
         made = scaffold_roles(cfg) + ignore_runtime(root)
+        if "outline" in cfg.modules:
+            om = root / "docs" / "OUTLINE.md"
+            if not om.exists():
+                om.parent.mkdir(parents=True, exist_ok=True)
+                atomic_write(om, OUTLINE_TPL)
+                made.append("docs/OUTLINE.md")
+            made += emit_outline(cfg)
         if "agents" in cfg.modules:
             made += wt_hooks(root)
             note = agents_note(root)

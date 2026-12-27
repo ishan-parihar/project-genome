@@ -383,6 +383,9 @@ _LAYOUT_BASE_FILE_GLOBS = (
     ".mailmap", ".git-blame-ignore-revs", "LICENSE*", "LICENCE*", "COPYING*",
     "NOTICE*", "AUTHORS*", "CREDITS*", "PATENTS*", "TODO", "CHANGELOG",
     "HISTORY", "NEWS", "README", "INSTALL",
+    # kernel runtime litter: Guarded's sidecar locks and atomic-write temps are
+    # never project truth, same class as .gitignore itself
+    "*.genome-lock", "*.genome-tmp",
 )
 _LAYOUT_DOC_EXTS = {".md", ".markdown", ".txt", ".rst", ".adoc", ".org",
                     ".csv", ".tsv"}
