@@ -67,7 +67,9 @@ def emit_all(cfg: Cfg) -> list[str]:
         changed.append(cfg.rel(worklog_index(cfg)))
     changed += emit_ledger_tocs(cfg)
     changed += emit_outline(cfg) if "outline" in cfg.modules else []
-    return changed + (emit_views(cfg) if cfg.views else []) + emit_status(cfg)
+    # drop before write: a removed view's zone is removed, not left behind for a reader to trust
+    dropped = drop_orphan_zones(cfg)
+    return dropped + changed + (emit_views(cfg) if cfg.views else []) + emit_status(cfg)
 
 
 def cmd_emit(args) -> None:

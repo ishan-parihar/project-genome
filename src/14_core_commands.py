@@ -244,6 +244,20 @@ def cmd_handoff(args) -> None:
         print("\n".join(out))
 
 
+def q_rows(p: Path) -> tuple[list[str], list[list[str]]]:
+    """The question register — its header and rows — and only it (T88, 2026-11-23).
+
+    `rows(p)` returns every markdown table in the file. ASKS.md can hold two — the question
+    register and a triage table — so `genome q` printed triage rows as questions and, worse,
+    `genome q rule Q13` SUCCEEDED on a Q-id that exists only in the triage table and rewrote a
+    3-column row into a 6-column one, silently corrupting the table. Selecting by HEADER rather
+    than by position is what makes this survive a file whose tables reorder. Returns ([], [])
+    when no table matches, so callers fall back to the whole-file rows rather than going blind.
+    """
+    t = register_table(p, "id", "question", "ruling")
+    return t if t else ([], [])
+
+
 def cmd_q(args) -> None:
     """Operator questions and rulings: asked → ruled → applied to the owner."""
     cfg = find_cfg()
@@ -257,9 +271,22 @@ def cmd_q(args) -> None:
             append_row(p, [qid, today(), "open", text, "—", "—"], ASKS_TPL)
         print(f"{qid} open — ask the operator; `genome q rule {qid} \"<ruling>\" --applied <path>` records the answer")
     elif args.q_cmd in ("rule", "apply", "withdraw"):
+        qhead, qrs = q_rows(p)
+        width = len(qhead) or 6
         with Guarded(p):
-            r = list(find_row(p, args.id) or die(f"no ask `{args.id}`"))
-            r += ["—"] * (6 - len(r))
+            # Scoped to the question register, not the file (T88). `find_row` scans every table,
+            # so a Q-id appearing in a prose table was found and REWRITTEN. A ragged row is also
+            # refused outright rather than padded, because padding is what let the corrupted row
+            # through looking like a normal one.
+            r = next((list(x) for x in qrs if x and x[0] == args.id), None)
+            if r is None:
+                die(f"no ask `{args.id}` in the question register"
+                    + (" - it appears in a non-register table, which `genome q` does not edit"
+                       if any(x and x[0] == args.id for x in rows(p)) else ""))
+            if len(r) != width:
+                die(f"ask `{args.id}` has {len(r)} cells, the register has {width} - refusing to rule on "
+                    "a ragged row (a ruling would rewrite the row and lose the misalignment)")
+            r += ["—"] * (max(width, 6) - len(r))  # the ruling/applied cells are positions 4 and 5
             if args.q_cmd == "rule":
                 r[2], r[4] = "ruled", " ".join(args.text)
             if args.q_cmd == "withdraw":
@@ -278,7 +305,9 @@ def cmd_q(args) -> None:
             replace_row_cells(p, args.id, {2: r[2], 4: r[4], 5: r[5]})
         print(f"{args.id}: {r[2]}" + ("" if r[5] not in ("", "—") else " — not yet applied to an owner (genome q apply)"))
     else:
-        for r in rows(p):
+        _, qrs = q_rows(p)
+        listing = qrs if qrs else rows(p)
+        for r in listing:
             if not args.open or r[2] == "open" or (r[2] == "ruled" and r[5] in ("", "—")):
                 print(" | ".join(r))
 

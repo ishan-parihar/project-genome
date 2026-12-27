@@ -115,7 +115,10 @@ def cmd_wake(args) -> None:
         if pend:
             print("\n## OPERATOR")
             for r in pend:
-                print(f"- {r[0]} [{r[2]}{', unapplied' if r[2] == 'ruled' else ''}] {r[1]}: {r[3][:110]}")
+                q = r[3]
+                rel = cfg.paths.get("asks", "docs/kb/ASKS.md").split("#", 1)[0]
+                suffix = f" ... ({len(q)} chars; full text: {rel})" if len(q) > 110 else ""
+                print(f"- {r[0]} [{r[2]}{', unapplied' if r[2] == 'ruled' else ''}] {r[1]}: {q[:110]}{suffix}")
     if "research" in cfg.modules and cfg.has("hypotheses"):
         reg = Register(cfg, "hypotheses")
         live = [r for r in reg.rows if status_word(reg.get(r, "status")) in ("open", "testing")]

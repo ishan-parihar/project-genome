@@ -64,6 +64,48 @@ def rows(path: Path) -> list[list[str]]:
     return [r for _, rs in tables(path) for r in rs]
 
 
+def register_table(path: Path, *needles: str) -> tuple[list[str], list[list[str]]] | None:
+    """The one table in `path` whose header names all `needles`; (header, rows), or None.
+
+    WHY THIS EXISTS (T88, addendum 7, 2026-11-23). `rows()` returns "every markdown table in a
+    file", which was fine when a register file held one table. `docs/kb/ASKS.md` now holds two:
+    the question register (six columns) and a round-16 triage table (three). `genome q` used
+    `rows()`, so it printed the triage rows as questions and, worse, `genome q rule Q13`
+    SUCCEEDED - Q13 exists only in the triage table, so a ruling rewrote a 3-column triage row
+    into a 6-column question row, silently corrupting the table. Measured before the fix, and
+    mutation-tested after: the probe rule reproduced the corruption and restoring the file
+    cleared it.
+
+    Why a HEADER test rather than "the first table". A first-table parser is correct today and
+    wrong the next time a table is prepended - and the failure would be silent in exactly the
+    way the one being fixed was. A column-count check catches it in every order, because it is
+    a fact about the row rather than about the file's layout.
+    """
+    for head, rs in tables(path):
+        if head and all(any(n in c.lower() for c in head) for n in needles):
+            return head, rs
+    return None
+
+
+def ragged_rows(path: Path) -> list[str]:
+    """Rows whose cell count differs from their own table's header - a defect, not a parse gap.
+
+    A register file is a machine-readable surface: `next_id`, `find_row` and `replace_row` all
+    assume column positions, so a row with the wrong count is silently mis-parsed. `cells()`
+    cannot detect this, because it returns however many cells the line happens to hold. This
+    check is what would have refused the ASKS.md triage rows the moment they were pasted, and
+    it is the reason the fix here is a guard rather than only a narrower reader.
+    """
+    out = []
+    for head, rs in tables(path):
+        if not head:
+            continue
+        for n, r in enumerate(rs, 2):
+            if len(r) != len(head):
+                out.append(f"{path.name}:{n} has {len(r)} cells, its table header has {len(head)}")
+    return out
+
+
 def find_row(path: Path, rid: str) -> list[str] | None:
     return next((r for r in rows(path) if r and r[0] == rid), None)
 
@@ -123,13 +165,47 @@ def next_id(path: Path, prefix: str) -> str:
     return f"{prefix}{max(nums, default=0) + 1}"
 
 
-def append_row(path: Path, row: list[str], header: str) -> None:
-    """Add a row after the file's last table line (notes under the table stay under it)."""
+def append_row(path: Path, row: list[list[str]] | list[str], header: str) -> None:
+    """Add a row to the table whose header matches `header` (T88, 2026-11-23).
+
+    WHY THIS CHANGED. It used to insert after the file's LAST table line, which is correct only
+    while a file holds one table. `docs/kb/ASKS.md` gained a second one - the round-16 triage
+    table - and from then on `genome q add` appended each new question to the END OF THE TRIAGE
+    TABLE, which is exactly how Q13, Q14 and Q15 came to sit there with 6 and 9 cells against a
+    3-column header. That is the cause of the T88 defect, one function away from where its
+    symptom showed up: the reader was blamed for rows the writer put in the wrong place.
+
+    A row is now appended to the table it belongs to, found by header. When no table matches, it
+    falls back to the old behaviour (a new table, or the last line) so a fresh file still works.
+    """
+    one = [row] if row and isinstance(row[0], str) else row
     lines = read(path).splitlines() if path.exists() else header.splitlines()
-    last = max((i for i, ln in enumerate(lines) if ln.lstrip().startswith("|")), default=None)
-    if last is None:
-        last = len(lines) - 1
-    lines.insert(last + 1, fmt_row(row))
+    # The needle is the TEMPLATE's own first table header when the file does not exist yet (a
+    # fresh file has no table to match against), else the caller's `header` argument. Callers
+    # pass either a header line (`ASKS_TPL`) or a marker word (`"date"` for archive INDEX).
+    # Matching on the template's header row is what lets the same call work in both cases.
+    needle = next((ln.strip() for ln in header.splitlines() if ln.lstrip().startswith("|")), header)
+    want = [w for w in (c.strip().lower() for c in needle.strip("|").split("|")) if w]
+    target = None
+    if want:  # a blank header names no table: keep the legacy last-line placement
+        for i, ln in enumerate(lines):
+            if not ln.lstrip().startswith("|") or is_sep(ln):
+                continue
+            if i + 1 >= len(lines) or not is_sep(lines[i + 1]):
+                continue  # not a header
+            got = [c.strip().lower() for c in cells(ln)]
+            if all(w in got for w in want):
+                target = i + 1
+    if target is None:
+        last = max((i for i, ln in enumerate(lines) if ln.lstrip().startswith("|")), default=None)
+        target = last if last is not None else len(lines) - 1
+    else:
+        # Advance past the separator and every row already in that table.
+        while target + 1 < len(lines) and lines[target + 1].lstrip().startswith("|"):
+            target += 1
+    for r in one:
+        target += 1
+        lines.insert(target, fmt_row(r))
     atomic_write(path, "\n".join(lines) + "\n")
 
 

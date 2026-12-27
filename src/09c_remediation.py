@@ -169,6 +169,7 @@ REMEDIATION: dict[str, str] = {
     "E510": "G",   # an edge to a tainted target
     "E511": "G",   # a required relation is missing
     "W501": "G",   # a declared kind's schema is not wired
+    "W509": "R",   # a generated zone no declared view writes: `genome emit` drops it (a hand-written one is reported, never deleted)
     # T: the text does not exist yet — an agent can write the prediction or the test.
     "W511": "X",   # transitive taint: the hop order is a reviewed decision, never automatic
     "W512": "T",   # a hypothesis past `proposed` without a prediction or a test

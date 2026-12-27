@@ -188,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.27-2"
+VERSION = "2026.12.27-6"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -933,6 +933,48 @@ def rows(path: Path) -> list[list[str]]:
     return [r for _, rs in tables(path) for r in rs]
 
 
+def register_table(path: Path, *needles: str) -> tuple[list[str], list[list[str]]] | None:
+    """The one table in `path` whose header names all `needles`; (header, rows), or None.
+
+    WHY THIS EXISTS (T88, addendum 7, 2026-11-23). `rows()` returns "every markdown table in a
+    file", which was fine when a register file held one table. `docs/kb/ASKS.md` now holds two:
+    the question register (six columns) and a round-16 triage table (three). `genome q` used
+    `rows()`, so it printed the triage rows as questions and, worse, `genome q rule Q13`
+    SUCCEEDED - Q13 exists only in the triage table, so a ruling rewrote a 3-column triage row
+    into a 6-column question row, silently corrupting the table. Measured before the fix, and
+    mutation-tested after: the probe rule reproduced the corruption and restoring the file
+    cleared it.
+
+    Why a HEADER test rather than "the first table". A first-table parser is correct today and
+    wrong the next time a table is prepended - and the failure would be silent in exactly the
+    way the one being fixed was. A column-count check catches it in every order, because it is
+    a fact about the row rather than about the file's layout.
+    """
+    for head, rs in tables(path):
+        if head and all(any(n in c.lower() for c in head) for n in needles):
+            return head, rs
+    return None
+
+
+def ragged_rows(path: Path) -> list[str]:
+    """Rows whose cell count differs from their own table's header - a defect, not a parse gap.
+
+    A register file is a machine-readable surface: `next_id`, `find_row` and `replace_row` all
+    assume column positions, so a row with the wrong count is silently mis-parsed. `cells()`
+    cannot detect this, because it returns however many cells the line happens to hold. This
+    check is what would have refused the ASKS.md triage rows the moment they were pasted, and
+    it is the reason the fix here is a guard rather than only a narrower reader.
+    """
+    out = []
+    for head, rs in tables(path):
+        if not head:
+            continue
+        for n, r in enumerate(rs, 2):
+            if len(r) != len(head):
+                out.append(f"{path.name}:{n} has {len(r)} cells, its table header has {len(head)}")
+    return out
+
+
 def find_row(path: Path, rid: str) -> list[str] | None:
     return next((r for r in rows(path) if r and r[0] == rid), None)
 
@@ -992,13 +1034,47 @@ def next_id(path: Path, prefix: str) -> str:
     return f"{prefix}{max(nums, default=0) + 1}"
 
 
-def append_row(path: Path, row: list[str], header: str) -> None:
-    """Add a row after the file's last table line (notes under the table stay under it)."""
+def append_row(path: Path, row: list[list[str]] | list[str], header: str) -> None:
+    """Add a row to the table whose header matches `header` (T88, 2026-11-23).
+
+    WHY THIS CHANGED. It used to insert after the file's LAST table line, which is correct only
+    while a file holds one table. `docs/kb/ASKS.md` gained a second one - the round-16 triage
+    table - and from then on `genome q add` appended each new question to the END OF THE TRIAGE
+    TABLE, which is exactly how Q13, Q14 and Q15 came to sit there with 6 and 9 cells against a
+    3-column header. That is the cause of the T88 defect, one function away from where its
+    symptom showed up: the reader was blamed for rows the writer put in the wrong place.
+
+    A row is now appended to the table it belongs to, found by header. When no table matches, it
+    falls back to the old behaviour (a new table, or the last line) so a fresh file still works.
+    """
+    one = [row] if row and isinstance(row[0], str) else row
     lines = read(path).splitlines() if path.exists() else header.splitlines()
-    last = max((i for i, ln in enumerate(lines) if ln.lstrip().startswith("|")), default=None)
-    if last is None:
-        last = len(lines) - 1
-    lines.insert(last + 1, fmt_row(row))
+    # The needle is the TEMPLATE's own first table header when the file does not exist yet (a
+    # fresh file has no table to match against), else the caller's `header` argument. Callers
+    # pass either a header line (`ASKS_TPL`) or a marker word (`"date"` for archive INDEX).
+    # Matching on the template's header row is what lets the same call work in both cases.
+    needle = next((ln.strip() for ln in header.splitlines() if ln.lstrip().startswith("|")), header)
+    want = [w for w in (c.strip().lower() for c in needle.strip("|").split("|")) if w]
+    target = None
+    if want:  # a blank header names no table: keep the legacy last-line placement
+        for i, ln in enumerate(lines):
+            if not ln.lstrip().startswith("|") or is_sep(ln):
+                continue
+            if i + 1 >= len(lines) or not is_sep(lines[i + 1]):
+                continue  # not a header
+            got = [c.strip().lower() for c in cells(ln)]
+            if all(w in got for w in want):
+                target = i + 1
+    if target is None:
+        last = max((i for i, ln in enumerate(lines) if ln.lstrip().startswith("|")), default=None)
+        target = last if last is not None else len(lines) - 1
+    else:
+        # Advance past the separator and every row already in that table.
+        while target + 1 < len(lines) and lines[target + 1].lstrip().startswith("|"):
+            target += 1
+    for r in one:
+        target += 1
+        lines.insert(target, fmt_row(r))
     atomic_write(path, "\n".join(lines) + "\n")
 
 
@@ -1265,6 +1341,7 @@ def md_sections(text: str, top: str, maxlevel: int = 4) -> list[tuple[str, int, 
 # something that had read a directory listing. Read the manifest, never the name.
 
 OUTLINE_ZONE = "stack"
+GATE_ZONE = "gate"
 OUTLINE_MANIFESTS = (("Cargo.toml", "rust"), ("pyproject.toml", "python"),
                      ("package.json", "javascript"), ("go.mod", "go"))
 # Never a source tree: build output, vendored code, data. A count that includes
@@ -1490,6 +1567,65 @@ def outline_body(cfg: Cfg) -> str:
     return "\n".join(L) + "\n"
 
 
+def gate_body(cfg: Cfg) -> str:
+    """The generated gate block: `genome lint` first, then every emitter genome.toml declares.
+
+    WHY (toe G2, T90). A hand-written gate block printed `./scripts/genome lint` and nothing
+    else, while `core.emitters` ran three commands. Nothing compared them, so a fresh agent
+    following AGENTS.md ran one of four gates and believed it had run the suite. The block is
+    generated for the same reason the `stack` zone is: a second place to state a fact is a
+    second place for it to be wrong. `genome outline` rewrites it and E104 fails lint when it
+    drifts.
+
+    WHAT IS SHOWN, and what is not. `genome lint` is listed first because it is the gate the
+    file declares, and then each emitter in the order genome.toml declares it. A comment in
+    genome.toml after the closing bracket is prose and is not carried here - if the reason an
+    emitter exists matters, it belongs beside the emitter in genome.toml, where a reader edits it.
+
+    WHY THE FENCE IS INDENTED FOUR SPACES. The zone is appended to AGENTS.md, which may already
+    hold an open fenced block (the `stack` zone contains one). An unindented ``` inside that
+    block closes it, and everything after it renders as prose - including this zone's end
+    marker, which then reads as nested inside the outer zone and fails the parser's start/end
+    matching. Indented four spaces, the fence stays inside any outer block and still renders as
+    a code block on its own.
+    """
+    toml = cfg.root / "genome.toml"
+    emitters: list[str] = []
+    if toml.is_file():
+        m = re.search(r"emitters\s*=\s*\[(.*?)\]", toml.read_text(encoding="utf-8"), re.S)
+        if m:
+            emitters = re.findall(r'"([^"]+)"', m.group(1))
+    lines = ["# The gate. The lint first, then every emitter genome.toml declares.", "", "    ```"]
+    lines.append("    ./scripts/genome lint")
+    for e in emitters:
+        cmd = e if e.startswith("python3") else f"python3 {e}"
+        lines.append(f"    {cmd}")
+    lines.append("    ```")
+    if not emitters:
+        lines.append("")
+        lines.append("    _No emitters declared in genome.toml. `genome lint` is the whole gate._")
+    else:
+        lines.append("")
+        lines.append(
+            f"    _{len(emitters)} emitter(s) run after the lint. This block is generated from "
+            f"`genome.toml` by `genome outline`; edit the emitters there, not here._")
+    return "\n".join(lines) + "\n"
+
+
+def gate_zone_on(cfg: Cfg, target: str) -> bool:
+    """Whether `genome outline` writes the `gate` zone into `target` — OPT-IN only.
+
+    The zone appears when the KB opts in (`[outline] gate_zone = true` in genome.toml) or when
+    the target file already carries a `genome:zone gate` marker (a repo that has the zone keeps
+    it fresh; a repo that never had one does not grow it). Without this gate every existing
+    AGENTS.md would gain a generated block on the next `genome outline` — drift by surprise.
+    """
+    if cfg.get("outline", "gate_zone"):
+        return True
+    p = cfg.root / target
+    return p.is_file() and GATE_ZONE in zones(read(p))
+
+
 def outline_targets(cfg: Cfg) -> list[str]:
     return [cfg.paths["agents"]]
 
@@ -1497,10 +1633,13 @@ def outline_targets(cfg: Cfg) -> list[str]:
 def emit_outline(cfg: Cfg) -> list[str]:
     changed = []
     for t in outline_targets(cfg):
-        if not (cfg.root / t).is_file():
+        p = cfg.root / t
+        if not p.is_file():
             continue  # `genome init` writes it; a KB without one has nowhere to put the zone
-        if write_zone(cfg.root / t, OUTLINE_ZONE, outline_body(cfg)):
+        if write_zone(p, OUTLINE_ZONE, outline_body(cfg)):
             changed.append(f"{t}#{OUTLINE_ZONE}")
+        if gate_zone_on(cfg, t) and write_zone(p, GATE_ZONE, gate_body(cfg)):
+            changed.append(f"{t}#{GATE_ZONE}")
     return changed
 
 
@@ -1517,16 +1656,19 @@ def outline_stale(cfg: Cfg) -> list[str]:
         p = cfg.root / t
         if not p.is_file():
             continue
-        body = outline_body(cfg)
-        got = zones(read(p)).get(OUTLINE_ZONE)
-        if got is None or got[1] != body:
-            out.append(f"{t}#{OUTLINE_ZONE}" + ("" if got is None else " (hand-edited or the tree moved)"))
+        checks = [(OUTLINE_ZONE, outline_body(cfg))]
+        if gate_zone_on(cfg, t):
+            checks.append((GATE_ZONE, gate_body(cfg)))
+        for name, body in checks:
+            got = zones(read(p)).get(name)
+            if got is None or got[1] != body:
+                out.append(f"{t}#{name}" + ("" if got is None else " (hand-edited or the tree moved)"))
     return out
 
 
 def cmd_outline(args) -> None:
     ch = emit_outline(find_cfg())
-    print(f"outline: {', '.join(ch)}" if ch else f"outline: {OUTLINE_ZONE} already current")
+    print(f"outline: {', '.join(ch)}" if ch else "outline zones already current")
 
 
 def cmd_outline_check(args) -> None:
@@ -1534,7 +1676,7 @@ def cmd_outline_check(args) -> None:
     if bad:
         print(f"outline: STALE — {', '.join(bad)}  (run `genome outline`)")
         raise SystemExit(ERR)
-    print(f"outline: {OUTLINE_ZONE} current")
+    print("outline zones current")
 # ---------------------------------------------------------------- declarative governance
 # Ported from pioneer-qf's genome_lib fork (2026-12-05, operator ruling: port hooks+rules
 # to the kernel before the fork retires). Four mechanisms, all SILENT WHEN UNDECLARED so
@@ -1938,7 +2080,17 @@ HEAVY_DIRS = {".git", "node_modules", ".venv", "venv", "__pycache__", "target", 
 
 
 def tracked(cfg: Cfg) -> list[str]:
-    out = sh(cfg.root, "git", "ls-files").splitlines()
+    """Files the repo holds, committed or not.
+
+    `-co --exclude-standard` rather than plain `ls-files`: a file that exists on disk but is not
+    yet committed is exactly the case an ownership-map check is for - a new root doc or a new
+    review round is new WORK, and the first version of E310 could not see either because
+    `git ls-files` omits untracked paths. Measured while mutation-testing the round-directory
+    rule: an untracked `research/audits/context-pack-TEST-MUT/` produced no E310, and the cause
+    was here, not in the rule. `-co` is the pattern `lint_root_placement` already uses for the
+    same reason.
+    """
+    out = sh(cfg.root, "git", "ls-files", "-co", "--exclude-standard").splitlines()
     if out:
         return [f for f in out if os.path.lexists(cfg.root / f)]  # moved-but-uncommitted files are gone
     if is_git(cfg):
@@ -1948,6 +2100,20 @@ def tracked(cfg: Cfg) -> list[str]:
         dirs[:] = [d for d in dirs if d not in HEAVY_DIRS]
         found += [cfg.rel(Path(dirpath) / f) for f in files]
     return found
+
+
+def tracked_committed(cfg: Cfg) -> list[str]:
+    """Files actually committed to the index — the set a "tracked in git" lint code may flag.
+
+    `tracked()` deliberately includes uncommitted worktree files; checks like E035/E316/E317/E318
+    assert a file is IN git, so an untracked `graphify-out/` or `.pyc` on disk is not yet a defect.
+    With no git repo at all there is no index to be outside of, so — like `tracked()` — the tree
+    walk stands in and every on-disk file counts.
+    """
+    if not is_git(cfg):
+        return tracked(cfg)
+    return [f for f in sh(cfg.root, "git", "ls-files", "-c", "--exclude-standard").splitlines()
+            if os.path.lexists(cfg.root / f)]
 
 
 def is_git(cfg: Cfg) -> bool:
@@ -1967,6 +2133,10 @@ def pointer_exists(cfg: Cfg, t: str, files: list[str]) -> bool:
     tail = "/" + t.rstrip("/")
     if any(("/" + f).endswith(tail) or (tail + "/") in ("/" + f) for f in files):
         return True
+    if "/" in t:  # the file was moved: its old full path resolves when one live file carries that name (archived copies never do)
+        leaf = t.rsplit("/", 1)[-1]
+        if sum(1 for f in files if f.rsplit("/", 1)[-1] == leaf) == 1:
+            return True
     first = "/" + t.split("/")[0] + "/"  # untracked artefact under a tracked dir (e.g. scratch/…)
     bases = {("/" + f)[:("/" + f).find(first)] for f in files if first in "/" + f}
     return any((cfg.root / b.lstrip("/") / t).exists() for b in bases)
@@ -3165,9 +3335,8 @@ def lint_core(cfg: Cfg) -> list[str]:
                 out.append(f"E013 asks {rid}: status `{st}` not in {ASK_VOCAB}")
             if st == "ruled" and applied in ("", "—"):
                 out.append(f"W013 asks {rid}: ruling not applied to any owner doc/record (feedback amends its owner the same session)")
-            ev_roots = [cfg.root] + cfg.evidence_roots()
             for t in re.findall(r"`([^`]+)`", applied):
-                if not any((b / t).exists() for b in ev_roots):
+                if not pointer_exists(cfg, t, names):
                     out.append(f"E013 asks {rid}: applied-to `{t}` missing")
             try:
                 age = (dt.date.today() - dt.date.fromisoformat(asked[:10])).days
@@ -3345,7 +3514,15 @@ def lint_records(cfg: Cfg) -> list[str]:
             out += [f"E105 {rel}: frontmatter `{k}` missing" for k in req.get(r["kind"], []) if not fm.get(k)]
         if fm.get("Date") and fm["Date"] != "unrecorded" and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", fm["Date"]):
             out.append(f"E105 {rel}: Date `{fm['Date']}` is not YYYY-MM-DD")
-        if r["sev"] and r["sev"] not in SEVERITIES:
+        # Severity binds live law only, exactly like `required` above: an archived record is
+        # frozen history and its frontmatter cannot be edited (`genome rec supersede` moves the
+        # file; it does not rewrite it). Checking the enum on `gone` records therefore produces a
+        # permanently red gate with no escape hatch: the only way to clear E105 on an archived
+        # record with a bad casing would be to rewrite immutable history. Measured 2026-11-21:
+        # RG-001 archived with Severity "medium" (lowercase), superseded by RG-002 with "Medium",
+        # and E105 kept firing on the archive. Required fields are already guarded by `if r in
+        # active` above; severity was not, which is an inconsistency rather than a policy.
+        if r in active and r["sev"] and r["sev"] not in SEVERITIES:
             out.append(f"E105 {rel}: Severity `{r['sev']}` not in {SEVERITIES}")
     # supersession is two-sided: a record that supersedes X names a retired X
     by_id = {r["id"]: r for r in active + gone}
@@ -3526,10 +3703,11 @@ def lint_ops(cfg: Cfg) -> list[str]:
                 sorted(set(code) - seen)]
     out += lint_external(cfg)
     out += lint_coverage(cfg)
-    # tracked bulk
+    # tracked bulk — committed files only: an uncommitted bulk file on disk is work in
+    # progress, not yet "tracked in git" (same rule as E035/E316/E317/E318).
     bulk, big = cfg.get("ops", "bulk_globs", []), cfg.get("ops", "max_bytes", 0)
     allow = set(cfg.get("ops", "bulk_allow", []))
-    for f in files:
+    for f in tracked_committed(cfg):
         if f in allow:
             continue
         if any(gmatch(f, g, cfg) for g in bulk):
@@ -3577,7 +3755,7 @@ def lint_agent_residue(cfg: Cfg) -> list[str]:
     if isinstance(exempt, str):
         exempt = [exempt]
     out = []
-    for f in tracked(cfg):
+    for f in tracked_committed(cfg):
         if not _agent_residue(f):
             continue
         if any(gmatch(f, g, cfg) for g in exempt):
@@ -3603,7 +3781,7 @@ def lint_binary_bloat(cfg: Cfg) -> list[str]:
     big = int(cfg.get("ops", "max_bytes", 0) or 0)
     allow = set(cfg.get("ops", "bulk_allow", []))
     out = []
-    for f in tracked(cfg):
+    for f in tracked_committed(cfg):
         if f in allow or any(gmatch(f, g, cfg) for g in allow):
             continue
         if Path(f).suffix.lower() in _E317_BINARY_EXTS:
@@ -3634,7 +3812,7 @@ def lint_runtime_state(cfg: Cfg) -> list[str]:
     if not is_git(cfg):
         return []
     out = []
-    for f in tracked(cfg):
+    for f in tracked_committed(cfg):
         base = f.rsplit("/", 1)[-1]
         if f.startswith(".genome/") or base.endswith((".genome-lock", ".genome-tmp", ".pyc")):
             out.append(f"E318 {f} is runtime state tracked in git — `git rm --cached` it "
@@ -4395,8 +4573,23 @@ def lint_agents(cfg: Cfg) -> list[str]:
 def lint_outline(cfg: Cfg) -> list[str]:
     """The same E-rule the records zones use, so a stale outline fails `genome lint` and
     `genome close` by the code a reader already knows, not a new one."""
-    return [f"E104 {s.rsplit(' (', 1)[0]}: zone `{OUTLINE_ZONE}` is stale — `genome outline`"
-            for s in outline_stale(cfg)]
+    out = []
+    for s in outline_stale(cfg):
+        head = s.rsplit(" (", 1)[0]
+        zone = head.rsplit("#", 1)[-1]
+        out.append(f"E104 {head}: zone `{zone}` is stale — `genome outline`")
+    return out
+
+
+def lint_orphan_zones(cfg: Cfg) -> list[str]:
+    """W509 goes the other direction from the stale-zone checks: a zone in a generated file
+    that NO live emitter writes. Every check above iterates the declared views, so it is
+    structurally blind to a zone whose view was deleted - which is exactly the hole that let
+    an empty table sit in a generated doc after the audit told the repo to remove the view.
+    `genome emit` drops what it can prove derived; a hand-edited orphan is reported, never
+    deleted."""
+    return [f"W509 {z} is a generated zone no declared view writes — `genome emit` drops it (never hand-delete it)"
+            for z in orphan_zones(cfg)]
 
 
 CHECKS = {"core": lint_core, "records": lint_records, "research": lint_research, "ops": lint_ops,
@@ -4456,6 +4649,7 @@ def run_lint(cfg: Cfg, only: str | None = None, *, include_app: bool = True) -> 
         # `[extensions]` is presence-gated like `learn`: the section declares the
         # seam, GENOME_ALLOW_EXTENSIONS=1 decides whether repo-local code runs.
         out += lint_extensions(cfg)
+        out += lint_orphan_zones(cfg)
     return out
 
 
@@ -5169,6 +5363,7 @@ REMEDIATION: dict[str, str] = {
     "E510": "G",   # an edge to a tainted target
     "E511": "G",   # a required relation is missing
     "W501": "G",   # a declared kind's schema is not wired
+    "W509": "R",   # a generated zone no declared view writes: `genome emit` drops it (a hand-written one is reported, never deleted)
     # T: the text does not exist yet — an agent can write the prediction or the test.
     "W511": "X",   # transitive taint: the hop order is a reviewed decision, never automatic
     "W512": "T",   # a hypothesis past `proposed` without a prediction or a test
@@ -5975,7 +6170,10 @@ def cmd_wake(args) -> None:
         if pend:
             print("\n## OPERATOR")
             for r in pend:
-                print(f"- {r[0]} [{r[2]}{', unapplied' if r[2] == 'ruled' else ''}] {r[1]}: {r[3][:110]}")
+                q = r[3]
+                rel = cfg.paths.get("asks", "docs/kb/ASKS.md").split("#", 1)[0]
+                suffix = f" ... ({len(q)} chars; full text: {rel})" if len(q) > 110 else ""
+                print(f"- {r[0]} [{r[2]}{', unapplied' if r[2] == 'ruled' else ''}] {r[1]}: {q[:110]}{suffix}")
     if "research" in cfg.modules and cfg.has("hypotheses"):
         reg = Register(cfg, "hypotheses")
         live = [r for r in reg.rows if status_word(reg.get(r, "status")) in ("open", "testing")]
@@ -6218,7 +6416,9 @@ def emit_all(cfg: Cfg) -> list[str]:
         changed.append(cfg.rel(worklog_index(cfg)))
     changed += emit_ledger_tocs(cfg)
     changed += emit_outline(cfg) if "outline" in cfg.modules else []
-    return changed + (emit_views(cfg) if cfg.views else []) + emit_status(cfg)
+    # drop before write: a removed view's zone is removed, not left behind for a reader to trust
+    dropped = drop_orphan_zones(cfg)
+    return dropped + changed + (emit_views(cfg) if cfg.views else []) + emit_status(cfg)
 
 
 def cmd_emit(args) -> None:
@@ -6957,6 +7157,20 @@ def cmd_handoff(args) -> None:
         print("\n".join(out))
 
 
+def q_rows(p: Path) -> tuple[list[str], list[list[str]]]:
+    """The question register — its header and rows — and only it (T88, 2026-11-23).
+
+    `rows(p)` returns every markdown table in the file. ASKS.md can hold two — the question
+    register and a triage table — so `genome q` printed triage rows as questions and, worse,
+    `genome q rule Q13` SUCCEEDED on a Q-id that exists only in the triage table and rewrote a
+    3-column row into a 6-column one, silently corrupting the table. Selecting by HEADER rather
+    than by position is what makes this survive a file whose tables reorder. Returns ([], [])
+    when no table matches, so callers fall back to the whole-file rows rather than going blind.
+    """
+    t = register_table(p, "id", "question", "ruling")
+    return t if t else ([], [])
+
+
 def cmd_q(args) -> None:
     """Operator questions and rulings: asked → ruled → applied to the owner."""
     cfg = find_cfg()
@@ -6970,9 +7184,22 @@ def cmd_q(args) -> None:
             append_row(p, [qid, today(), "open", text, "—", "—"], ASKS_TPL)
         print(f"{qid} open — ask the operator; `genome q rule {qid} \"<ruling>\" --applied <path>` records the answer")
     elif args.q_cmd in ("rule", "apply", "withdraw"):
+        qhead, qrs = q_rows(p)
+        width = len(qhead) or 6
         with Guarded(p):
-            r = list(find_row(p, args.id) or die(f"no ask `{args.id}`"))
-            r += ["—"] * (6 - len(r))
+            # Scoped to the question register, not the file (T88). `find_row` scans every table,
+            # so a Q-id appearing in a prose table was found and REWRITTEN. A ragged row is also
+            # refused outright rather than padded, because padding is what let the corrupted row
+            # through looking like a normal one.
+            r = next((list(x) for x in qrs if x and x[0] == args.id), None)
+            if r is None:
+                die(f"no ask `{args.id}` in the question register"
+                    + (" - it appears in a non-register table, which `genome q` does not edit"
+                       if any(x and x[0] == args.id for x in rows(p)) else ""))
+            if len(r) != width:
+                die(f"ask `{args.id}` has {len(r)} cells, the register has {width} - refusing to rule on "
+                    "a ragged row (a ruling would rewrite the row and lose the misalignment)")
+            r += ["—"] * (max(width, 6) - len(r))  # the ruling/applied cells are positions 4 and 5
             if args.q_cmd == "rule":
                 r[2], r[4] = "ruled", " ".join(args.text)
             if args.q_cmd == "withdraw":
@@ -6991,7 +7218,9 @@ def cmd_q(args) -> None:
             replace_row_cells(p, args.id, {2: r[2], 4: r[4], 5: r[5]})
         print(f"{args.id}: {r[2]}" + ("" if r[5] not in ("", "—") else " — not yet applied to an owner (genome q apply)"))
     else:
-        for r in rows(p):
+        _, qrs = q_rows(p)
+        listing = qrs if qrs else rows(p)
+        for r in listing:
             if not args.open or r[2] == "open" or (r[2] == "ruled" and r[5] in ("", "—")):
                 print(" | ".join(r))
 
@@ -7364,6 +7593,111 @@ def cmd_prereg(args) -> None:
         raise SystemExit(ERR if bad else 0)
 
 
+
+
+NO_RESULTS = re.compile(r"^no (trials|results|papers|matches|data)\b", re.I)
+
+
+def sourcehound(argv: list[str]) -> tuple[int, str]:
+    """(returncode, stdout+stderr) from the `sourcehound` CLI — the only literature bridge this
+    process has. It is a separate binary, not an MCP server, so the fork is a subprocess."""
+    exe = shutil.which("sourcehound")
+    if not exe:
+        return 127, "sourcehound is not on PATH"
+    try:
+        r = subprocess.run([exe, *argv, "--format", "json"], capture_output=True, timeout=90)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return 1, str(exc)
+    return r.returncode, (r.stdout or b"").decode("utf-8", "replace") + (r.stderr or b"").decode("utf-8", "replace")
+
+
+def probe(out: tuple[int, str], key: str) -> tuple[int | None, str]:
+    """(hit count or None if the leg did not answer, one-line summary) from a sourcehound call.
+
+    A non-zero exit or unparseable body is None, not 0: `0 hits` is a measurement and `could
+    not ask` is a failure, and collapsing them is the exact defect this command exists to fix.
+    """
+    rc, body = out
+    if rc == 0:
+        d = decode_json(body)
+        if d is None:
+            return None, f"FAILED (unparseable response) — {body.strip()[:120]}"
+        n = d.get(key)
+        if not isinstance(n, int):
+            return None, f"FAILED (no `{key}` in response) — {sorted(d)[:6]}"
+        return (0, "0 hits") if n == 0 else (n, f"{n} candidate hit(s) — read each one before "
+                                             f"recording any as on-target")
+    # sourcehound reports an upstream miss as a non-zero exit with a structured `error`, so the
+    # exit code alone cannot tell "the database said no" from "the database was never asked".
+    m = re.search(r'"error"\s*:\s*"([^"]*)"', body)
+    if m:
+        msg = m.group(1)
+        return (0, f"0 hits (upstream: {msg})") if NO_RESULTS.match(msg) else (None, f"FAILED (upstream) — {msg[:120]}")
+    return None, f"FAILED (exit {rc}) — {body.strip()[:120]}"
+
+
+def decode_json(body: str) -> dict | None:
+    """The first JSON object in a sourcehound reply, or None. The CLI appends a one-line human
+    hint after the payload, which is valid for a terminal and invalid for `json.loads`."""
+    i = body.find("{")
+    if i < 0:
+        return None
+    try:
+        d, _ = json.JSONDecoder().raw_decode(body[i:])
+        return d if isinstance(d, dict) else None
+    except ValueError:
+        return None
+
+
+def cmd_falsify(args) -> None:
+    """Build a step-9b disconfirmation query from a hypothesis's `bridges` concepts.
+
+    A hypothesis is only falsifiable if something could show it is wrong. This assembles the
+    query from the concept ids the hypothesis bridges, so the search is derived from the graph
+    rather than typed by hand, and records it as a `search` row the novelty gate can read.
+    """
+    cfg = find_cfg()
+    ents, _ = load_entities(cfg)
+    e = ents.get(args.id)
+    if e is None:
+        die(f"no entity `{args.id}`")
+    if e["kind"] != "hypothesis":
+        die(f"`{args.id}` is a {e['kind']}, not a hypothesis")
+    terms = []
+    for t in e["rels"].get("bridges", []):
+        te = ents.get(t)
+        if te:
+            terms.append(te.get("title") or te["fields"].get("title") or t)
+    if not terms:
+        die(f"`{args.id}` bridges no concept: `genome link {args.id} bridges CO-nnn` first")
+    q = " AND ".join(terms[:3])
+    print(f"falsify {args.id}")
+    print(f"  query: {q}")
+    # The falsification search is the load-bearing step, so this command RUNS it against
+    # every reachable source rather than printing the command and hoping the operator does:
+    # a falsify that silently answers "none found" is a certificate that nothing exists when
+    # it is only a certificate that one database was consulted. Each leg reports separately
+    # so a leg that could not run is visible instead of looking like zero hits.
+    legs = [("ClinicalTrials.gov", ["call", "data.query", json.dumps({"dataset": "trials", "query": q})], "total", ""),
+            ("papers (arXiv + PubMed)", ["call", "papers.search",
+                                         json.dumps({"query": q, "limit": 20})], "total",
+             "— one shared backend, not the whole literature: treat a 0 here as unsearched, not as absent")]
+    seen, ran = 0, []
+    for name, argv, key, caveat in legs:
+        hits, note = probe(sourcehound(argv), key)
+        print(f"  {name}: {note}{' ' + caveat if caveat else ''}")
+        if hits is None:
+            continue
+        seen += hits
+        ran.append(name)
+    # A leg that never ran is not a leg that found nothing. Say which legs answered, so the
+    # operator can see the search's actual coverage instead of reading `hits=0` as a result.
+    if not ran:
+        print("  NO LEG ANSWERED — this is not evidence of absence; run the search yourself")
+    print(f"  then:  genome new search --title \"falsify {args.id}\" --set database=<covered above> "
+          f"--set query=\"{q}\" --set executed={'yes' if ran else 'no'} --set hits={seen if ran else 0} "
+          f"--set on_target=<n you verified by reading each hit>")
+    print(f"         genome link {args.id} tested_by SR-nnnn")
 # ---------------------------------------------------------------- installation registry
 
 # The five kinds a registered install can be, and what each one MEANS for who owns
@@ -14373,6 +14707,10 @@ def load_entities(cfg: Cfg) -> tuple[dict[str, dict], list[str]]:
                 if e:
                     found.append(e)
                 elif f.name not in ("README.md", "INDEX.md"):
+                    # A tombstone is a deliberate pointer the archive workflow leaves behind, so it
+                    # carries no `id`/`kind` front-matter by design. It is not a malformed entity.
+                    if TOMBSTONE.search(f.read_text(errors="replace")):
+                        continue
                     bad.append(f"W501 {cfg.rel(f)} is in kind `{k['name']}`'s directory but has no `id` and `kind: {k['name']}` front-matter")
         for e in found:
             if e["id"] in ents:
@@ -14527,13 +14865,30 @@ def lint_kinds(cfg: Cfg) -> list[str]:
         if not path.exists() or not is_git(cfg):
             continue
         if k["mutability"] == "append-only" and k["store"] == "jsonl":
+            # Only a removal that is STILL removed is a violation. An in-place rewrite later
+            # repaired by restoring the original rows and appending the change as set ops is a
+            # defect that was caught and fixed; keeping it in the error list forever means the
+            # tree can never be green again after one such commit. So the test is whether the
+            # log still CONTAINS the lines that commit removed.
             log = sh(cfg.root, "git", "log", "--numstat", "--format=%h", "--", k["path"])
+            commits = []
             commit = None
             for ln in log.splitlines():
+                if not ln.strip():
+                    continue  # `git log --numstat` separates the hash from its rows with a blank line
                 m = re.fullmatch(r"(\d+)\t(\d+)\t.*", ln)
                 if not m:
                     commit = ln
                 elif int(m.group(2)):
+                    commits.append(commit)
+            # A removal that a later commit repaired is closed, not permanent: the lines a
+            # commit removed must be present in the log now, or the removal still stands.
+            live = {l.strip() for l in path.read_text().splitlines()}
+            for commit in commits:
+                removed = {l.strip()[1:] for l in
+                           sh(cfg.root, "git", "show", commit, "--", k["path"]).splitlines()
+                           if l.strip().startswith("-{")}
+                if any(r not in live for r in removed):
                     out.append(f"E508 {k['path']}: commit {commit} removed lines from an append-only log")
         elif k["mutability"] == "immutable" and k["store"] == "dir":
             for f in sorted(path.glob("*.md")):
@@ -14784,6 +15139,68 @@ def evidence_ok(cfg: Cfg, ev: str, ents: dict[str, dict]) -> bool:
     return ev.startswith(("commit:", "http://", "https://")) or (cfg.root / ev).exists() or ev in ents
 
 
+def applied_sha_for(e: dict, cfg: Cfg, ents: dict) -> str:
+    """The `applied_sha` value an entity captures when it moves to `applied`, or "".
+
+    WHY THIS IS COMPUTED RATHER THAN ASKED FOR (toe plan G8, T47). `applied_sha` exists so a
+    backpressure checker can tell a target that MOVED ON from one that was never in the gated
+    state: the hash is `sha256("state: <state>")[:16]` of the state the gated target was in at
+    application time. A capture the operator must remember to type is a capture that will be
+    forgotten, and the first thing a forgotten capture does is silently disable the check it
+    exists for. So the move path writes it, and only for a kind that DECLARES the field.
+
+    The `gates` field names `kind.state` pairs (comma-separated); `applies_to` is a RELATION on
+    the entity, arriving in e["rels"] as an already-split list. Returns "" when there is nothing
+    to capture: no `gates`, no gated target that is a record, or no target currently in its
+    gated state. An empty string is written as an absent field.
+    """
+    raw = e["fields"].get("gates", "")
+    pairs = []
+    for tok in raw.split(","):
+        tok = tok.strip()
+        if "." in tok:
+            k, _, st = tok.partition(".")
+            pairs.append((k.strip(), st.strip()))
+    if not pairs:
+        return ""
+
+    targets = list(e["rels"].get("applies_to") or [])
+    if not targets:
+        return ""
+
+    # `cfg.path()` resolves ROLES from [paths], not kind names - it raises KeyError on a kind.
+    # The kind's own `path` in the schema is what locates its records, which is why this reads
+    # the spec rather than the role map.
+    where = {}
+    for kind, _st in pairs:
+        spec = kind_specs(cfg).get(kind)
+        if not spec or not spec.get("path"):
+            continue
+        base = cfg.root / spec["path"]
+        if not base.is_dir():
+            continue
+        for f in sorted(base.glob("*.md")):
+            txt = read(f)
+            m = re.search(r"^---\n(.*?)\n---", txt, re.S)
+            if not m:
+                continue
+            fm = m.group(1)
+            rid = (re.search(r'^id:\s*"?([^"\n]+)"?', fm, re.M) or [None, None])[1]
+            st = (re.search(r'^state:\s*"?([^"\n]+)"?', fm, re.M) or [None, None])[1]
+            if rid:
+                where[rid.strip()] = (kind, (st or "").strip())
+
+    states = []
+    for kind, gated in pairs:
+        for rid in targets:
+            hit = where.get(rid)
+            if hit and hit[0] == kind and hit[1] == gated:
+                states.append(gated)
+    if not states:
+        return ""
+    return hashlib.sha256(("state: " + states[0]).encode()).hexdigest()[:16]
+
+
 def cmd_move(args) -> None:
     """move <id>[,<id>…] <state>: every id is checked before any is moved."""
     cfg = find_cfg()
@@ -14820,6 +15237,19 @@ def cmd_move(args) -> None:
             else:
                 cur = parse_dir_entity(k, e["path"])
                 cur["state"], cur["history"] = args.state, cur["history"] + [entry]
+                # G8/T47: capture the gated target state at the moment an entity is applied, so a
+                # backpressure checker can later tell "moved on" from "never was". Only on the
+                # applied transition, and only for a kind that declares `applied_sha`.
+                if args.state == "applied" and "applied_sha" in k["fields"]:
+                    sha = applied_sha_for(cur, cfg, ents)
+                    if sha:
+                        cur["fields"]["applied_sha"] = sha
+                    else:
+                        cur["fields"].pop("applied_sha", None)
+                elif "applied_sha" in cur["fields"] and args.state != "applied":
+                    # Leaving `applied` gives up the capture: the hash described a moment that has
+                    # passed, and keeping it would make a re-opened entity look applied.
+                    cur["fields"].pop("applied_sha", None)
                 write_entity(cfg, k, cur)
         print(f"{e['id']}: → {args.state}")
 
@@ -14837,6 +15267,15 @@ def cmd_link(args, undo: bool = False) -> None:
         die(f"no entity `{missing[0]}`")
     allowed = [t for t in str(rs.get("to", "*")).split("|") if t]
     cur, changed = list(e["rels"].get(args.rel, [])), []
+    # `--replace` re-points a saturated relation in one guarded step. Without it a max=1 relation
+    # is a trap: the old target cannot be unlinked (E511 still needs `min`), and the new one cannot
+    # be linked (max is already taken), so a wrong `cites` could only be fixed by hand-editing the
+    # op-log. The unlink is queued here and written by `add_edge` only after every check passes.
+    dropped = []
+    if getattr(args, "replace", False) and rs.get("max") and len(cur) >= int(rs["max"]):
+        for t in cur:
+            if t not in targets:
+                dropped.append(t)
     for b in targets:
         if not undo and b in ents and "*" not in allowed and ents[b]["kind"] not in allowed:
             die(f"{args.rel} points at {allowed}, but {b} is `{ents[b]['kind']}`", ERR)
@@ -14846,11 +15285,24 @@ def cmd_link(args, undo: bool = False) -> None:
             cur.remove(b)
             changed.append(b)
         elif not undo and b not in cur:
-            if rs.get("max") and len(cur) >= int(rs["max"]):
-                die(f"{args.rel} allows at most {rs['max']} target(s) and {args.a} has {len(cur)}", ERR)
+            # Dropped targets already freed their slot, so the saturation test counts the slot the
+            # new target will occupy, not the ones the drop is about to vacate.
+            free = int(rs["max"]) - len(dropped) if rs.get("max") else None
+            if free is not None and len(cur) >= free:
+                if not dropped:
+                    die(f"{args.rel} allows at most {rs['max']} target(s) and {args.a} has {len(cur)} "
+                        f"(use --replace to re-point an existing target)", ERR)
             cur.append(b)
             changed.append(b)
-    probs = relation_problems(k, e, ents, e["state"], {**e["rels"], args.rel: cur})
+    # A dropped target is validated in its absence: the check that refuses the change is
+    # relation_problems against the target set that would exist afterwards, not the one before.
+    # Validated against the target set that exists AFTER the change: a swap removes the old
+    # target, so check-copy without the dropped ones, or E511 refuses the re-point it enables.
+    # `cur` is the post-loop target list: undo removals are already out of it, and --replace
+    # drops are still in it (they are unlinked only after every check passes), so exclude them
+    # here or E511 refuses the re-point it enables.
+    after = [b for b in cur if b not in dropped]
+    probs = relation_problems(k, e, ents, e["state"], {**e["rels"], args.rel: after})
     if undo:
         gone = [m for c, m in probs if c == "E511" and f"{args.a}.{args.rel} " in m]
         if gone:
@@ -14859,9 +15311,12 @@ def cmd_link(args, undo: bool = False) -> None:
         tainted = [m.split(": `genome")[0] for c, m in probs if c == "E510" and any(f"→ {b} " in m for b in changed)]
         if tainted:
             die("cannot link: " + "; ".join(tainted) + f" (a tainted target is linked only from a `{k.get('quarantine')}` entity)", ERR)
+    for b in dropped:
+        add_edge(cfg, k, e, args.rel, b, True)
+        print(f"{args.a} {args.rel} -/-> {b}  (replaced)")
     for b in changed:
         add_edge(cfg, k, e, args.rel, b, undo)
-        print(f"{args.a} {args.rel} {'-/→' if undo else '→'} {b}")
+        print(f"{args.a} {args.rel} {'-/->' if undo else '->'} {b}")
 
 
 def add_edge(cfg: Cfg, k: dict, e: dict, rel: str, to: str, undo: bool = False) -> None:
@@ -15021,6 +15476,85 @@ def cmd_kinds(args) -> None:
     print(f"{len(specs)} kinds, {total} records")
 
 
+def _first_sentence(text: str, limit: int = 160) -> str:
+    """The first sentence of a statement, clamped to `limit` characters.
+
+    WHY A SENTENCE AND NOT A WORD COUNT. A claim's opening clause carries its subject, which is
+    what a reader needs to recognise it; the rest is derivation and qualification. Truncating at
+    a word boundary cuts mid-qualifier, which reads as a different claim.
+
+    HOW THE BOUNDARY IS CHOSEN. The first `. ` after a reasonable length. A `;` or `,` is not
+    a sentence end: `H_n(t) = (1/7^7 \\sum ...; the set-point is ...` is one claim, not two.
+
+    WHY IT IS ALSO CLAMPED. Sentence-finding alone is not enough: a claim whose statement is one
+    long sentence with no internal `. ` would return whole and one line would cost more than the
+    five records either side of it. The clamp is what bounds the digest; the full statement stays
+    one `genome show <id>` away, which is the point of the digest.
+    """
+    s = " ".join((text or "").split())
+    if len(s) <= limit:
+        return s
+    # The sentence must not only START past the floor, it must also END inside the clamp: a
+    # sentence that opens at char 53 and closes at char 240 is one long sentence, and returning
+    # it whole is what let a single claim cost 241 characters before this check existed.
+    cut = s.find(". ", limit // 3)
+    if 0 < cut <= limit:
+        return s[:cut + 1]
+    cut = s.rfind(" ", 0, limit)
+    return (s[:cut] if cut > 0 else s[:limit]) + " ..."
+
+
+def cmd_overview(args) -> None:
+    """A derived, call-time digest of the record set: one line per record, nothing committed.
+
+    WHY THIS IS DERIVED AND NOT A FIELD (toe plan 2026-11-23 addendum 9, P4). An authored
+    per-record `summary` DUPLICATES what a claim already carries, CANNOT BE GATED (a formal
+    claim shares almost no words with its prose, so any threshold loose enough to pass formal
+    claims also passes drifted ones), and is ungated prose that drifts — the exact defect class
+    behind every failure in this repo's history. Derived at call time, this digest cannot go
+    stale and needs no gate.
+
+    HOW IT IS GROUPED. Records are grouped by the section they sit in (`in_section`), which is
+    the corpus's own spine, and a record with no section is grouped under its own kind. The
+    grouping is the useful axis because it is what a reader asks first — what does this section
+    contain — and it is what `genome ask` resolves to.
+    """
+    cfg = find_cfg()
+    ents, bad = load_entities(cfg)
+    if bad and not args.json:
+        for m in bad[:5]:
+            print(f"note: {m}")
+    groups: dict[str, list[dict]] = {}
+    kind_order: dict[str, int] = {}
+    for e in sorted(ents.values(), key=lambda x: x["id"]):
+        sec = ",".join(e["rels"].get("in_section") or []) or e["kind"]
+        groups.setdefault(sec, []).append(e)
+        kind_order[e["kind"]] = len(kind_order)
+    if args.json:
+        out = []
+        for sec in sorted(groups):
+            out.append({"group": sec,
+                        "records": [{"id": e["id"], "state": e["state"], "title": e["title"],
+                                     "digest": _first_sentence(e["fields"].get("statement", "")
+                                                              or e["fields"].get("summary", "")
+                                                              or e["title"])} for e in groups[sec]]})
+        jprint(out)
+        return
+    # Warm surface first: the counts a reader needs before reading any line, and the kind each
+    # group's records come from — because `in_section` mixes kinds, and a reader needs to know
+    # which authority the line rests on.
+    for sec in sorted(groups):
+        rows_ = groups[sec]
+        kinds = ",".join(sorted({e["kind"] for e in rows_},
+                                 key=lambda k: kind_order.get(k, 99)))
+        print(f"\n## {sec}")
+        print(f"   {len(rows_)} record(s) - kinds: {kinds}")
+        for e in rows_:
+            one = _first_sentence(e["fields"].get("statement", "") or
+                                  e["fields"].get("summary", "") or e["title"])
+            print(f"   {e['id']:10} {e['state']:11} {one}")
+
+
 def view_hits(cfg: Cfg, v: dict) -> list[dict]:
     hits = find_entities(cfg, v.get("kind"), v.get("where", []), v.get("state"))
     sort = v.get("sort", "id")
@@ -15029,7 +15563,16 @@ def view_hits(cfg: Cfg, v: dict) -> list[dict]:
 
 
 def wake_views(cfg: Cfg) -> list[str]:
-    """`wake = true` views: a blueprint's work queue, 5 rows each, so orientation needs no further call."""
+    """`wake = true` views: a blueprint's work queue, 5 rows each, so orientation needs no further call.
+
+    A view's filter is a decision about what belongs in a queue, and a count taken through a filter
+    reads as a count of the kind. `unlifted-bridges` is the worked case (toe plan addendum 5, A4;
+    T38): it filters `direction=inward`, so `wake` printed "6" while eight bridges exist and the two
+    it omits are structurally invisible - the explanation lived in the schema, 200 lines from the
+    line that printed the number. So a view that leaves records behind says how many, by comparing
+    its own hits against the kind's whole record set. The number is derived from the view and the
+    store, so it cannot go stale, and a view with no filter has nothing to report.
+    """
     out, empty = [], []
     for name, v in cfg.views.items():
         if v.get("wake") and not v.get("group_count"):
@@ -15037,6 +15580,16 @@ def wake_views(cfg: Cfg) -> list[str]:
             if hits:
                 out.append(f"- {name}: {len(hits)}")
                 out += [f"    {e['id']} [{e['state']}] {e['title'][:70]}" for e in hits[:5]]
+                # How many of this kind the view's own predicate leaves out. Only meaningful when
+                # the view filters: an unfiltered view is the whole set and the line would be 0.
+                if v.get("where") or v.get("state"):
+                    # No filter = the kind's whole record set, from the same finder the view uses.
+                    allrecs = find_entities(cfg, v.get("kind"), [], None)
+                    left = len(allrecs) - len(hits)
+                    if left > 0:
+                        out.append(f"    ({left} more {v.get('kind')} record(s) exist outside this "
+                                   f"view's filter - run `genome view {name}` after widening it, or "
+                                   f"`genome find {v.get('kind')}` for all)")
             else:
                 empty.append(name)
     return out + ([f"- empty: {', '.join(empty)}"] if empty else [])
@@ -15054,6 +15607,86 @@ def render_view(cfg: Cfg, v: dict) -> str:
     for e in hits[:int(v.get("limit", 200))]:
         body += "| " + " | ".join(entity_value(e, c).replace("|", "\\|") for c in cols) + " |\n"
     return body
+
+
+def emitted_zone_slots(cfg: Cfg) -> dict[str, set[str]]:
+    """{file: zone names} every emitter writes, so a zone left behind by a removed view is visible.
+
+    A zone with no emitter is orphaned: `emit` never rewrites it, the stale-zone lint never
+    compares it, and E006 only sees a sha mismatch. The round-5 audit told the KB to drop a view
+    and the definition was dropped while its empty zone kept sitting in the generated doc, and
+    no gate said a word.
+    """
+    out: dict[str, set[str]] = {}
+    for name, v in cfg.views.items():
+        target = v.get("into")
+        if not target:
+            continue
+        path, _, zone = str(target).partition("#")
+        out.setdefault(path, set()).add(zone or name)
+    # `genome outline` writes its own zones (`stack`, and `gate` when opted in) into the same
+    # files — they are emitters too, or every AGENTS.md reads as one big orphan.
+    for t in outline_targets(cfg):
+        slots = out.setdefault(t, set())
+        slots.add(OUTLINE_ZONE)
+        if gate_zone_on(cfg, t):
+            slots.add(GATE_ZONE)
+    return out
+
+
+def drop_orphan_zones(cfg: Cfg) -> list[str]:
+    """Remove generated zones whose view is no longer declared. Returns the `file#zone` removed.
+
+    Class R: the zone is derived, so removing it cannot lose information the live schema still
+    declares. A hand-written zone has no emitter at all, so the same membership test that finds it
+    would also delete it — which would destroy work. Distinguishing them by sha cannot work
+    (`zone_sha` is content-derived, and a correctly-computed sha says nothing about who wrote it).
+    What DOES hold for a derived zone: nothing else in the live schema writes it. So an orphan a
+    declared emitter never wrote is dropped, and one whose sha does not match its body is left in
+    place for `orphan_zones` to report instead — that mismatch is the one observable sign of a
+    hand edit, and E006 already owns that finding.
+    """
+    slots = emitted_zone_slots(cfg)
+    gone = []
+    for path, keep in slots.items():
+        fp = cfg.root / path
+        if not fp.is_file():
+            continue
+        text = read(fp)
+        new = text
+        for m in list(ZONE_RE.finditer(new)):
+            if m.group(1) in keep:
+                continue
+            # a zone whose recorded sha does not match its body was hand-edited: E006 owns it.
+            # Deleting it would destroy the edit, so report (orphan_zones) rather than remove.
+            if zone_sha(m.group(3)) != m.group(2):
+                continue
+            gone.append(f"{path}#{m.group(1)}")
+            new = new[:m.start()] + new[m.end():]
+        if new != text:
+            new = re.sub(r"\n{3,}(?=<!-- genome:zone)", "\n\n", new.lstrip("\n"))
+            atomic_write(fp, new)
+    return gone
+
+
+def orphan_zones(cfg: Cfg) -> list[str]:
+    """Zones in a generated file that no live emitter writes (class R: `genome emit` drops them).
+
+    Membership only. A sha comparison is NOT a hand-written test: a zone with a correctly computed
+    sha is still only derived if a live emitter claims it. Whether deleting a specific zone is
+    safe belongs in `drop_orphan_zones`, which can see the zone and refuse; here the answer is the
+    fact itself.
+    """
+    slots = emitted_zone_slots(cfg)
+    out = []
+    for path, keep in slots.items():
+        fp = cfg.root / path
+        if not fp.is_file():
+            continue
+        for name, _ in zones(read(fp)).items():
+            if name not in keep:
+                out.append(f"{path}#{name}")
+    return out
 
 
 def emit_views(cfg: Cfg) -> list[str]:
@@ -15578,6 +16211,26 @@ def label(info: dict[str, dict], i: str) -> str:
     return f"{i} {info[i]['title'][:50]}".rstrip() if i in info else i
 
 
+def ontology_only(und: dict[str, set[str]], edges: list[tuple[str, str, str]]) -> set[str]:
+    """Taxonomy parents: `is_a`/`part_of` targets that carry NO claim edge of their own.
+
+    WHY. A category parent ("Neurological substrate") is a `concept` like any other, so it enters the
+    graph and pairs against every sibling through one child. MEASURED 2026-11-25 on a throwaway copy:
+    three `is_a` edges left the triad count at 10 while introducing
+    `IIEF-EF ?—? Neurological substrate via Pudendal nerve compression` — a taxonomy artifact `lint`
+    cannot see and a reader cannot tell from a real bridge.
+
+    THE TEST IS STRUCTURAL, AND THE FIRST TWO FORMS WERE WRONG IN OPPOSITE DIRECTIONS:
+      * source-side only → excluded all 21 children, 10 triads → 0 (a false negative from the flag);
+      * target + ancestor closure → pulled in real concepts, also 10 → 0.
+    A parent is a node that is POINTED AT by `is_a`/`part_of` and has no `claim` edge: it was minted to
+    hold the taxonomy, so nothing was ever observed about it. A child has a claim edge and stays.
+    """
+    claim_n = {a for a, r, _ in edges if r == "claim"}
+    parents = {d for _, r, d in edges if r in ("is_a", "part_of") and d in und}
+    return {n for n in parents if n not in claim_n}
+
+
 def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
     """direction of each edge, from the `claim` entities that carry it. An edge with no claim behind it is
     absent from the map, so `--signed` treats it as compatible rather than as a conflict."""
@@ -15585,16 +16238,31 @@ def polarity(cfg: Cfg, und: dict[str, set[str]]) -> dict[tuple[str, str], str]:
         return {}
     ents, _ = load_entities(cfg)
     out: dict[tuple[str, str], str] = {}
+    opposing: dict[tuple[str, str], set[str]] = {}
     for e in ents.values():
         if e["kind"] != "claim":
             continue
         d = e["fields"].get("direction")
         if not d or d in ("unclear", "mixed", "associated"):
             continue
-        for t in e["rels"].get("subject", []):
-            out[(e["id"], t)] = d
-        for t in e["rels"].get("object", []):
-            out[(t, e["id"])] = d
+        # KEY ON THE CONCEPT PAIR, not on the claim id. The `--signed` filter in cmd_graph
+        # looks up `pol.get((a, b))` / `pol.get((b, c))` where a, b, c are all concept ids from
+        # `open_triads` — so a key of (claim_id, concept) is never read and the flag silently
+        # filtered nothing (measured 2026-12-01: `graph gaps --kind concept --signed` returned
+        # the same 180 triads and dropped no via-node, the only difference being via-list order).
+        # subject → object IS the direction of that claim's assertion, and it is the pair the
+        # filter needs.
+        for s in e["rels"].get("subject", []):
+            for t in e["rels"].get("object", []):
+                opposing.setdefault((s, t), set()).add(d)
+    # A pair that two claims assert in OPPOSITE directions is not one direction. Overwriting by
+    # iteration order would silently pick whichever claim loaded last, so a corpus with a real
+    # disagreement would look resolved (measured 2026-12-01: 9 concept pairs carry conflicting
+    # directions, e.g. CO-0001→CO-0002 both `no-effect` and `increases`). `mixed` is the enum value
+    # `polarity()`'s own skip-list already treats as "no polarity asserted", and the filter in
+    # cmd_graph then keeps the triad instead of dropping it on an artefact of file order.
+    for (s, t), ds in opposing.items():
+        out[(s, t)] = ds.pop() if len(ds) == 1 else "mixed"
     return out
 
 
@@ -15660,7 +16328,22 @@ def cmd_graph(args) -> None:
         bs = [(a, b) for a, b in find_bridges(und) if crosses(a, b)]
         res, text = bs, [f"{label(info, a)} — {label(info, b)}" for a, b in bs] or ["no bridges"]
     elif q == "gaps":
-        tr = open_triads(und, args.top, crosses if args.across else None, args.max_degree)
+        pool = und
+        if getattr(args, "exclude_ontology", False):
+            drop = ontology_only(und, edges)
+            if drop:
+                # EXCLUDE FROM BOTH SIDES, not just the via-node pool. `open_triads` indexes
+                # `und[a]` for its endpoints, so leaving a dropped node as an endpoint raises a
+                # KeyError (measured 2026-11-25 on the C4a probe). A taxonomy parent is not an
+                # endpoint either: "IIEF-EF ?—? Neurological substrate" is not a bridge.
+                pool = {n: (ns - drop) for n, ns in und.items() if n not in drop}
+                note_ont = [f"{len(drop)} taxonomy-only node(s) excluded: "
+                             f"{', '.join(sorted(drop)[:4])}{'…' if len(drop) > 4 else ''}"]
+            else:
+                note_ont = ["no taxonomy-only node found — nothing excluded"]
+        else:
+            note_ont = []
+        tr = open_triads(pool, args.top, crosses if args.across else None, args.max_degree)
         if args.signed:
             pol = polarity(cfg, und)
             kept = []
@@ -15670,9 +16353,9 @@ def cmd_graph(args) -> None:
                     kept.append((a, c, ok))
             tr = kept
         res = [{"a": a, "c": c, "via": bs} for a, c, bs in tr]
-        note = []
+        note = note_ont
         if args.max_degree:
-            note = [f"via-nodes above degree {args.max_degree} suppressed as hubs"]
+            note += [f"via-nodes above degree {args.max_degree} suppressed as hubs"]
         if args.signed:
             note += ["signed: a via-node whose two edges point opposite ways is dropped (an inhibitor and an activator of the same pathway are not the same bridge)"]
         text = note + ([f"{label(info, a)}  ?—?  {label(info, c)}   via {', '.join(bs[:4])}" for a, c, bs in tr] or ["no open triads"])
@@ -18975,7 +19658,7 @@ def lint_layout_topology(cfg: Cfg) -> list[str]:
     # E035 — graphify output tracked in git (is_git only).
     if is_git(cfg):
         bad = set()
-        for f in tracked(cfg):
+        for f in tracked_committed(cfg):
             top = f.split("/", 1)[0]
             if top == "graphify-out" or top.startswith(".graphify"):
                 bad.add(top)
@@ -20947,11 +21630,17 @@ def main() -> None:
     s.add_argument("id"); s.add_argument("--set", action="append", metavar="FIELD=VALUE"); s.add_argument("--agent")
     s = add("link", cmd_link, "add a typed relation: link <a> <relation> <b>")
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
+    s.add_argument("--replace", action="store_true",
+                   help="re-point a saturated relation: the old target is unlinked in the same guarded step "
+                        "(a claim whose `cites` was wrong can then be corrected from the CLI, not by hand)")
     s = add("unlink", lambda a: cmd_link(a, True), "remove a typed relation")
     s.add_argument("a"); s.add_argument("rel"); s.add_argument("b")
     s = add("show", cmd_show, "entities: fields, relations both ways, recent history (show A,B,C reads several in one call)")
     s.add_argument("id")
     add("kinds", cmd_kinds, "the declared kinds and their record counts, from the tool's own loader")
+    s = add("overview", cmd_overview,
+            "a derived digest of every record: one line each, grouped by section (nothing committed)")
+    s.add_argument("--json", action="store_true")
     s = add("find", cmd_find, "entities of a kind: find <kind> [--state S] [--where 'field op value']")
     s.add_argument("kind"); s.add_argument("--state"); s.add_argument("--where", action="append")
     s.add_argument("--limit", type=int, default=50)
@@ -20966,6 +21655,7 @@ def main() -> None:
     s.add_argument("--across", metavar="REL|FIELD", help="namespace nodes by a relation's target or a field; keep only what crosses namespaces")
     s.add_argument("--max-degree", type=int, default=0, metavar="N", help="gaps: drop via-nodes whose degree exceeds N (hub suppression)")
     s.add_argument("--signed", action="store_true", help="gaps: drop a via-node whose two claim polarities oppose (inhibitor vs activator)")
+    s.add_argument("--exclude-ontology", action="store_true", help="gaps: drop taxonomy-only nodes (concepts whose only claim edges are is_a/part_of) as via-nodes")
     s = add("blueprint", cmd_blueprint, "blueprints: list | show NAME | new NAME [--from BASE] | check [NAME|FILE]")
     s.add_argument("bp_cmd", choices=["list", "show", "new", "check"]); s.add_argument("name", nargs="?")
     s.add_argument("--from", dest="base", metavar="BASE", help="new: extend this blueprint")
@@ -21197,6 +21887,8 @@ def main() -> None:
     s.add_argument("pr_cmd", choices=["freeze", "check"]); s.add_argument("spec", nargs="?")
     s.add_argument("--reason"); s.add_argument("--note")
     s.add_argument("--at", help="freeze the spec as committed at this ref (backfilling a pre-registration)")
+    s = add("falsify", cmd_falsify, "build a step-9b disconfirmation query from a hypothesis's bridges and run it")
+    s.add_argument("id")
     add("secrets", cmd_secrets, "scan staged+unstaged diffs for configured secret values")
 
     s = add("installs", cmd_installs, "the machine's genome installs: list | verify | register | unregister | scan | relocate | upgrade")
