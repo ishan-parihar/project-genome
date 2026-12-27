@@ -50,8 +50,8 @@ Sources
    `genome learn-queue` (Contract C.6). No code copied.
 
 Original work in this bundle (no upstream source): `plugins/MATRIX.md`,
-`plugins/claude-code/**`, `plugins/jcode/**`, `plugins/omp/genome-learning.ts`,
-`plugins/pi/genome-learning.ts`, `plugins/agent-plugin/plugin.json`.
+`plugins/claude-code/**`, `plugins/jcode/**`, `plugins/omp/genome-learning.ts`
+(shared by omp and pi since WP-5), `plugins/agent-plugin/plugin.json`.
 
 license text
 ------------

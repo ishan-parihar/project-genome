@@ -114,6 +114,11 @@ def v2_handlers_die_clean(root: Path) -> None:
         ("admit", "add"), ("admit", "list"), ("admit", "resolve", "X-1", "--reason", "r"),
         ("admit", "migrate-v1"), ("trust", "all"),
         ("receipts", "record", "--cmd", "x"), ("receipts", "list"), ("receipts", "verify"),
+        ("skill", "new"), ("skill", "link"), ("skill", "search", "q"), ("skill", "submit"),
+        ("skill", "list"), ("skill", "validate"), ("skill", "approve", "X-1"),
+        ("skill", "reject", "X-1", "--reason", "r"), ("skill", "prune"),
+        ("skill", "tiers"), ("skill", "receipts"),
+        ("memory", "status"), ("memory", "bank"), ("memory", "grounding"),
         ("domains", "list"), ("domains", "show", "x"), ("domains", "detect"),
         ("domains", "apply"), ("domains", "validate"),
     ]

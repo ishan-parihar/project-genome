@@ -245,7 +245,11 @@ class GenomeHookGuard(HookCase):
 
 
 class GuardAdapter(HookCase):
-    """Case 5: the Claude Code plugin adapter, both delegation and standalone."""
+    """Case 5: the Claude Code plugin adapter. WP-5 slimmed it to a thin
+    delegation onto the canonical `genome-hook` wrapper — the parsed-JSON
+    contract lives in exactly one place now. With no wrapper resolvable the
+    adapter fails OPEN (D22) and leaves a skew breadcrumb; it no longer
+    re-implements the decision parse inline."""
 
     def test_adapter_delegates_to_genome_hook(self):
         """GENOME_HOOK set -> adapter execs the wrapper with enforce+exit2;
@@ -269,18 +273,25 @@ class GuardAdapter(HookCase):
 
     def test_adapter_standalone_old_cli_fails_open(self):
         """No genome-hook resolvable (empty temp HOME, PATH without it) ->
-        the inline mirror applies the same parsed-JSON rule: exit 0."""
+        D22 fail-open: exit 0, no deny output, one skew breadcrumb."""
         old = _fake_bin(self.bin_dir, "genome", OLD_CLI)
         r = self.run_adapter(env={"GENOME_HOOK_BIN": str(old)})
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn("permissionDecision", r.stdout)
         self.assertTrue(self.hook_log().is_file())
+        self.assertIn("skew:", self.hook_log().read_text())
 
-    def test_adapter_standalone_real_deny_exits_2(self):
+    def test_adapter_standalone_never_blocks_without_wrapper(self):
+        """WP-5 contract change: with no genome-hook on the host the adapter
+        does NOT fall back to a raw `genome guard` call — even a guard-capable
+        binary cannot produce a block. Fail-open is the whole contract; the
+        remediation is `genome guard install --apply`, which doctor's audit
+        already names."""
         good = _fake_bin(self.bin_dir, "genome", GUARD_CLI)
         r = self.run_adapter(env={"GENOME_HOOK_BIN": str(good)})
-        self.assertEqual(r.returncode, 2)
-        self.assertIn("E034", r.stderr)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("permissionDecision", r.stdout)
+        self.assertIn("skew:", self.hook_log().read_text())
 
 
 class GuardInstallMerge(HookCase):
