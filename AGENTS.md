@@ -36,7 +36,7 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           47 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (27,084 lines) — generated, never hand-edited
+scripts/genome        the built artifact — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       17 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
@@ -80,7 +80,7 @@ each still dies honestly (an opt-in message, never a traceback) when its own
 ## Gate
 
 ```
-python3 scripts/test_genome.py     # 100/100 suites: the CLI, against a scratch copy
+python3 scripts/test_genome.py     # 110/110 suites: the CLI, against a scratch copy
 ```
 
 The `[core] gate` here is `pytest -q`, which collects the `tests/` scratch-repo
@@ -90,9 +90,9 @@ byte parity with the vendored `scripts/genome`.
 
 | suite | what it proves | last measured |
 |---|---|---|
-| `scripts/test_genome.py` | 100/100 cases: the CLI against a scratch copy, never your project | 2026-12-24 |
+| `scripts/test_genome.py` | TBD cases: the CLI against a scratch copy, never your project | 2026-12-27 |
 | `scripts/test_v2_spine.py` | 11/11 cases: the kernel-v2 spine — presence-gating, honest gated dies vs live skill/domains handlers, admin aliases, argv emitters/gate E040, the new flags, and the G1 byte-identity harness | 2026-12-27 |
-| `scripts/test_v2_contract_structure.py` | 18/18 cases: `[contract]` protected surface + Contract-Ack and `[structure]` manifest↔tree drift, end to end | 2026-12-27 |
+| `scripts/test_v2_contract_structure.py` | 19/19 cases: `[contract]` protected surface + Contract-Ack and `[structure]` manifest↔tree drift, end to end | 2026-12-27 |
 | `scripts/test_v2_admit_trust.py` | 19/19 cases: the expiring ADMITTED ledger, receipts, and trust tiers — including the audit-row expiry exemption | 2026-12-27 |
 | `scripts/test_v2_wake_skill_memory.py` | 10/10 cases: Wake Card v2 `TRUST:` line, the skill adapter, and the episodic memory surface | 2026-12-27 |
 | `scripts/test_v2_domains_debloat.py` | 7/7 cases: declarative domain packs, ignore_globs, and the debloat sweep | 2026-12-27 |

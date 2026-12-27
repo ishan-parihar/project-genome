@@ -265,10 +265,16 @@ def coordination_fallback(root: Path) -> None:
 
 @case
 def init_agents_note(root: Path) -> None:
-    """a pre-existing AGENTS.md is kept — init says the worktrunk loop never landed instead of writing it"""
+    """a pre-existing AGENTS.md is kept — init says the worktrunk loop never landed instead of writing it.
+    The note is gated on a worktree loop actually existing: `wt` on PATH or a wired `.config/wt.toml`."""
     new_repo(root)
     (root / "AGENTS.md").write_text("# my repo — my own contract\n")
-    out = run(root, "init", "--profile", "team").stdout
+    if shutil.which("wt") is None:
+        out = run(root, "init", "--profile", "team").stdout
+        assert "worktrunk" not in out, out   # no loop on this machine and none was ever wired: nothing to adopt
+    (root / ".config").mkdir(exist_ok=True)
+    (root / ".config" / "wt.toml").write_text("# wired\n")
+    out = run(root, "init", "--profile", "team").stdout   # adoption path: genome.toml kept
     assert "predates the worktrunk loop" in out, out
     assert "Parallel agents — worktrees" not in (root / "AGENTS.md").read_text()
 
@@ -5594,6 +5600,208 @@ def archive_flat_dedup(root: Path) -> None:
     r = run(root, "archive", "docs/three/dup.md", "--reason", "old", ok=False)
     assert r.returncode != 0 and "archive already holds" in (r.stdout + r.stderr), (r.stdout, r.stderr)
     assert (root / "docs/three/dup.md").read_text() == "# dup\n\nDIFFERENT\n"
+
+
+@case
+def kinds_verb(root: Path) -> None:
+    """`genome kinds`: the declared kinds and their record counts, read through the same
+    loader every other verb uses — a jsonl kind counts records, not its one file."""
+    new_repo(root)
+    run(root, "init")
+    assert "no kinds declared" in run(root, "kinds").stdout
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[kinds.cell]
+path = "cells"
+id = "CL-{n:03}"
+fields = { note = "text" }
+[kinds.log]
+path = "logs/events.jsonl"
+store = "jsonl"
+id = "EV-{n:04}"
+fields = { what = "text" }
+''')
+    run(root, "new", "cell", "--title", "a")
+    run(root, "new", "cell", "--title", "b")
+    run(root, "new", "log", "--title", "first")
+    run(root, "new", "log", "--title", "second")
+    run(root, "new", "log", "--title", "third")
+    out = run(root, "kinds").stdout
+    assert "cell" in out and "CL-{n:03}" in out, out
+    assert "log" in out and "EV-{n:04}" in out, out
+    assert "2 kinds, 5 records" in out, out          # 2 dir entities + 3 jsonl records in ONE file
+    j = json.loads(run(root, "kinds", "--json").stdout)
+    assert {d["kind"]: d["records"] for d in j} == {"cell": 2, "log": 3}, j
+    assert all(d["id"] for d in j), j
+
+
+@case
+def e318_zero_commit(root: Path) -> None:
+    """E318 on a git repo with ZERO commits: `git ls-files` is legitimately empty, and the
+    index tracks nothing — walking the tree instead reported every litter file as tracked."""
+    new_repo(root)
+    run(root, "init")
+    (root / "scratch.genome-lock").write_text("litter\n")   # untracked runtime state on disk
+    out = run(root, "lint", "--code", "E318", ok=False).stdout
+    assert "E318" not in out, out
+    git(root, "add", "-A"); git(root, "commit", "-qm", "init")
+    out = run(root, "lint", "--code", "E318", ok=False).stdout
+    assert "E318" not in out, out   # *.genome-lock is gitignored: still untracked, still clean
+
+
+@case
+def init_adoption_outline(root: Path) -> None:
+    """Adoption-path `genome init` (genome.toml already present) fills the same outline gap
+    fresh init does: docs/OUTLINE.md exists and the stack zone points at a real file."""
+    new_repo(root)
+    run(root, "init", "--modules", "core,outline")
+    om = root / "docs" / "OUTLINE.md"
+    assert om.is_file() and "# Outline" in om.read_text()
+    om.unlink()                          # the adopted repo lost its prose half
+    run(root, "init")                    # adoption: genome.toml kept, gaps filled
+    assert om.is_file() and "# Outline" in om.read_text()
+    out = run(root, "lint", "--code", "E001", "--all", ok=False).stdout
+    assert "OUTLINE.md" not in out, out
+
+
+@case
+def layout_lock_glob(root: Path) -> None:
+    """[layout] E031: the kernel's own *.genome-lock / *.genome-tmp litter is legal at the
+    root; an undeclared root file of any other shape still flags."""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + "\n[layout]\nenabled = true\n")
+    (root / "TODO.md.genome-lock").write_text("litter\n")
+    (root / "data.genome-tmp").write_text("litter\n")
+    out = run(root, "lint", "--code", "E031", "--all", ok=False).stdout
+    assert "genome-lock" not in out and "genome-tmp" not in out, out
+    (root / "stray.lock").write_text("x\n")
+    out = run(root, "lint", "--code", "E031", "--all", ok=False).stdout
+    assert "E031 stray.lock" in out, out
+    if shutil.which("wt") is None:
+        # no worktree loop on this machine and none was ever wired: init says nothing about it
+        assert "worktrunk" not in run(root, "init").stdout
+
+
+@case
+def field_float_unit(root: Path) -> None:
+    """float[:lo..hi][@unit] and @unit on int: in-range values pass; nan/inf, out-of-range and
+    non-numeric values are refused on write; an unreadable spec is E501 at declaration."""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[kinds.measure]
+path = "measures"
+id = "MS-{n:03}"
+fields = { dose = "float:0..1@ratio!", rate = "float", delay = "int:0..3600@seconds" }
+''')
+    run(root, "new", "measure", "--title", "ok", "--set", "dose=0.5", "--set", "rate=1.25", "--set", "delay=30")
+    for bad in ("dose=nan", "dose=inf", "dose=-inf", "dose=2", "rate=nan", "rate=abc", "delay=-1", "delay=1.5"):
+        r = run(root, "new", "measure", "--title", "bad", "--set", bad, ok=False)
+        assert r.returncode, (bad, r.returncode, r.stdout, r.stderr)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text().replace(
+        'dose = "float:0..1@ratio!"', 'dose = "float@x!"'))
+    assert "E501" in run(root, "lint", "--code", "E501", ok=False).stdout
+
+
+@case
+def field_defaults(root: Path) -> None:
+    """field_defaults fills creation-time values (`new`, explicit --set wins); a default naming an
+    unknown field or violating its spec is E501."""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[kinds.note]
+path = "notes"
+id = "NT-{n:03}"
+fields = { body = "text!", tag = "text", level = "int:0..5" }
+field_defaults = { tag = "draft", level = 2 }
+''')
+    run(root, "new", "note", "--title", "first", "--set", "body=hello")
+    fields = json.loads(run(root, "show", "NT-001", "--json").stdout)["fields"]
+    assert fields.get("tag") == "draft" and fields.get("level") == "2", fields
+    run(root, "new", "note", "--title", "second", "--set", "body=hi", "--set", "tag=final")
+    fields = json.loads(run(root, "show", "NT-002", "--json").stdout)["fields"]
+    assert fields.get("tag") == "final" and fields.get("level") == "2", fields
+    (root / "genome.toml").write_text((root / "genome.toml").read_text().replace(
+        'field_defaults = { tag = "draft", level = 2 }', 'field_defaults = { bogus = "x" }'))
+    assert "E501" in run(root, "lint", "--code", "E501", ok=False).stdout
+
+
+@case
+def key_fields_single(root: Path) -> None:
+    """key_fields relaxed to >=1: a single-field key is legal, and two live rows sharing its
+    value are still E513."""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[kinds.cell]
+path = "cells"
+id = "CL-{n:03}"
+fields = { direction = "text!" }
+states = ["live", "retired"]
+transitions = { live = ["retired"] }
+key_fields = ["direction"]
+retired_states = ["retired"]
+''')
+    assert "E501" not in run(root, "lint", "--code", "E501", ok=False).stdout
+    run(root, "new", "cell", "--title", "a", "--set", "direction=x")
+    run(root, "new", "cell", "--title", "b", "--set", "direction=x")
+    assert "E513" in run(root, "lint", "--code", "E513", ok=False).stdout
+
+
+@case
+def blueprint_merge_notes(root: Path) -> None:
+    """bp_merge_notes: a kind redeclared across an extends chain reports which member wins each
+    colliding top-level key, on both `check` and the init preflight path."""
+    new_repo(root)
+    d = root / "genome" / "blueprints"
+    d.mkdir(parents=True)
+    (d / "child.toml").write_text('''
+[blueprint]
+name = "child"
+summary = "extends mind-topology, overrides one kind key"
+extends = ["mind-topology"]
+playbook = "the loop"
+
+[kinds.engram]
+mutability = "current"
+''')
+    out = run(root, "blueprint", "check", "genome/blueprints/child.toml", "--fast").stdout
+    assert "colliding keys resolve last-in-chain" in out and "`mutability`→`child`" in out, out
+    # the init preflight walks the same chain and prints the same note (stderr) before applying
+    r = run(root, "init", "--blueprint", "child", ok=False)
+    assert "colliding keys" in (r.stdout + r.stderr), (r.stdout, r.stderr)
+
+
+@case
+def typology_exempt_dirs(root: Path) -> None:
+    """[typology.<class>] budget_exempt_dirs lifts ONLY the max_chars budget (E603/W603);
+    placement (E601) still applies everywhere."""
+    full_repo(root)
+    (root / "genome.toml").write_text((root / "genome.toml").read_text() + '''
+[typology]
+enabled = true
+profile = "minimal"
+
+[typology.record]
+allowed_dirs = ["docs/records", "docs/vault"]
+required_frontmatter = []
+max_chars = 50
+budget_mode = "error"
+budget_exempt_dirs = ["docs/vault"]
+''')
+    long_body = "word " * 30
+    for rel in ("docs/records/big.md", "docs/vault/big.md", "docs/elsewhere/big.md"):
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(f"---\ndoc_class: record\n---\n\n# big\n\n{long_body}\n")
+    out = run(root, "lint", "--code", "E603", ok=False).stdout + run(root, "lint", "--code", "E601", ok=False).stdout
+    assert "E603 docs/records/big.md" in out, out
+    assert "E603 docs/vault/big.md" not in out, out
+    assert "E601 docs/elsewhere/big.md" in out, out  # exempt dirs do not widen allowed_dirs
+
+
+@case
+def blueprint_check_fast(root: Path) -> None:
+    """`blueprint check --fast` skips the per-state walk and taint probes; a sound blueprint still PASSes."""
+    out = run(root, "blueprint", "check", "venture-pipeline", "--fast").stdout
+    assert "PASS venture-pipeline (fast)" in out, out
 
 
 if __name__ == "__main__":

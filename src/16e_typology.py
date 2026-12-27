@@ -6,7 +6,7 @@ TYPOLOGY_META_KEYS = frozenset(("profile", "enabled", "auto_archive_grace_days",
 TYPOLOGY_CLASS_KEYS = frozenset((
     "allowed_dirs", "required_frontmatter", "max_chars", "max_flat_files",
     "compile_target", "compile_block", "immutable", "exclude_from_hot_context",
-    "budget_mode", "canonical_files", "allowed_root_scripts",
+    "budget_mode", "canonical_files", "allowed_root_scripts", "budget_exempt_dirs",
 ))
 
 DEFAULT_CODE_EXTENSIONS = (
@@ -467,9 +467,12 @@ def lint_typology(cfg: Cfg, *, as_of: dt.date | None = None) -> list[str]:
             if missing:
                 out.append(f"E602 {rel} (class `{cls}`) missing required frontmatter: {', '.join(missing)}")
 
-        # E603 / W603: doc exceeds class max_chars budget
+        # E603 / W603: doc exceeds class max_chars budget. `budget_exempt_dirs` lifts ONLY this
+        # budget — placement (E601) and required frontmatter (E602) still apply inside the dirs.
         max_chars = spec.get("max_chars")
-        if isinstance(max_chars, (int, float)) and max_chars > 0 and len(text) > int(max_chars):
+        exempt = [str(x) for x in spec.get("budget_exempt_dirs", [])]
+        if (isinstance(max_chars, (int, float)) and max_chars > 0 and len(text) > int(max_chars)
+                and not (exempt and _in_allowed_dirs(rel, exempt))):
             mode = str(spec.get("budget_mode") or ("error" if cls in ("core_context", "state") else "warn")).lower()
             code = "E603" if mode == "error" else "W603"
             out.append(f"{code} {rel} (class `{cls}`) is {len(text)} chars > max_chars {int(max_chars)} — "

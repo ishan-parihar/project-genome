@@ -3,7 +3,7 @@
 import json
 JSON_CMDS = {"context", "ask", "lint", "remediate", "doctor", "new", "show", "find", "graph", "place", "card", "impact", "atlas",
             "close", "installs", "kb", "transients", "wf", "feed", "wake", "compile", "categorize", "budgets",
-            "repo-id", "state", "guard", "hooks", "layout",
+            "repo-id", "state", "guard", "hooks", "layout", "kinds",
             # kernel v2 verbs (SA4 §3): every one takes --json
             "contract", "structure", "admit", "trust", "receipts", "skill", "memory", "domains"}  # commands with a --json form
 MODULES = ("core", "records", "research", "ops", "agents", "outline", "integrity",
@@ -142,7 +142,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.27-0"
+VERSION = "2026.12.27-3"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 

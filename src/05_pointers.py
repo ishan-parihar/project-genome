@@ -87,6 +87,8 @@ def tracked(cfg: Cfg) -> list[str]:
     out = sh(cfg.root, "git", "ls-files").splitlines()
     if out:
         return [f for f in out if os.path.lexists(cfg.root / f)]  # moved-but-uncommitted files are gone
+    if is_git(cfg):
+        return []  # a repo with a zero-commit index tracks NOTHING — do not walk the tree
     found = []  # not a git repo: walk the tree, pruning dependency and build directories
     for dirpath, dirs, files in os.walk(cfg.root):
         dirs[:] = [d for d in dirs if d not in HEAVY_DIRS]

@@ -24,7 +24,7 @@ numbers drift silently — the tree's own checks exist to make that impossible.
 | `src/06_records.py` | records: prefixes, parsing, immutability |
 | `src/07_worklog.py` | the append-only worklog and its index |
 | `src/08_sections_ask.py` | section slicing, `ask`, `context`, and the authority weighting |
-| `src/09_lint_checks.py` | the lint: codes E001–E022, W000–W017, and their fixes |
+| `src/09_lint_checks.py` | the lint: the codes it emits and the fix each one names |
 | `src/09b_integrity.py` | the integrity axis: app, docs, directories |
 | `src/09c_remediation.py` | what each finding's class lets an agent do unattended |
 | `src/10_doctor.py` | the health verdict `wake` prints |
@@ -39,7 +39,7 @@ numbers drift silently — the tree's own checks exist to make that impossible.
 | `src/16d_transients.py` | scratch files and their adoption |
 | `src/17_agents_commands.py` | claims, the feed, worktrees, coordination |
 | `src/18_templates.py` | the templates `init` writes: `genome.toml`, `project.toml`, the agents doc |
-| `src/18a_kinds.py` | `kind new/move/link/set`: custom entity types and typed relations |
+| `src/18a_kinds.py` | `kinds`, `new/move/set/link/show/find`: custom entity types, typed relations, record counts |
 | `src/18b_index.py` | the index and graph: `ask --index`, `place`, `atlas` |
 | `src/18c_federation.py` | cards and cross-repo resolution |
 | `src/18d_blueprints.py` | blueprints and their playbooks |
@@ -52,7 +52,7 @@ and `09c_remediation.py` sits beside the checks that emit the codes it classifie
 
 ## How to check it
 
-`python3 scripts/test_genome.py` is the suite that gates a release: 75 cases across 8
+`python3 scripts/test_genome.py` is the suite that gates a release: 110 cases across 8
 jobs, against a scratch copy of the repo. `python3 scripts/build.py` regenerates
 `scripts/genome` from `src/`, and refuses to build under a version whose checksum was
 already published. The full chain lives in `genome.toml`'s `[core] gate`, and

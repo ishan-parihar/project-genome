@@ -9,7 +9,7 @@ STRUCTURAL_KEYS = {"id", "kind", "state", "title"}  # front-matter keys every en
 STORES = ("dir", "jsonl")
 MUTABILITY = ("current", "amendable", "append-only", "immutable")
 KIND_KEYS = {"path", "id", "store", "mutability", "fields", "states", "initial", "transitions", "evidence_on", "evidence_ref",
-             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields", "rules"}
+             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields", "rules", "field_defaults"}
 REL_KEYS = {"to", "inverse", "max", "min", "required_in", "taint", "graph", "symmetric", "default", "external_ns", "external"}
 RULE_KEYS = {"code", "message", "severity", "if_present", "if_empty", "if_state_in", "if_eq",
              "then_present", "then_non_empty", "then_enum"}
@@ -149,6 +149,7 @@ def kind_specs(cfg: Cfg) -> dict[str, dict]:
         s.setdefault("fields", {})
         s.setdefault("key_fields", [])
         s.setdefault("retired_states", [])
+        s.setdefault("field_defaults", {})
         s.setdefault("relations", {})
         s["states"] = list(s.get("states", []))
         s.setdefault("initial", s["states"][0] if s["states"] else "")
@@ -218,11 +219,20 @@ def kind_problems(cfg: Cfg) -> list[str]:
         if k.get("quarantine") and k["quarantine"] not in st:
             bad(f"quarantine state `{k['quarantine']}` is not one of its states")
         key_fields = k.get("key_fields") or []
-        if key_fields and len(key_fields) < 2:
-            bad("`key_fields` needs at least two fields — a single field is just `id`")
         for f in key_fields:
             if f not in k["fields"]:
                 bad(f"`key_fields` names `{f}`, which is not a field of this kind (the check would silently never fire)")
+        fd = k.get("field_defaults")
+        if fd is not None and not isinstance(fd, dict):
+            bad("`field_defaults` must be a table of field = value")
+        else:
+            for f, d in (fd or {}).items():
+                if f not in k["fields"]:
+                    bad(f"`field_defaults` names `{f}`, which is not a field of this kind")
+                else:
+                    err = field_error(str(k["fields"][f]), str(d).lower() if isinstance(d, bool) else str(d))
+                    if err not in (None, "spec"):
+                        bad(f"`field_defaults.{f}` default `{d}` does not satisfy `{k['fields'][f]}`")
         for r, rs in k["relations"].items():
             if not isinstance(rs, dict):
                 bad(f"relation `{r}` must be a table, e.g. {{ to = \"kind\" }}")
@@ -281,21 +291,36 @@ def kind_problems(cfg: Cfg) -> list[str]:
 
 def field_error(spec: str, value, ignore_missing: bool = False) -> str | None:
     """None when the value fits the field spec; 'spec' when the spec itself is unreadable; else a message.
-    Specs: text · int[:lo..hi] · enum:a|b|c · enum:lo..hi · date · bool; a trailing `!` makes the field required."""
+    Specs: text · int[:lo..hi][@unit] · float[:lo..hi][@unit] · enum:a|b|c · enum:lo..hi · date · bool;
+    a trailing `!` makes the field required. `@unit` is declarative metadata (validated, never stored)."""
     req = spec.endswith("!")
     base = spec.rstrip("!")
     typ, _, arg = base.partition(":")
-    if typ not in ("text", "int", "enum", "date", "bool") or (typ == "enum" and not arg):
+    if typ not in ("text", "int", "float", "enum", "date", "bool") or (typ == "enum" and not arg):
         return "spec"
+    if typ in ("int", "float"):
+        rng, sep, unit = arg.partition("@")
+        if sep and not re.fullmatch(r"[^\s|!@]+", unit):
+            return "spec"
     if value in (None, ""):
         return None if ignore_missing or not req else "is required"
     v = str(value)
     if typ == "int" or (typ == "enum" and re.fullmatch(r"-?\d+\.\.-?\d+", arg)):
         if not re.fullmatch(r"-?\d+", v):
             return f"`{v}` is not an integer"
-        m = re.fullmatch(r"(-?\d+)\.\.(-?\d+)", arg)
+        m = re.fullmatch(r"(-?\d+)\.\.(-?\d+)", arg.partition("@")[0])
         if m and not int(m.group(1)) <= int(v) <= int(m.group(2)):
-            return f"{v} is outside {arg}"
+            return f"{v} is outside {arg.partition('@')[0]}"
+    elif typ == "float":
+        try:
+            fv = float(v)
+        except ValueError:
+            return f"`{v}` is not a number"
+        if not math.isfinite(fv):
+            return f"`{v}` is not a finite number"
+        m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\.\.(-?\d+(?:\.\d+)?)", arg.partition("@")[0])
+        if m and not float(m.group(1)) <= fv <= float(m.group(2)):
+            return f"{v} is outside {arg.partition('@')[0]}"
     elif typ == "enum" and v not in arg.split("|"):
         return f"`{v}` is not one of {arg}"
     elif typ == "date" and not re.fullmatch(r"\d{4}-\d\d-\d\d", v):
@@ -518,7 +543,7 @@ def lint_kinds(cfg: Cfg) -> list[str]:
     # on its `drive` kind and lint E501'd under the PATH kernel, which did not know the keys.
     for k in specs.values():
         key_fields = k.get("key_fields") or []
-        if len(key_fields) < 2:
+        if not key_fields:
             continue
         # RETIRED/SUPERSEDED ROWS DO NOT OCCUPY THE KEY. A duplicate that has been put away is the
         # system working: supersede, never delete. If a tombstone still held the pair, the only way
@@ -665,6 +690,10 @@ def draft_entity(cfg: Cfg, k: dict, ents: dict[str, dict], title: str, sets: dic
     for f in sets:
         if f not in k["fields"]:
             die(f"`{f}` is not a field of `{k['name']}` (fields: {', '.join(k['fields']) or 'none'})")
+    fd = k.get("field_defaults")
+    if isinstance(fd, dict):  # creation-time defaults only; `genome set` writes what it is given
+        for f, d in fd.items():
+            sets.setdefault(f, str(d).lower() if isinstance(d, bool) else str(d))
     for f, spec in k["fields"].items():
         err = field_error(str(spec), sets.get(f))
         if err:
@@ -1003,6 +1032,37 @@ def cmd_find(args) -> None:
         extra = " ".join(f"{f}={v}" for f, v in e["fields"].items())[:70]
         print(f"{e['id']:12} {e['state']:12} {e['title'][:50]:50} {extra}")
     print(f"{len(hits)} {args.kind}")
+
+
+def cmd_kinds(args) -> None:
+    """The declared kinds and their record counts, from the tool's own loader.
+
+    Ported upstream 2026-12 from toe's vendored patch (G10). kind_specs() is the
+    loader: blueprints deep-merge in name order, genome.toml merges last and wins —
+    printing its keys means prose counts and tool counts cannot diverge. Counts come
+    from load_entities (NOT toe's count_kind file-count): a jsonl kind is ONE file
+    holding N records, and geroscience's ray_node is exactly that case."""
+    cfg = find_cfg()
+    specs = kind_specs(cfg)
+    if args.json:
+        ents, _ = load_entities(cfg)
+        jprint([{"kind": k, "records": sum(1 for e in ents.values() if e["kind"] == k),
+                 "id": specs[k].get("id", "")} for k in sorted(specs)])
+        return
+    if not specs:
+        print("no kinds declared (declare one under [kinds.<name>] in genome.toml)")
+        return
+    ents, _ = load_entities(cfg)
+    counts = {}
+    for e in ents.values():
+        counts[e["kind"]] = counts.get(e["kind"], 0) + 1
+    width = max(len(k) for k in specs)
+    total = 0
+    for k in sorted(specs):
+        n = counts.get(k, 0)
+        total += n
+        print(f"{k:<{width}}  {n:>5}  {specs[k].get('id', '')}")
+    print(f"{len(specs)} kinds, {total} records")
 
 
 def view_hits(cfg: Cfg, v: dict) -> list[dict]:

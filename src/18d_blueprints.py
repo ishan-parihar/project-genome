@@ -97,6 +97,34 @@ def bp_problems(chain: list[tuple]) -> list[str]:
     return out
 
 
+def bp_merge_notes(chain: list[tuple]) -> list[str]:
+    """Collision notes for `bp_check`/`bp_preflight`: when two blueprints in one chain declare the
+    same kind, deep_merge resolves each top-level key last-in-chain-wins — say which member wins
+    each colliding key instead of letting the override stay silent."""
+    declared: dict[str, list[tuple[str, dict]]] = {}
+    for name, data, text, _ in chain:
+        if not text:
+            continue
+        for kn, kd in (tomllib.loads(text).get("kinds") or {}).items():
+            declared.setdefault(kn, []).append((name, kd if isinstance(kd, dict) else {}))
+    notes = []
+    for kn, members in declared.items():
+        if len(members) < 2:
+            continue
+        setters: dict[str, list[str]] = {}
+        for name, kd in members:
+            for key in kd:
+                setters.setdefault(key, []).append(name)
+        colliding = {k: ns for k, ns in setters.items() if len(ns) > 1}
+        if not colliding:
+            continue
+        ks = ", ".join(f"`{k}`→`{ns[-1]}`" for k, ns in sorted(colliding.items()))
+        notes.append(f"note: kind `{kn}` declared by {', '.join(f'`{n}`' for n, _ in members)}; "
+                     f"colliding keys resolve last-in-chain: {ks} "
+                     f"(dicts like fields/relations merge per inner key)")
+    return notes
+
+
 def bp_modules(chain: list[tuple]) -> list[str]:
     return [m for bp in chain for m in bp[1]["blueprint"].get("modules", [])]
 
@@ -125,6 +153,8 @@ def bp_preflight(cfg: Cfg, chain: list[tuple]) -> None:
         die("the blueprint does not fit this genome:\n  " + "\n  ".join(probs))
     for c in clash:
         print(f"genome: note: kind `{c}` is already declared here; the genome's own keys win over the blueprint's", file=sys.stderr)
+    for n in bp_merge_notes(chain):
+        print(f"genome: {n}", file=sys.stderr)
 
 
 def agents_add(root: Path, chain: list[tuple]) -> list[str]:
@@ -369,7 +399,7 @@ def cmd_blueprint(args) -> None:
         names = [args.name] if args.name else list(BLUEPRINTS)
         bad = 0
         for n in names:
-            bad += bp_check(n, root, args.keep)
+            bad += bp_check(n, root, args.keep, fast=args.fast)
         raise SystemExit(2 if bad else 0)
     else:
         die(f"unknown blueprint command `{verb}`")
@@ -400,7 +430,8 @@ playbook = \'\'\'
 [kinds.{kind}]
 path = "{name}/{kind}s"            # a directory of markdown entities; use store = "jsonl" + a .jsonl path for a volume log
 id = "{pre}-{{n:04}}"
-fields = {{ statement = "text!" }}   # text · int[:lo..hi] · enum:a|b|c · date · bool; a trailing ! makes it required
+fields = {{ statement = "text!", dose = "float:0..1@ratio", count = "int:0..10@ms" }}   # text · int[:lo..hi][@unit] · float[:lo..hi][@unit] · enum:a|b|c · date · bool; @unit is metadata; a trailing ! makes it required
+field_defaults = {{ dose = "0.5" }}   # optional: field = value applied at creation (`new`, batch, seed); `set` writes only what it is given
 states = ["open", "done"]
 transitions = {{ open = ["done"] }}
 evidence_on = ["done"]              # moving into these needs --evidence
@@ -431,7 +462,9 @@ def sample_value(spec: str, field: str) -> str:
     if typ == "enum":
         return re.sub(r"\.\..*", "", arg) if re.fullmatch(r"-?\d+\.\.-?\d+", arg) else arg.split("|")[0]
     if typ == "int":
-        return arg.split("..")[0] or "1" if arg else "1"
+        return arg.split("@")[0].split("..")[0] or "1" if arg else "1"
+    if typ == "float":
+        return arg.split("@")[0].split("..")[0] or "0.5"
     return {"date": "2026-01-01", "bool": "true"}.get(typ, f"sample {field}")
 
 
@@ -452,9 +485,10 @@ def state_path(k: dict, start: str, goal) -> list[str] | None:
     return None
 
 
-def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
+def bp_check(spec: str, root: Path | None, keep: bool = False, fast: bool = False) -> int:
     """Initialise the blueprint in a scratch dir and drive the real CLI over every kind, relation, state, taint edge
-    and view that the declaration implies. Returns 1 on failure. The same loop is a mechanical eval of any blueprint."""
+    and view that the declaration implies. Returns 1 on failure. The same loop is a mechanical eval of any blueprint.
+    `fast` skips the per-state walk and taint probes (declaration + entity/relation/view smoke only)."""
     import tempfile, shutil
     chain = bp_chain([spec], root)
     label = chain[-1][0]
@@ -462,6 +496,8 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
     if probs:
         print(f"FAIL {label}: declaration\n  " + "\n  ".join(probs))
         return 1
+    for n in bp_merge_notes(chain):
+        print(n)
     tmp = Path(tempfile.mkdtemp(prefix="genome-bp-"))
     calls = 0
     me = [sys.executable, os.path.abspath(__file__)]
@@ -584,42 +620,43 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
                 stats["moves"] += 1
             return w
 
-        # 3. every state of every kind is reached (the transition graph is a state machine that can be walked)
-        for kn, k in specs.items():
-            for s in k["states"]:
-                if s != k["initial"]:
-                    walk(kn, lambda x, s=s: x == s)
-        # 4. every taint edge, as it happens in life: the target goes bad after the pointer exists. Lint flags the
-        #    pointer (E510); a new pointer to it is refused on write; quarantining the pointer clears the flag.
-        for kn, k in specs.items():
-            for r, rs in k["relations"].items():
-                if not rs.get("taint"):
-                    continue
-                tkn = next((t for t in str(rs["to"]).split("|") if t in specs and set(rs["taint"]) & set(specs[t]["states"])), None)
-                if tkn is None:
-                    continue
-                ts, q = next(s for s in rs["taint"] if s in specs[tkn]["states"]), k["quarantine"]
-                target = make(tkn)
-                src = make(kn, {r: [target]})
-                if k["initial"] == q:  # a pointer that starts in quarantine is exempt: take it out first
-                    walk(kn, lambda x, q=q: x != q, w=src)
-                walk(tkn, lambda x, ts=ts: x == ts, w=target)
-                out = run("lint", ok=(0, 2))
-                if not any(ln.startswith("E510") and src in ln for ln in out.splitlines()):
-                    raise SmokeFail(f"taint: {src} ({kn}.{r}) points at {target} in `{ts}` but lint did not flag it (E510)")
-                if src not in run("impact", target, "--to", ts):
-                    raise SmokeFail(f"impact: `genome impact {target} --to {ts}` does not list {src}, which lint flags")
-                if k["initial"] != q:
-                    try:
-                        make(kn, {r: [target]})
-                        raise SmokeFail(f"taint: a new {kn} was created pointing at {target} in `{ts}`; it should be refused")
-                    except SmokeFail as ex:
-                        if "should be refused" in str(ex):
-                            raise
-                run("move", src, q, "--evidence", target)
-                if any(ln.startswith("E510") and src in ln for ln in run("lint", ok=(0, 2)).splitlines()):
-                    raise SmokeFail(f"taint: {src} was quarantined but lint still flags it")
-                stats["taint probes"] += 1
+        if not fast:
+            # 3. every state of every kind is reached (the transition graph is a state machine that can be walked)
+            for kn, k in specs.items():
+                for s in k["states"]:
+                    if s != k["initial"]:
+                        walk(kn, lambda x, s=s: x == s)
+            # 4. every taint edge, as it happens in life: the target goes bad after the pointer exists. Lint flags the
+            #    pointer (E510); a new pointer to it is refused on write; quarantining the pointer clears the flag.
+            for kn, k in specs.items():
+                for r, rs in k["relations"].items():
+                    if not rs.get("taint"):
+                        continue
+                    tkn = next((t for t in str(rs["to"]).split("|") if t in specs and set(rs["taint"]) & set(specs[t]["states"])), None)
+                    if tkn is None:
+                        continue
+                    ts, q = next(s for s in rs["taint"] if s in specs[tkn]["states"]), k["quarantine"]
+                    target = make(tkn)
+                    src = make(kn, {r: [target]})
+                    if k["initial"] == q:  # a pointer that starts in quarantine is exempt: take it out first
+                        walk(kn, lambda x, q=q: x != q, w=src)
+                    walk(tkn, lambda x, ts=ts: x == ts, w=target)
+                    out = run("lint", ok=(0, 2))
+                    if not any(ln.startswith("E510") and src in ln for ln in out.splitlines()):
+                        raise SmokeFail(f"taint: {src} ({kn}.{r}) points at {target} in `{ts}` but lint did not flag it (E510)")
+                    if src not in run("impact", target, "--to", ts):
+                        raise SmokeFail(f"impact: `genome impact {target} --to {ts}` does not list {src}, which lint flags")
+                    if k["initial"] != q:
+                        try:
+                            make(kn, {r: [target]})
+                            raise SmokeFail(f"taint: a new {kn} was created pointing at {target} in `{ts}`; it should be refused")
+                        except SmokeFail as ex:
+                            if "should be refused" in str(ex):
+                                raise
+                    run("move", src, q, "--evidence", target)
+                    if any(ln.startswith("E510") and src in ln for ln in run("lint", ok=(0, 2)).splitlines()):
+                        raise SmokeFail(f"taint: {src} was quarantined but lint still flags it")
+                    stats["taint probes"] += 1
         lint = run("lint", ok=(0, 2))
         errs = [ln for ln in lint.splitlines() if re.match(r"E\d", ln)]
         if errs:
@@ -638,7 +675,7 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
         return 1
     if not keep:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"PASS {label}: {len(specs)} kinds, {sum(len(k['relations']) for k in specs.values())} relations, "
+    print(f"PASS {label}{' (fast)' if fast else ''}: {len(specs)} kinds, {sum(len(k['relations']) for k in specs.values())} relations, "
           f"{sum(len(k['states']) for k in specs.values())} states ({stats['moves']} moves), {stats['taint probes']} taint probe(s), "
           f"{len(cfg.views)} views; {calls} CLI calls; wake {len(wake)} bytes (~{len(wake) // 4} tokens)"
           + (f"\n    scratch genome kept: {tmp}" if keep else ""))
