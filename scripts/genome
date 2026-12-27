@@ -188,7 +188,7 @@ ERR = 2
 MIN_CHUNK = 5  # lines; `ask` hits narrower than this point at a lead line without its content
 HUB_NODE_CAP = 3000  # nodes; above this `graph hubs` ranks by degree and says betweenness was not computed
 _TMP_SEQ = itertools.count()  # makes each atomic_write temp name unique within this process too
-VERSION = "2026.12.27-1"
+VERSION = "2026.12.27-2"
 # bump for every behavioural change: a released checksum is what the fleet compares its
 # vendored copies against, so rebuilding over a released version is refused outright.
 
@@ -9400,7 +9400,7 @@ TYPOLOGY_META_KEYS = frozenset(("profile", "enabled", "auto_archive_grace_days",
 TYPOLOGY_CLASS_KEYS = frozenset((
     "allowed_dirs", "required_frontmatter", "max_chars", "max_flat_files",
     "compile_target", "compile_block", "immutable", "exclude_from_hot_context",
-    "budget_mode", "canonical_files", "allowed_root_scripts",
+    "budget_mode", "canonical_files", "allowed_root_scripts", "budget_exempt_dirs",
 ))
 
 DEFAULT_CODE_EXTENSIONS = (
@@ -9861,9 +9861,12 @@ def lint_typology(cfg: Cfg, *, as_of: dt.date | None = None) -> list[str]:
             if missing:
                 out.append(f"E602 {rel} (class `{cls}`) missing required frontmatter: {', '.join(missing)}")
 
-        # E603 / W603: doc exceeds class max_chars budget
+        # E603 / W603: doc exceeds class max_chars budget. `budget_exempt_dirs` lifts ONLY this
+        # budget — placement (E601) and required frontmatter (E602) still apply inside the dirs.
         max_chars = spec.get("max_chars")
-        if isinstance(max_chars, (int, float)) and max_chars > 0 and len(text) > int(max_chars):
+        exempt = [str(x) for x in spec.get("budget_exempt_dirs", [])]
+        if (isinstance(max_chars, (int, float)) and max_chars > 0 and len(text) > int(max_chars)
+                and not (exempt and _in_allowed_dirs(rel, exempt))):
             mode = str(spec.get("budget_mode") or ("error" if cls in ("core_context", "state") else "warn")).lower()
             code = "E603" if mode == "error" else "W603"
             out.append(f"{code} {rel} (class `{cls}`) is {len(text)} chars > max_chars {int(max_chars)} — "
@@ -13962,7 +13965,7 @@ STRUCTURAL_KEYS = {"id", "kind", "state", "title"}  # front-matter keys every en
 STORES = ("dir", "jsonl")
 MUTABILITY = ("current", "amendable", "append-only", "immutable")
 KIND_KEYS = {"path", "id", "store", "mutability", "fields", "states", "initial", "transitions", "evidence_on", "evidence_ref",
-             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields", "rules"}
+             "human_only", "quarantine", "retired_states", "relations", "description", "key_fields", "rules", "field_defaults"}
 REL_KEYS = {"to", "inverse", "max", "min", "required_in", "taint", "graph", "symmetric", "default", "external_ns", "external"}
 RULE_KEYS = {"code", "message", "severity", "if_present", "if_empty", "if_state_in", "if_eq",
              "then_present", "then_non_empty", "then_enum"}
@@ -14102,6 +14105,7 @@ def kind_specs(cfg: Cfg) -> dict[str, dict]:
         s.setdefault("fields", {})
         s.setdefault("key_fields", [])
         s.setdefault("retired_states", [])
+        s.setdefault("field_defaults", {})
         s.setdefault("relations", {})
         s["states"] = list(s.get("states", []))
         s.setdefault("initial", s["states"][0] if s["states"] else "")
@@ -14171,11 +14175,20 @@ def kind_problems(cfg: Cfg) -> list[str]:
         if k.get("quarantine") and k["quarantine"] not in st:
             bad(f"quarantine state `{k['quarantine']}` is not one of its states")
         key_fields = k.get("key_fields") or []
-        if key_fields and len(key_fields) < 2:
-            bad("`key_fields` needs at least two fields — a single field is just `id`")
         for f in key_fields:
             if f not in k["fields"]:
                 bad(f"`key_fields` names `{f}`, which is not a field of this kind (the check would silently never fire)")
+        fd = k.get("field_defaults")
+        if fd is not None and not isinstance(fd, dict):
+            bad("`field_defaults` must be a table of field = value")
+        else:
+            for f, d in (fd or {}).items():
+                if f not in k["fields"]:
+                    bad(f"`field_defaults` names `{f}`, which is not a field of this kind")
+                else:
+                    err = field_error(str(k["fields"][f]), str(d).lower() if isinstance(d, bool) else str(d))
+                    if err not in (None, "spec"):
+                        bad(f"`field_defaults.{f}` default `{d}` does not satisfy `{k['fields'][f]}`")
         for r, rs in k["relations"].items():
             if not isinstance(rs, dict):
                 bad(f"relation `{r}` must be a table, e.g. {{ to = \"kind\" }}")
@@ -14234,21 +14247,36 @@ def kind_problems(cfg: Cfg) -> list[str]:
 
 def field_error(spec: str, value, ignore_missing: bool = False) -> str | None:
     """None when the value fits the field spec; 'spec' when the spec itself is unreadable; else a message.
-    Specs: text · int[:lo..hi] · enum:a|b|c · enum:lo..hi · date · bool; a trailing `!` makes the field required."""
+    Specs: text · int[:lo..hi][@unit] · float[:lo..hi][@unit] · enum:a|b|c · enum:lo..hi · date · bool;
+    a trailing `!` makes the field required. `@unit` is declarative metadata (validated, never stored)."""
     req = spec.endswith("!")
     base = spec.rstrip("!")
     typ, _, arg = base.partition(":")
-    if typ not in ("text", "int", "enum", "date", "bool") or (typ == "enum" and not arg):
+    if typ not in ("text", "int", "float", "enum", "date", "bool") or (typ == "enum" and not arg):
         return "spec"
+    if typ in ("int", "float"):
+        rng, sep, unit = arg.partition("@")
+        if sep and not re.fullmatch(r"[^\s|!@]+", unit):
+            return "spec"
     if value in (None, ""):
         return None if ignore_missing or not req else "is required"
     v = str(value)
     if typ == "int" or (typ == "enum" and re.fullmatch(r"-?\d+\.\.-?\d+", arg)):
         if not re.fullmatch(r"-?\d+", v):
             return f"`{v}` is not an integer"
-        m = re.fullmatch(r"(-?\d+)\.\.(-?\d+)", arg)
+        m = re.fullmatch(r"(-?\d+)\.\.(-?\d+)", arg.partition("@")[0])
         if m and not int(m.group(1)) <= int(v) <= int(m.group(2)):
-            return f"{v} is outside {arg}"
+            return f"{v} is outside {arg.partition('@')[0]}"
+    elif typ == "float":
+        try:
+            fv = float(v)
+        except ValueError:
+            return f"`{v}` is not a number"
+        if not math.isfinite(fv):
+            return f"`{v}` is not a finite number"
+        m = re.fullmatch(r"(-?\d+(?:\.\d+)?)\.\.(-?\d+(?:\.\d+)?)", arg.partition("@")[0])
+        if m and not float(m.group(1)) <= fv <= float(m.group(2)):
+            return f"{v} is outside {arg.partition('@')[0]}"
     elif typ == "enum" and v not in arg.split("|"):
         return f"`{v}` is not one of {arg}"
     elif typ == "date" and not re.fullmatch(r"\d{4}-\d\d-\d\d", v):
@@ -14471,7 +14499,7 @@ def lint_kinds(cfg: Cfg) -> list[str]:
     # on its `drive` kind and lint E501'd under the PATH kernel, which did not know the keys.
     for k in specs.values():
         key_fields = k.get("key_fields") or []
-        if len(key_fields) < 2:
+        if not key_fields:
             continue
         # RETIRED/SUPERSEDED ROWS DO NOT OCCUPY THE KEY. A duplicate that has been put away is the
         # system working: supersede, never delete. If a tombstone still held the pair, the only way
@@ -14618,6 +14646,10 @@ def draft_entity(cfg: Cfg, k: dict, ents: dict[str, dict], title: str, sets: dic
     for f in sets:
         if f not in k["fields"]:
             die(f"`{f}` is not a field of `{k['name']}` (fields: {', '.join(k['fields']) or 'none'})")
+    fd = k.get("field_defaults")
+    if isinstance(fd, dict):  # creation-time defaults only; `genome set` writes what it is given
+        for f, d in fd.items():
+            sets.setdefault(f, str(d).lower() if isinstance(d, bool) else str(d))
     for f, spec in k["fields"].items():
         err = field_error(str(spec), sets.get(f))
         if err:
@@ -17022,6 +17054,34 @@ def bp_problems(chain: list[tuple]) -> list[str]:
     return out
 
 
+def bp_merge_notes(chain: list[tuple]) -> list[str]:
+    """Collision notes for `bp_check`/`bp_preflight`: when two blueprints in one chain declare the
+    same kind, deep_merge resolves each top-level key last-in-chain-wins — say which member wins
+    each colliding key instead of letting the override stay silent."""
+    declared: dict[str, list[tuple[str, dict]]] = {}
+    for name, data, text, _ in chain:
+        if not text:
+            continue
+        for kn, kd in (tomllib.loads(text).get("kinds") or {}).items():
+            declared.setdefault(kn, []).append((name, kd if isinstance(kd, dict) else {}))
+    notes = []
+    for kn, members in declared.items():
+        if len(members) < 2:
+            continue
+        setters: dict[str, list[str]] = {}
+        for name, kd in members:
+            for key in kd:
+                setters.setdefault(key, []).append(name)
+        colliding = {k: ns for k, ns in setters.items() if len(ns) > 1}
+        if not colliding:
+            continue
+        ks = ", ".join(f"`{k}`→`{ns[-1]}`" for k, ns in sorted(colliding.items()))
+        notes.append(f"note: kind `{kn}` declared by {', '.join(f'`{n}`' for n, _ in members)}; "
+                     f"colliding keys resolve last-in-chain: {ks} "
+                     f"(dicts like fields/relations merge per inner key)")
+    return notes
+
+
 def bp_modules(chain: list[tuple]) -> list[str]:
     return [m for bp in chain for m in bp[1]["blueprint"].get("modules", [])]
 
@@ -17050,6 +17110,8 @@ def bp_preflight(cfg: Cfg, chain: list[tuple]) -> None:
         die("the blueprint does not fit this genome:\n  " + "\n  ".join(probs))
     for c in clash:
         print(f"genome: note: kind `{c}` is already declared here; the genome's own keys win over the blueprint's", file=sys.stderr)
+    for n in bp_merge_notes(chain):
+        print(f"genome: {n}", file=sys.stderr)
 
 
 def agents_add(root: Path, chain: list[tuple]) -> list[str]:
@@ -17294,7 +17356,7 @@ def cmd_blueprint(args) -> None:
         names = [args.name] if args.name else list(BLUEPRINTS)
         bad = 0
         for n in names:
-            bad += bp_check(n, root, args.keep)
+            bad += bp_check(n, root, args.keep, fast=args.fast)
         raise SystemExit(2 if bad else 0)
     else:
         die(f"unknown blueprint command `{verb}`")
@@ -17325,7 +17387,8 @@ playbook = \'\'\'
 [kinds.{kind}]
 path = "{name}/{kind}s"            # a directory of markdown entities; use store = "jsonl" + a .jsonl path for a volume log
 id = "{pre}-{{n:04}}"
-fields = {{ statement = "text!" }}   # text · int[:lo..hi] · enum:a|b|c · date · bool; a trailing ! makes it required
+fields = {{ statement = "text!", dose = "float:0..1@ratio", count = "int:0..10@ms" }}   # text · int[:lo..hi][@unit] · float[:lo..hi][@unit] · enum:a|b|c · date · bool; @unit is metadata; a trailing ! makes it required
+field_defaults = {{ dose = "0.5" }}   # optional: field = value applied at creation (`new`, batch, seed); `set` writes only what it is given
 states = ["open", "done"]
 transitions = {{ open = ["done"] }}
 evidence_on = ["done"]              # moving into these needs --evidence
@@ -17356,7 +17419,9 @@ def sample_value(spec: str, field: str) -> str:
     if typ == "enum":
         return re.sub(r"\.\..*", "", arg) if re.fullmatch(r"-?\d+\.\.-?\d+", arg) else arg.split("|")[0]
     if typ == "int":
-        return arg.split("..")[0] or "1" if arg else "1"
+        return arg.split("@")[0].split("..")[0] or "1" if arg else "1"
+    if typ == "float":
+        return arg.split("@")[0].split("..")[0] or "0.5"
     return {"date": "2026-01-01", "bool": "true"}.get(typ, f"sample {field}")
 
 
@@ -17377,9 +17442,10 @@ def state_path(k: dict, start: str, goal) -> list[str] | None:
     return None
 
 
-def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
+def bp_check(spec: str, root: Path | None, keep: bool = False, fast: bool = False) -> int:
     """Initialise the blueprint in a scratch dir and drive the real CLI over every kind, relation, state, taint edge
-    and view that the declaration implies. Returns 1 on failure. The same loop is a mechanical eval of any blueprint."""
+    and view that the declaration implies. Returns 1 on failure. The same loop is a mechanical eval of any blueprint.
+    `fast` skips the per-state walk and taint probes (declaration + entity/relation/view smoke only)."""
     import tempfile, shutil
     chain = bp_chain([spec], root)
     label = chain[-1][0]
@@ -17387,6 +17453,8 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
     if probs:
         print(f"FAIL {label}: declaration\n  " + "\n  ".join(probs))
         return 1
+    for n in bp_merge_notes(chain):
+        print(n)
     tmp = Path(tempfile.mkdtemp(prefix="genome-bp-"))
     calls = 0
     me = [sys.executable, os.path.abspath(__file__)]
@@ -17509,42 +17577,43 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
                 stats["moves"] += 1
             return w
 
-        # 3. every state of every kind is reached (the transition graph is a state machine that can be walked)
-        for kn, k in specs.items():
-            for s in k["states"]:
-                if s != k["initial"]:
-                    walk(kn, lambda x, s=s: x == s)
-        # 4. every taint edge, as it happens in life: the target goes bad after the pointer exists. Lint flags the
-        #    pointer (E510); a new pointer to it is refused on write; quarantining the pointer clears the flag.
-        for kn, k in specs.items():
-            for r, rs in k["relations"].items():
-                if not rs.get("taint"):
-                    continue
-                tkn = next((t for t in str(rs["to"]).split("|") if t in specs and set(rs["taint"]) & set(specs[t]["states"])), None)
-                if tkn is None:
-                    continue
-                ts, q = next(s for s in rs["taint"] if s in specs[tkn]["states"]), k["quarantine"]
-                target = make(tkn)
-                src = make(kn, {r: [target]})
-                if k["initial"] == q:  # a pointer that starts in quarantine is exempt: take it out first
-                    walk(kn, lambda x, q=q: x != q, w=src)
-                walk(tkn, lambda x, ts=ts: x == ts, w=target)
-                out = run("lint", ok=(0, 2))
-                if not any(ln.startswith("E510") and src in ln for ln in out.splitlines()):
-                    raise SmokeFail(f"taint: {src} ({kn}.{r}) points at {target} in `{ts}` but lint did not flag it (E510)")
-                if src not in run("impact", target, "--to", ts):
-                    raise SmokeFail(f"impact: `genome impact {target} --to {ts}` does not list {src}, which lint flags")
-                if k["initial"] != q:
-                    try:
-                        make(kn, {r: [target]})
-                        raise SmokeFail(f"taint: a new {kn} was created pointing at {target} in `{ts}`; it should be refused")
-                    except SmokeFail as ex:
-                        if "should be refused" in str(ex):
-                            raise
-                run("move", src, q, "--evidence", target)
-                if any(ln.startswith("E510") and src in ln for ln in run("lint", ok=(0, 2)).splitlines()):
-                    raise SmokeFail(f"taint: {src} was quarantined but lint still flags it")
-                stats["taint probes"] += 1
+        if not fast:
+            # 3. every state of every kind is reached (the transition graph is a state machine that can be walked)
+            for kn, k in specs.items():
+                for s in k["states"]:
+                    if s != k["initial"]:
+                        walk(kn, lambda x, s=s: x == s)
+            # 4. every taint edge, as it happens in life: the target goes bad after the pointer exists. Lint flags the
+            #    pointer (E510); a new pointer to it is refused on write; quarantining the pointer clears the flag.
+            for kn, k in specs.items():
+                for r, rs in k["relations"].items():
+                    if not rs.get("taint"):
+                        continue
+                    tkn = next((t for t in str(rs["to"]).split("|") if t in specs and set(rs["taint"]) & set(specs[t]["states"])), None)
+                    if tkn is None:
+                        continue
+                    ts, q = next(s for s in rs["taint"] if s in specs[tkn]["states"]), k["quarantine"]
+                    target = make(tkn)
+                    src = make(kn, {r: [target]})
+                    if k["initial"] == q:  # a pointer that starts in quarantine is exempt: take it out first
+                        walk(kn, lambda x, q=q: x != q, w=src)
+                    walk(tkn, lambda x, ts=ts: x == ts, w=target)
+                    out = run("lint", ok=(0, 2))
+                    if not any(ln.startswith("E510") and src in ln for ln in out.splitlines()):
+                        raise SmokeFail(f"taint: {src} ({kn}.{r}) points at {target} in `{ts}` but lint did not flag it (E510)")
+                    if src not in run("impact", target, "--to", ts):
+                        raise SmokeFail(f"impact: `genome impact {target} --to {ts}` does not list {src}, which lint flags")
+                    if k["initial"] != q:
+                        try:
+                            make(kn, {r: [target]})
+                            raise SmokeFail(f"taint: a new {kn} was created pointing at {target} in `{ts}`; it should be refused")
+                        except SmokeFail as ex:
+                            if "should be refused" in str(ex):
+                                raise
+                    run("move", src, q, "--evidence", target)
+                    if any(ln.startswith("E510") and src in ln for ln in run("lint", ok=(0, 2)).splitlines()):
+                        raise SmokeFail(f"taint: {src} was quarantined but lint still flags it")
+                    stats["taint probes"] += 1
         lint = run("lint", ok=(0, 2))
         errs = [ln for ln in lint.splitlines() if re.match(r"E\d", ln)]
         if errs:
@@ -17563,7 +17632,7 @@ def bp_check(spec: str, root: Path | None, keep: bool = False) -> int:
         return 1
     if not keep:
         shutil.rmtree(tmp, ignore_errors=True)
-    print(f"PASS {label}: {len(specs)} kinds, {sum(len(k['relations']) for k in specs.values())} relations, "
+    print(f"PASS {label}{' (fast)' if fast else ''}: {len(specs)} kinds, {sum(len(k['relations']) for k in specs.values())} relations, "
           f"{sum(len(k['states']) for k in specs.values())} states ({stats['moves']} moves), {stats['taint probes']} taint probe(s), "
           f"{len(cfg.views)} views; {calls} CLI calls; wake {len(wake)} bytes (~{len(wake) // 4} tokens)"
           + (f"\n    scratch genome kept: {tmp}" if keep else ""))
@@ -20902,6 +20971,7 @@ def main() -> None:
     s.add_argument("--from", dest="base", metavar="BASE", help="new: extend this blueprint")
     s.add_argument("--toml", action="store_true", help="show: the raw file"); s.add_argument("--playbook", action="store_true", help="show: the loop only")
     s.add_argument("--keep", action="store_true", help="check: keep the scratch genome")
+    s.add_argument("--fast", action="store_true", help="check: declaration + smoke only; skip the per-state walk and taint probes")
     s = add("place", cmd_place, "where does this text land: candidate kinds, nearest entities, proposed edges")
     # `text` is OPTIONAL because `--file` is a whole other question asked through the same
     # command: `genome place --file plan` has no prose to place, and requiring it would force

@@ -36,7 +36,7 @@ why `scripts/releases.txt` can compare checksums.
 ```
 src/NN_*.py           40 source modules, the only place the CLI is edited
 scripts/build.py      the concatenator; --check exits 1 when scripts/genome is stale
-scripts/genome        the built artifact (21,228 lines) — generated, never hand-edited
+scripts/genome        the built artifact (21,298 lines) — generated, never hand-edited
 scripts/releases.txt  VERSION -> sha256, the release ledger `genome upgrade` compares
 references/*.md       17 manuals: the rules, the modules, the lint codes, blueprints
 blueprints/*.toml     5 ready-made KB shapes, embedded into the build
@@ -72,7 +72,7 @@ hash-chained JSONL a human approves into — nothing self-applies).
 ## Gate
 
 ```
-python3 scripts/test_genome.py     # 104/104 suites: the CLI, against a scratch copy
+python3 scripts/test_genome.py     # 110/110 suites: the CLI, against a scratch copy
 ```
 
 The `[core] gate` here is `pytest -q`, which collects the `tests/` scratch-repo
@@ -82,7 +82,7 @@ byte parity with the vendored `scripts/genome`.
 
 | suite | what it proves | last measured |
 |---|---|---|
-| `scripts/test_genome.py` | 104/104 cases: the CLI against a scratch copy, never your project | 2026-12-27 |
+| `scripts/test_genome.py` | 110/110 cases: the CLI against a scratch copy, never your project | 2026-12-27 |
 | `scripts/test_package.py` | 10/10: the wheel installs, the console script and `-m` both run, byte parity, the installed-mode cases read no live machine state, and the sdist ships the files its own suites need | 2026-11-05 |
 | `scripts/test_package_modes.py` | 8/8: the sdist path, the whole command surface in installed mode, the exit codes a CI job chains on, and the Python floor | 2026-11-05 |
 | `scripts/check_docs_lint.py` | 11/11: the docs gate — a failing check fails the gate, `--staged` reports on the commit, `--json` stdout is one document | 2026-11-05 |

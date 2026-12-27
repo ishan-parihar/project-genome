@@ -73,11 +73,15 @@ allowed_root_scripts = ["deploy-*.sh", "provision-host.sh"]   # NEW class key (v
 
 Class keys: `allowed_dirs`, `canonical_files`, `required_frontmatter`, `max_chars`,
 `max_flat_files`, `compile_target`, `compile_block`, `immutable`,
-`exclude_from_hot_context`, `budget_mode` (`error`|`warn`), `allowed_root_scripts`.
+`exclude_from_hot_context`, `budget_mode` (`error`|`warn`), `allowed_root_scripts`,
+`budget_exempt_dirs`.
 `allowed_root_scripts` is the one key that feeds the **ops** checks, not the doc
 rules: globs naming root-level entrypoint scripts (`deploy-*.sh`) that W017/E306
 must never call stray. It is collected across all classes, so declare it under
-whichever class owns context.
+whichever class owns context. `budget_exempt_dirs` names directories whose docs are
+exempt from the `max_chars` budget only — E603/W603 do not fire there, while E601
+(placement) and E602 (required frontmatter) still do. Use it for dirs that hold
+generated or vendored prose a human does not curate.
 
 ## The lint codes
 

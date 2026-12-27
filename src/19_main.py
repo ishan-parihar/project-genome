@@ -118,6 +118,7 @@ def main() -> None:
     s.add_argument("--from", dest="base", metavar="BASE", help="new: extend this blueprint")
     s.add_argument("--toml", action="store_true", help="show: the raw file"); s.add_argument("--playbook", action="store_true", help="show: the loop only")
     s.add_argument("--keep", action="store_true", help="check: keep the scratch genome")
+    s.add_argument("--fast", action="store_true", help="check: declaration + smoke only; skip the per-state walk and taint probes")
     s = add("place", cmd_place, "where does this text land: candidate kinds, nearest entities, proposed edges")
     # `text` is OPTIONAL because `--file` is a whole other question asked through the same
     # command: `genome place --file plan` has no prose to place, and requiring it would force

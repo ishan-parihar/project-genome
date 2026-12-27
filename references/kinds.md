@@ -18,7 +18,7 @@ transitions = { captured = ["mapped"], mapped = ["integrated", "captured"], inte
 evidence_on = ["integrated"]         # entering this state needs --evidence <existing path | commit:<sha> | URL>
 evidence_ref = { integrated = "note?state=reviewed" }   # optional: that evidence must be an entity of this kind (and field/state)
 human_only = ["canonical"]           # needs --human <name>; lint warns if history lacks the sign-off
-key_fields = ["direction", "scope"]  # optional: two or more fields whose tuple is the entity's identity — a second live row with the same tuple is E513; rows in `retired_states` (or `quarantine`) do not occupy the key
+key_fields = ["direction", "scope"]  # optional: one or more fields whose tuple is the entity's identity — a second live row with the same tuple is E513; rows in `retired_states` (or `quarantine`) do not occupy the key
 retired_states = ["retired"]         # optional: states whose rows are tombstones for key purposes
 mutability = "current"               # current | amendable | append-only | immutable
 [kinds.engram.relations]
@@ -26,8 +26,13 @@ triggers = { to = "engram|emotion", inverse = "triggered-by" }
 belongs_to = { to = "emotion", max = 1 }
 ```
 
-- **Field types:** `text`, `int`, `int:lo..hi`, `enum:a|b|c`, `enum:lo..hi`, `date`, `bool`. A trailing `!` marks it
-  required. Names `id kind state title` are reserved.
+- **Field types:** `text`, `int[:lo..hi]`, `float[:lo..hi]`, `enum:a|b|c`, `enum:lo..hi`, `date`, `bool`.
+  A trailing `!` marks it required. `int` and `float` accept an optional `@unit` suffix
+  (`int:0..3600@seconds`, `float:0..1@ratio`) — declarative metadata naming the unit, validated for shape and
+  never stored. `float` rejects `nan`/`inf`. Names `id kind state title` are reserved.
+- **`field_defaults = { f = v }`:** optional per-kind table of creation-time defaults. `new`, `new --batch` and
+  blueprint seeds fill them in; an explicit `--set` always wins. `genome set` writes only what it is given —
+  defaults never appear on update. Each default must satisfy its field's spec.
 - **Transitions:** omit them and any state may follow any other. With them, a state not listed as a key is terminal.
 - **Relations** are stored once, forward. The inverse name is only a label for reading (`show`, `graph`). `to` is a
   `|` list of kinds or `*`. Keys:

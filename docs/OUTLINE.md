@@ -52,7 +52,7 @@ and `09c_remediation.py` sits beside the checks that emit the codes it classifie
 
 ## How to check it
 
-`python3 scripts/test_genome.py` is the suite that gates a release: 104 cases across 8
+`python3 scripts/test_genome.py` is the suite that gates a release: 110 cases across 8
 jobs, against a scratch copy of the repo. `python3 scripts/build.py` regenerates
 `scripts/genome` from `src/`, and refuses to build under a version whose checksum was
 already published. The full chain lives in `genome.toml`'s `[core] gate`, and
