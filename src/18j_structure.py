@@ -135,15 +135,21 @@ def _norm_struct_path(p: str) -> str:
 def _structure_allow_entries(cfg: Cfg) -> list[dict]:
     """`[structure] allow` rows: inline tables {path, kind, reason}; a bare
     string is tolerated as {"path": s}. Malformed rows are dropped here and
-    reported as E323 by _structure_cfg's caller-side check."""
+    reported as E323 by _structure_cfg's caller-side check. Extra string
+    keys survive the round-trip so `sync --apply` never silently rewrites a
+    hand-declared entry's metadata (kernel v2 F7)."""
     sec = cfg.sec.get("structure")
     raw = sec.get("allow") if isinstance(sec, dict) else []
     out = []
     for e in (raw or []):
         if isinstance(e, dict) and str(e.get("path") or "").strip():
-            out.append({"path": _norm_struct_path(str(e["path"])),
-                        "kind": str(e.get("kind") or "module"),
-                        "reason": str(e.get("reason") or "")})
+            row = {"path": _norm_struct_path(str(e["path"])),
+                   "kind": str(e.get("kind") or "module"),
+                   "reason": str(e.get("reason") or "")}
+            for k, v in e.items():
+                if k not in row and isinstance(v, str):
+                    row[k] = v
+            out.append(row)
         elif isinstance(e, str) and e.strip():
             out.append({"path": _norm_struct_path(e), "kind": "module",
                         "reason": ""})
@@ -854,6 +860,20 @@ def _structure_sync(cfg: Cfg, args) -> None:
             "[structure] allow", ERR)
     entries = _structure_allow_entries(cfg)
     have = {e["path"] for e in entries}
+    # F7: pre-existing allow entries naming ephemeral dirs are E322 findings —
+    # sync carries them through (never proposes new ones: the tree walk
+    # prunes the denylist) but must say so instead of silently rewriting.
+    try:
+        st, _probs = _structure_cfg(cfg)
+        deny = set(_structure_ephemeral_denylist(cfg, st))
+        eph = sorted(e["path"] for e in entries
+                     if e["path"].split("/")[0] in deny)
+    except Exception:
+        eph = []
+    if eph:
+        doc["ephemeral_warnings"] = [
+            f"{p}: allow entry names an ephemeral dir (E322) — preserved "
+            "verbatim; remove it or extend ignore coverage" for p in eph]
     added = []
     for u in sorted(e321):
         if u in have:
@@ -878,6 +898,8 @@ def _structure_sync(cfg: Cfg, args) -> None:
           f"{'y' if len(added) == 1 else 'ies'} to {doc['config']}")
     for u in added:
         print(f"  + {u}")
+    for w in doc.get("ephemeral_warnings", []):
+        print(f"  ! {w}")
 
 
 # ---------------------------------------------------------------- lint dispatch + verb registration

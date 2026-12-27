@@ -42,6 +42,57 @@ _LEAN_BUILD_RE = re.compile(r"\b(lake\s+(build|env)|lean\b|lakefile)", re.I)
 _REPLICATE_RE = re.compile(r"replicat|holdout|confirm", re.I)
 
 
+# ---------------------------------------------------------------- domain packs (F4)
+#
+# Active `[domains]` packs may suggest [trust]/[receipts] keys (SA4 §6,
+# merged by domains_effective in 18p). A pack that declares a key REPLACES
+# the built-in default for that key; a pack that stays silent leaves the
+# default. Packs can only suggest — genome.toml never restates these keys,
+# so the pack list IS the override channel. Broken/absent packs degrade to
+# the defaults, never to a crash (E336 owns pack validation).
+
+def _trust_pack_eff(cfg: Cfg) -> dict:
+    """{"trust": {...}, "receipts": {...}} merged from active packs, or {}."""
+    try:
+        if "domains" not in getattr(cfg, "modules", set()):
+            return {}
+        fn = globals().get("domains_effective")
+        if fn is None:
+            return {}
+        eff = fn(cfg)
+        return {"trust": eff.get("trust") or {},
+                "receipts": eff.get("receipts") or {}}
+    except Exception:
+        return {}
+
+
+def _pack_flag(trust: dict, key: str, default: bool) -> bool:
+    v = trust.get(key)
+    return v if isinstance(v, bool) else default
+
+
+def _commentary_globs(cfg: Cfg, peff: dict | None = None) -> tuple:
+    """Pack-declared [trust] commentary_globs when non-empty, else the
+    built-in defaults — the floor a pack can narrow or widen, never silently
+    drop (an empty list means 'pack has no opinion', not 'no commentary')."""
+    gl = ((peff or {}).get("trust") or {}).get("commentary_globs")
+    if isinstance(gl, list) and gl:
+        return tuple(str(x) for x in gl if str(x).strip())
+    return _COMMENTARY_GLOBS
+
+
+def _pack_cmd_hit(rcpts: dict, role: str, row: dict) -> bool:
+    """Does a receipt's cmd satisfy a pack-declared [receipts] <role>_cmd?
+    Whitespace-normalized substring — `lake build --wfail` satisfies a
+    declared `lake build` gate."""
+    want = str(rcpts.get(f"{role}_cmd") or "").strip()
+    if not want:
+        return False
+    w = " ".join(want.split()).lower()
+    rc = " ".join(str(row.get("cmd") or "").split()).lower()
+    return bool(rc) and w in rc
+
+
 def _rcp_on(cfg: Cfg) -> bool:
     try:
         return "admit" in cfg.modules and _adm_cfg(cfg)["enabled"]
@@ -183,9 +234,14 @@ def _detect_domains(cfg: Cfg, target: str = "") -> list[str]:
     return sorted(domains)
 
 
-def _is_commentary(cfg: Cfg, target: str) -> bool:
+def _is_commentary(cfg: Cfg, target: str, peff: dict | None = None) -> bool:
     t = target.strip().lstrip("/")
-    return bool(t) and any(gmatch(t, g, cfg) for g in _COMMENTARY_GLOBS)
+    cm = globals().get("cover_match")
+    if cm is not None:
+        # dir-level targets (`trust corpora/commentary`) match `…/**` globs
+        # through the sentinel-child rule (F7)
+        return bool(t) and cm(cfg, t, list(_commentary_globs(cfg, peff)))
+    return bool(t) and any(gmatch(t, g, cfg) for g in _commentary_globs(cfg, peff))
 
 
 def _corpus_manifest_hashes(cfg: Cfg) -> dict[str, set[str]]:
@@ -350,9 +406,13 @@ def _open_items_covering(cfg: Cfg, target: str) -> list[str]:
 # ---------------------------------------------------------------- derivation
 
 def _domain_tier(cfg: Cfg, domain: str, target: str, receipts: list[dict],
-                 ac: dict, notes: list[str]) -> str:
-    """Candidate tier for one domain profile; the caller takes the minimum."""
+                 ac: dict, notes: list[str], peff: dict | None = None) -> str:
+    """Candidate tier for one domain profile; the caller takes the minimum.
+    `peff` is _trust_pack_eff(cfg) — active packs' [trust]/[receipts]
+    suggestions, computed once per trust/receipts-record call (F4)."""
     t = (target or "").strip().lstrip("/")
+    trust = (peff or {}).get("trust") or {}
+    rcpts = (peff or {}).get("receipts") or {}
     if domain == "software":
         # generic rule: a fresh exit-0 receipt with a verified input fingerprint → T0
         if any(r.get("_input_match") and _receipt_covers(r, target) for r in receipts):
@@ -361,16 +421,20 @@ def _domain_tier(cfg: Cfg, domain: str, target: str, receipts: list[dict],
             return "T1"
         return "T2"
     if domain == "lean":
-        build = [r for r in receipts if _LEAN_BUILD_RE.search(str(r.get("cmd", "")))
+        build = [r for r in receipts
+                 if (_LEAN_BUILD_RE.search(str(r.get("cmd", "")))
+                     or _pack_cmd_hit(rcpts, "gate", r)
+                     or _pack_cmd_hit(rcpts, "audit", r))
                  and _receipt_covers(r, target)]
-        dirty = _lean_dirty_tokens(cfg, t)
-        if dirty:
-            notes.append(f"lean: sorry/admit/native_decide in {', '.join(dirty[:5])} → cap T2")
-            # an audit receipt claiming T0 over dirty files is an E335 inconsistency
-            for r in receipts:
-                if r.get("derived_tier") == "T0" and _receipt_covers(r, target):
-                    notes.append("E335 receipt claims T0 but lean scan is dirty")
-            return "T2"
+        if _pack_flag(trust, "zero_sorry", True):
+            dirty = _lean_dirty_tokens(cfg, t)
+            if dirty:
+                notes.append(f"lean: sorry/admit/native_decide in {', '.join(dirty[:5])} → cap T2")
+                # an audit receipt claiming T0 over dirty files is an E335 inconsistency
+                for r in receipts:
+                    if r.get("derived_tier") == "T0" and _receipt_covers(r, target):
+                        notes.append("E335 receipt claims T0 but lean scan is dirty")
+                return "T2"
         if build and any(r.get("_input_match") for r in build):
             return "T0"
         if build:
@@ -381,20 +445,29 @@ def _domain_tier(cfg: Cfg, domain: str, target: str, receipts: list[dict],
         notes.append(f"empirical: prereg {state} ({detail})")
         rep = [r for r in receipts
                if (_REPLICATE_RE.search(str(r.get("cmd", "")))
-                   or _REPLICATE_RE.search(str(r.get("contract_id", ""))))
+                   or _REPLICATE_RE.search(str(r.get("contract_id", "")))
+                   or _pack_cmd_hit(rcpts, "replicate", r))
                and _receipt_covers(r, target)]
         rep_ok = any(r.get("_input_match") for r in rep)
-        if state != "locked":
+        if _pack_flag(trust, "prereg_required", True) and state != "locked":
             return "T2"  # missing/mismatch/unlocked prereg → missing_control territory
         if rep_ok:
             return "T0"
         return "T1" if rep else "T2"
     if domain == "corpus":
-        if _is_commentary(cfg, t):
+        if _is_commentary(cfg, t, peff):
             notes.append("corpus: commentary can never reach T0 → cap T2")
             for r in receipts:
                 if r.get("derived_tier") == "T0" and _receipt_covers(r, target):
                     notes.append("E335 receipt claims T0 on commentary text")
+            return "T2"
+        if not _pack_flag(trust, "edition_hash_required", True):
+            # the active pack does not require edition-hash verification:
+            # receipt evidence alone carries the tier
+            if any(r.get("_input_match") and _receipt_covers(r, target) for r in receipts):
+                return "T0"
+            if any(r.get("exit_code") == 0 and _receipt_covers(r, target) for r in receipts):
+                return "T1"
             return "T2"
         hashes = _corpus_manifest_hashes(cfg)
         verified = False
@@ -427,6 +500,7 @@ def trust_tier(cfg: Cfg, target: str) -> dict:
         return {"target": target, "tier": "off", "domains": [],
                 "basis": ["[admit] tiers=\"off\" — derivation disabled"], "admitted": []}
     notes: list[str] = []
+    peff = _trust_pack_eff(cfg)
     receipts, chain_ok = _verified_receipts(cfg, ac)
     if not chain_ok and _rcp_rows(cfg):
         notes.append("RECEIPTS chain broken — receipt evidence void")
@@ -444,9 +518,12 @@ def trust_tier(cfg: Cfg, target: str) -> dict:
     else:
         # T1 floors: verified-fresh manual coverage, or an ADMITTED row at T1.
         t1 = False
+        cm = globals().get("cover_match")
         for f, covers, verified in manual_docs(cfg):
             if verified and not stale_files(cfg, covers, verified) and \
-                    any(c == t or gmatch(t, c, cfg) or t.startswith(c.rstrip("/") + "/") for c in covers):
+                    (cm(cfg, t, covers) if cm is not None else
+                     any(c == t or gmatch(t, c, cfg)
+                         or t.startswith(c.rstrip("/") + "/") for c in covers)):
                 t1 = True
                 notes.append(f"manual coverage verified: {cfg.rel(f)}")
                 break
@@ -454,7 +531,8 @@ def trust_tier(cfg: Cfg, target: str) -> dict:
         if adm_t1:
             t1 = True
             notes.append("ADMITTED row at evidence_tier T1")
-        candidates = {d: _domain_tier(cfg, d, target, receipts, ac, notes) for d in domains}
+        candidates = {d: _domain_tier(cfg, d, target, receipts, ac, notes, peff)
+                      for d in domains}
         # most conservative domain wins
         tier = min(candidates.values(), key=lambda x: _TIER_RANK.get(x, 1))
         if t1 and _TIER_RANK[tier] < _TIER_RANK["T1"]:
@@ -555,7 +633,8 @@ def _cmd_receipts_record(cfg: Cfg, args, ac: dict) -> None:
             "_input_match": input_sha is not None and (not ish or ish == "AUTO")}
     receipts = [fake] if exit_code == 0 else []
     doms = _detect_domains(cfg, eval_target)
-    candidates = {d: _domain_tier(cfg, d, eval_target, receipts, ac, notes)
+    peff = _trust_pack_eff(cfg)
+    candidates = {d: _domain_tier(cfg, d, eval_target, receipts, ac, notes, peff)
                   for d in doms}
     tier = min(candidates.values(), key=lambda x: _TIER_RANK.get(x, 1)) if candidates else "T2"
     if exit_code != 0:
@@ -563,7 +642,7 @@ def _cmd_receipts_record(cfg: Cfg, args, ac: dict) -> None:
     if stdout_sha is None or input_sha is None:
         if _TIER_RANK.get(tier, 1) > _TIER_RANK["T1"]:
             tier = "T1"
-    if _is_commentary(cfg, t):
+    if _is_commentary(cfg, t, peff):
         if _TIER_RANK.get(tier, 1) > _TIER_RANK["T2"]:
             tier = "T2"
         notes.append("E335: commentary text can never be T0")
@@ -595,9 +674,10 @@ def _cmd_receipts_list(cfg: Cfg, args) -> None:
 def _cmd_receipts_verify(cfg: Cfg, args) -> None:
     ver = _rcp_verify(cfg)
     e335 = []
+    peff = _trust_pack_eff(cfg)
     for raw, obj in _rcp_rows(cfg):
         if isinstance(obj, dict) and obj.get("derived_tier") == "T0" \
-                and _is_commentary(cfg, str(obj.get("contract_id", ""))):
+                and _is_commentary(cfg, str(obj.get("contract_id", "")), peff):
             e335.append(obj.get("receipt_id"))
     if getattr(args, "json", False):
         jprint({"ok": ver["ok"], "rows": ver["rows"], "errors": ver["errors"],

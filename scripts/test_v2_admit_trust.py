@@ -420,6 +420,67 @@ def trust_corpus(root: Path) -> None:
 
 
 @case
+def trust_domain_pack_overrides(root: Path) -> None:
+    """F4 (audit F-07): an active pack's [trust]/[receipts] suggestions are
+    live config — `zero_sorry = false` un-caps a sorry'd lean tree and a
+    pack-declared `gate_cmd` makes a non-lake cmd count as the build
+    receipt. Without the pack both defaults would hold the tier at T2."""
+    admit_repo(root)
+    w(root, "domains/leanx.toml",
+      'schema = 1\nname = "leanx"\nversion = 1\n'
+      'description = "test pack"\ndetect = ["lakefile.toml"]\n\n'
+      '[trust]\nzero_sorry = false\n\n'
+      '[receipts]\ngate_cmd = "verify-tree"\n')
+    toml_insert(root, "domains", 'packs = ["leanx"]')
+    w(root, "Proofs.lean", "theorem t : 1 + 1 = 2 := by sorry\n")
+    w(root, "lakefile.lean", "lean_lib «x» where\n")
+    commit_all(root)
+    w(root, "o.txt", "built\n")
+    run(root, "receipts", "record", "--contract-id", "Proofs.lean",
+        "--cmd", "verify-tree --all", "--stdout-file", "o.txt")
+    out = run(root, "trust", "Proofs.lean").stdout
+    # sorry present + non-lake cmd: only the pack's flags make this T0
+    assert "tier=T0" in out, out
+    assert "sorry" not in out, out
+
+
+@case
+def trust_commentary_dir_target(root: Path) -> None:
+    """F7: a dir-level target (`trust corpus/commentary`) matches the
+    commentary globs through the sentinel-child rule — same T2 cap and the
+    same 'can never reach T0' note a file under it gets."""
+    admit_repo(root)
+    w(root, "corpus/sutta-1.md", "Thus have I heard.\n")
+    w(root, "corpus/commentary/notes.md", "A later gloss.\n")
+    commit_all(root)
+    out = run(root, "trust", "corpus/commentary").stdout
+    assert "tier=T2" in out, out
+    assert "commentary can never reach T0" in out, out
+
+
+@case
+def trust_pack_edition_hash_override(root: Path) -> None:
+    """F4: an active repo-local domain pack's [trust] suggestions reach the
+    derivation — `edition_hash_required = false` lets a covered corpus file
+    reach T0 on receipt evidence alone, where the default would cap it."""
+    admit_repo(root)
+    p = root / "genome.toml"
+    p.write_text(p.read_text().rstrip("\n") + '\n\n[domains]\npacks = ["test"]\n')
+    w(root, "domains/test.toml",
+      'schema = 1\nname = "test"\nversion = 1\n'
+      'description = "trust override pack"\ndetect = ["marker.txt"]\n\n'
+      '[trust]\nedition_hash_required = false\n')
+    w(root, "corpora/text.md", "# canonical text\n")
+    w(root, "o.txt", "ok\n")
+    commit_all(root)
+    run(root, "receipts", "record", "--contract-id", "corpora/text.md",
+        "--cmd", "verify-edition", "--stdout-file", "o.txt")
+
+    out = run(root, "trust", "corpora/text.md").stdout
+    assert "tier=T0" in out, out
+
+
+@case
 def admit_enabled_false_silent(root: Path) -> None:
     """[admit] enabled=false declares the module but keeps every surface silent:
     lint clean, verbs die honestly."""

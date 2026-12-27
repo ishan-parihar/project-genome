@@ -307,11 +307,41 @@ def _contract_admit_rows(cfg: Cfg) -> list[tuple[str, object]]:
     return out
 
 
+def _contract_rows_chain_ok(rows: list[tuple[str, object]]) -> bool:
+    """True only when the ADMITTED ledger's hash chain verifies end-to-end —
+    the same discipline `_adm_chain_errors` (18k) applies: prev_hash = sha256
+    of the previous RAW line (genesis 64 zeros), hash = sha256 of the
+    canonical row minus `hash`. Implemented inline (not via `_adm_verify`)
+    because the contract resolves its ledger path without requiring a valid
+    `[admit]` section, and a broken/unparsable chain must read as untrusted
+    evidence, never as an exception."""
+    prev = "0" * 64
+    for raw, obj in rows:
+        if not isinstance(obj, dict):
+            return False
+        if obj.get("prev_hash") != prev:
+            return False
+        body = {k: v for k, v in obj.items() if k != "hash"}
+        if obj.get("hash") != _sha(_canon(body)):
+            return False
+        prev = _sha(raw)
+    return True
+
+
 def _contract_approval_hashes(cfg: Cfg) -> set[str]:
     """Contract hashes with a `kind:"contract-approval"` row in ADMITTED.jsonl.
-    The row records the hash in `path_or_claim` as `contract:<sha256>`."""
+    The row records the hash in `path_or_claim` as `contract:<sha256>`.
+
+    FAIL-CLOSED (kernel v2 F1): the chain must verify end-to-end first — a
+    forged or tampered ledger yields an EMPTY approved set, so neither close
+    nor the pre-commit hook accepts an approval row planted in a broken
+    chain. Trailer evidence (`Contract-Ack:` in git history) is unaffected:
+    it is a separate, git-anchored channel."""
+    rows = _contract_admit_rows(cfg)
+    if not _contract_rows_chain_ok(rows):
+        return set()
     out = set()
-    for _raw, obj in _contract_admit_rows(cfg):
+    for _raw, obj in rows:
         if not isinstance(obj, dict):
             continue
         if obj.get("kind") != "contract-approval":
@@ -393,20 +423,64 @@ def _contract_protected_match(cfg: Cfg, entries: list[str], rel: str,
     return False
 
 
+def _contract_entry_match(cfg: Cfg, entries: list[str], rel: str) -> bool:
+    """Entry-level protected match for ONE target — the same answer
+    `_contract_protected_match` gives, without resolving the set.
+
+    `_contract_resolve` costs a `git ls-files` plus a front-matter scan of
+    every tracked .md (the fm:covers expansion); guard step 8 runs this on
+    EVERY PreToolUse call, so the verdict path resolves nothing: declared
+    `glob:` entries match via gmatch directly (which also catches protected
+    targets that are not yet tracked — strictly better), `role:` entries
+    resolve through cfg.paths, plain paths prefix-match, and `fm:covers`
+    reads only the TARGET's own front-matter."""
+    rel = _norm_contract_path(rel)
+    if not rel:
+        return False
+    for e in entries:
+        if e.startswith("glob:"):
+            if gmatch(rel, e[5:].strip(), cfg):
+                return True
+        elif e.startswith("role:"):
+            rp = _contract_role_path(cfg, e[5:].strip())
+            if rp and (rel == rp or rel.startswith(rp.rstrip("/") + "/")):
+                return True
+        elif e == "fm:covers":
+            if rel.endswith(".md"):
+                f = cfg.root / rel
+                try:
+                    if f.is_file() and frontmatter(read(f)[:8000]).get("covers"):
+                        return True
+                except OSError:
+                    pass
+        else:
+            p = _norm_contract_path(e)
+            if p and (rel == p or rel.startswith(p + "/")):
+                return True
+    return False
+
+
 def contract_verdict(cfg: Cfg, rel_path) -> tuple:
     """(code, suggestion) for one repo-relative write target — the pure
     predicate guard step 8 shares with lint. ("E037", None) when the target is
     protected; (None, None) when [contract] is absent/disabled or the path is
     not protected. Mode is the CALLER's job (guard maps warn->WARN,
-    enforce->DENY, ci->silent), exactly like layout_verdict."""
+    enforce->DENY, ci->silent), exactly like layout_verdict.
+
+    Latency contract (kernel v2 F3): this runs on every guarded write, so it
+    must not spawn git or scan the tree — entry-level matching only. The
+    `[contract] in cfg.modules` check keeps a stray section in a non-module
+    repo from paying even the config parse."""
     if _contract_table(cfg) is None:
+        return (None, None)
+    if "contract" not in getattr(cfg, "modules", set()):
         return (None, None)
     rel = _norm_contract_path(str(rel_path))
     if not rel or rel.startswith("../") or rel.startswith("/"):
         return (None, None)
     ccfg, _probs = _contract_cfg(cfg)
     entries, _eprobs = _contract_entries(cfg, ccfg)
-    if _contract_protected_match(cfg, entries, rel):
+    if _contract_entry_match(cfg, entries, rel):
         return ("E037", None)
     return (None, None)
 
@@ -782,7 +856,14 @@ _CONTRACT_PRE_COMMIT = r'''#!/bin/sh
 #
 # Honest limits (D25): `git commit --no-verify` bypasses this entirely, and a
 # host without hooks never runs it — the CI template is the layer that cannot
-# be skipped locally.
+# be skipped locally. The `Contract-Ack:` trailer and the ADMITTED.jsonl
+# approval chain are unkeyed, tamper-EVIDENT guardrails, not a cryptographic
+# boundary: a writer who can edit the repo can forge either (the chain
+# detects post-hoc breakage; it cannot prove who wrote a row). Non-spoofable
+# enforcement is protected-branch PR review plus the enforcing CI workflow —
+# see templates/ci/genome-contract.yml. The inline `python3 -c` matcher below
+# is a heuristic port of the gmatch dialect (F6): it is the fast path, and
+# `genome contract status`/`paths` remain the source of truth.
 set -u
 GENOME="${GENOME_BIN:-genome}"
 command -v "$GENOME" >/dev/null 2>&1 || {
@@ -850,7 +931,16 @@ if git log -1 --format=%B 2>/dev/null | grep -q "Contract-Ack: $hash"; then
     exit 0
 fi
 
-# 2) A contract-approval row for the current hash exists -> the amend flow's
+# 2) The approval-row bypass counts only when the ADMITTED chain verifies —
+#    `contract status` reports approval_chain_ok, and a broken/tampered chain
+#    yields no trusted approval evidence (fail-closed, kernel v2 F1).
+chain_ok=$(printf '%s' "$status_json" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("approval_chain_ok", True) else "0")' 2>/dev/null) || chain_ok=0
+if [ "$chain_ok" != "1" ]; then
+    echo "genome-contract: ADMITTED approval chain is broken — refusing commit" >&2
+    exit 1
+fi
+
+# 3) A contract-approval row for the current hash exists -> the amend flow's
 #    ack commit is imminent; let it land (it must carry the trailer).
 ledger="docs/kb/ADMITTED.jsonl"
 if [ -f "$ledger" ] && grep -F '"contract-approval"' "$ledger" 2>/dev/null \
@@ -872,7 +962,19 @@ _CONTRACT_CI_YML = r'''# genome-contract — [contract] protected-surface CI gat
 # `genome contract install-hook --target ci --apply`.
 #
 # This is the layer `git commit --no-verify` cannot skip: it inspects the PR
-# head commit's message and the protected-path diff on the runner.
+# head commit's message and the protected-path diff on the runner, and the
+# lint step below is ENFORCING (no --advisory, no || true) — a contract-code
+# finding fails the check.
+#
+# Threat boundary (honest): the `Contract-Ack:` trailer and the unkeyed
+# docs/kb/ADMITTED.jsonl approval chain are tamper-EVIDENT honesty
+# guardrails, not a cryptographic boundary — anyone who can push to the repo
+# can forge a trailer or append a well-formed approval row (the chain
+# detects breakage after the fact; it cannot prove who wrote a row). The
+# non-spoofable enforcement lives in two places a forger cannot reach:
+#   1. THIS workflow as a required status check on protected-path PRs;
+#   2. protected-branch review — add a CODEOWNERS entry for the protected
+#      paths so a human approves every contract-touching diff.
 name: genome-contract
 on:
   pull_request:
@@ -896,7 +998,7 @@ jobs:
           fi
       - name: Contract lint codes
         run: |
-          genome lint --code E037 E041 E043 E044 --advisory || true
+          genome lint --code E037 E041 E043 E044
       - name: Contract-Ack trailer on protected diff
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -1003,7 +1105,8 @@ def _contract_status(cfg: Cfg, args) -> None:
         protected.append({"entry": r["entry"], "path": r["path"], "state": state,
                           "ack": ack})
     doc = {"hash": chash, "mode": mode, "protected": protected,
-           "proposals": proposals}
+           "proposals": proposals,
+           "approval_chain_ok": _contract_rows_chain_ok(_contract_admit_rows(cfg))}
     if problems:
         doc["config_errors"] = problems
     if getattr(args, "json", False):
@@ -1081,6 +1184,23 @@ def _contract_amend(cfg: Cfg, args) -> None:
     if reviewers and reviewer not in reviewers:
         die(f"E044 reviewer `{reviewer}` is not in [contract] reviewers "
             f"({', '.join(reviewers)})", ERR)
+    # dedup (kernel v2 F1): the exact `contract:<hash>` is already approved in
+    # a VALID chain — appending again would only grow the ledger, and a stale
+    # pending proposal must not block the idempotent answer. `--force`
+    # re-approves deliberately (e.g. after a reviewer change). A broken chain
+    # yields an empty approved set, so this can never dedup against forged
+    # evidence.
+    if chash in _contract_approval_hashes(cfg) \
+            and not getattr(args, "force", False):
+        doc = {"ok": True, "hash": chash, "deduplicated": True,
+               "note": "contract:<hash> already approved in ADMITTED.jsonl — "
+                       "no new row appended (pass --force to re-approve)"}
+        if getattr(args, "json", False):
+            jprint(doc)
+        else:
+            print(f"contract amend: {chash[:12]}… already approved — "
+                  "no new ledger row (use --force to re-approve)")
+        return
     # E039: a stored proposal that expired or was superseded must be re-made
     pending = _contract_pending_read(cfg)
     if pending:

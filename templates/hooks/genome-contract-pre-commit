@@ -10,7 +10,14 @@
 #
 # Honest limits (D25): `git commit --no-verify` bypasses this entirely, and a
 # host without hooks never runs it — the CI template is the layer that cannot
-# be skipped locally.
+# be skipped locally. The `Contract-Ack:` trailer and the ADMITTED.jsonl
+# approval chain are unkeyed, tamper-EVIDENT guardrails, not a cryptographic
+# boundary: a writer who can edit the repo can forge either (the chain
+# detects post-hoc breakage; it cannot prove who wrote a row). Non-spoofable
+# enforcement is protected-branch PR review plus the enforcing CI workflow —
+# see templates/ci/genome-contract.yml. The inline `python3 -c` matcher below
+# is a heuristic port of the gmatch dialect (F6): it is the fast path, and
+# `genome contract status`/`paths` remain the source of truth.
 set -u
 GENOME="${GENOME_BIN:-genome}"
 command -v "$GENOME" >/dev/null 2>&1 || {
@@ -78,7 +85,16 @@ if git log -1 --format=%B 2>/dev/null | grep -q "Contract-Ack: $hash"; then
     exit 0
 fi
 
-# 2) A contract-approval row for the current hash exists -> the amend flow's
+# 2) The approval-row bypass counts only when the ADMITTED chain verifies —
+#    `contract status` reports approval_chain_ok, and a broken/tampered chain
+#    yields no trusted approval evidence (fail-closed, kernel v2 F1).
+chain_ok=$(printf '%s' "$status_json" | python3 -c 'import json,sys; print("1" if json.load(sys.stdin).get("approval_chain_ok", True) else "0")' 2>/dev/null) || chain_ok=0
+if [ "$chain_ok" != "1" ]; then
+    echo "genome-contract: ADMITTED approval chain is broken — refusing commit" >&2
+    exit 1
+fi
+
+# 3) A contract-approval row for the current hash exists -> the amend flow's
 #    ack commit is imminent; let it land (it must carry the trailer).
 ledger="docs/kb/ADMITTED.jsonl"
 if [ -f "$ledger" ] && grep -F '"contract-approval"' "$ledger" 2>/dev/null \

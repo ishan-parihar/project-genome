@@ -1070,19 +1070,40 @@ def tiers_toml_status() -> tuple[str, str]:
     return ("ok", "")
 
 
+_LOCKED_ROOTS_MEMO: dict = {"key": None, "val": []}
+
+
 def _locked_skill_roots() -> list[tuple[str, Path]]:
     """[(skill_name, install_root)] for every tier="locked" entry, or [] —
-    missing/unparsable tiers.toml yields [] (step 5 no-ops)."""
-    status, _detail = tiers_toml_status()
-    if status != "ok":
-        return []
+    missing/unparsable tiers.toml yields [] (step 5 no-ops).
+
+    Memoized on the tiers file's (path, mtime, size): the guard calls this
+    once per candidate path per tool call, and each call used to parse the
+    TOML twice (status probe + load). Host state cannot change inside one
+    `genome guard` invocation, so the stat key is the whole invalidation."""
+    try:
+        tp = _guard_skill_tier_path()
+        st = tp.stat()
+        key = (str(tp), st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = (str(_guard_skill_tier_path()), None, None)
+    if _LOCKED_ROOTS_MEMO["key"] == key:
+        return _LOCKED_ROOTS_MEMO["val"]
+
+    def _memo(out: list) -> list:
+        _LOCKED_ROOTS_MEMO["key"], _LOCKED_ROOTS_MEMO["val"] = key, out
+        return out
+
+    # one parse, not two: tiers_toml_status()'s ok/corrupt/missing ladder all
+    # collapse to [] here anyway, so probing it first only doubled the TOML
+    # read on every cold guard call (kernel v2 F3).
     try:
         doc = layout_load_toml(_guard_skill_tier_path())
     except Exception:
-        return []
+        return _memo([])
     skills = doc.get("skills")
     if not isinstance(skills, dict):
-        return []
+        return _memo([])
     defaults = doc.get("defaults")
     defaults = defaults if isinstance(defaults, dict) else {}
     out = []
@@ -1102,7 +1123,7 @@ def _locked_skill_roots() -> list[tuple[str, Path]]:
                 base = Path(sroot) if sroot else Path.home() / ".agents" / "skills"
                 root = base / str(name)
             out.append((str(name), root))
-    return out
+    return _memo(out)
 
 
 def skill_tier_verdict(raw_path, base=None) -> dict | None:

@@ -514,6 +514,8 @@ def main() -> None:
     ca = cs.add_parser("amend", help="approve a pending contract amendment")
     ca.add_argument("--approve", action="store_true")
     ca.add_argument("--reviewer"); ca.add_argument("--reason"); ca.add_argument("--token")
+    ca.add_argument("--force", action="store_true",
+                    help="re-approve even when contract:<hash> is already in ADMITTED.jsonl")
     ca.add_argument("--json", action="store_true")
     ch = cs.add_parser("install-hook", help="emit the pre-commit/CI contract gate (dry-run unless --apply)")
     ch.add_argument("--target", choices=["pre-commit", "ci"], required=True)

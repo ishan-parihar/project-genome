@@ -87,6 +87,48 @@ def purpose_of(cfg: Cfg) -> str:
     return ""
 
 
+def _normalize_cover_pattern(cfg: Cfg, p: str) -> str:
+    """One covers-pattern normal form (kernel v2 F2): a bare directory spec —
+    `src/`, `src`, `./src` naming an existing repo dir — means everything
+    under it, so it becomes `src/**`. Without this, `covers: ["src/"]` hashed
+    to the empty set (e3b0c44…), W404 never fired, and trust T1 could never
+    match. Glob patterns and bare FILE names pass through untouched; a bare
+    name matching nothing stays as-is so W404 still reports the typo."""
+    p = p.strip().strip('"\'')
+    if not p or any(c in p for c in "*?["):
+        return p
+    q = p.rstrip("/")
+    while q.startswith("./"):
+        q = q[2:]
+    q = q.strip("/")
+    if q and (cfg.root / q).is_dir():
+        return q + "/**"
+    return p
+
+
+def _normalize_cover_patterns(cfg: Cfg, covers: list[str]) -> list[str]:
+    return [_normalize_cover_pattern(cfg, c) for c in covers]
+
+
+def cover_match(cfg: Cfg, target: str, patterns: list[str]) -> bool:
+    """Does `target` — a file path OR an existing directory — fall under any
+    of `patterns` (covers entries or commentary globs)?
+
+    Dir-level targets match through a sentinel child (`dir/.`): `genome trust
+    corpora/commentary` asks about the whole dir, and `corpora/commentary/**`
+    must answer yes for it (kernel v2 F7). The is_dir guard keeps a FILE
+    named `commentary` from being read as the directory."""
+    t = (target or "").strip().lstrip("/")
+    if not t:
+        return False
+    for c in patterns:
+        if gmatch(t, c, cfg):
+            return True
+        if (cfg.root / t).is_dir() and gmatch(t + "/.", c, cfg):
+            return True
+    return False
+
+
 def manual_docs(cfg: Cfg) -> list[tuple[Path, list[str], str]]:
     """(doc, covers, verified) for every doc that declares `covers` in its front-matter."""
     pats = cfg.get("drift", "paths", ["**/README.md", "**/AGENTS.md", "docs/**/*.md"])
@@ -95,7 +137,8 @@ def manual_docs(cfg: Cfg) -> list[tuple[Path, list[str], str]]:
         f = cfg.root / rel
         fm = frontmatter(read(f)[:4000])
         if fm.get("covers"):
-            out.append((f, [c.strip().strip('"\'') for c in re.split(r"[,\[\]]", fm["covers"]) if c.strip().strip('"\'')], fm.get("verified", "")))
+            covers = [c.strip().strip('"\'') for c in re.split(r"[,\[\]]", fm["covers"]) if c.strip().strip('"\'')]
+            out.append((f, _normalize_cover_patterns(cfg, covers), fm.get("verified", "")))
     return out
 
 
@@ -222,9 +265,9 @@ def cmd_verify(args) -> None:
     sha = args.sha or head_sha(cfg)
     if not sha:
         die("verify records a commit: commit the manual and the code it covers first, then verify")
-    covers = [c.strip().strip('"\'') for c in
+    covers = _normalize_cover_patterns(cfg, [c.strip().strip('"\'') for c in
               re.split(r"[,\[\]]", fm.get("covers") or args.covers or "")
-              if c.strip().strip('"\'')]
+              if c.strip().strip('"\'')])
     contract_on = _contract_enabled(cfg)
     fields = {"verified": sha}
     if contract_on:

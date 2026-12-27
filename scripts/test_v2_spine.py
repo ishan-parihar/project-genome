@@ -191,6 +191,26 @@ def emitters_argv_and_no_shell(root: Path) -> None:
 
 
 @case
+def emitter_missing_binary_is_e040(root: Path) -> None:
+    """F5: an emitter whose binary does not exist is a clean E040 in the lint
+    stream — close never tracebacks, lint still runs, and a later emitter
+    still executes."""
+    new_repo(root)
+    run(root, "init")
+    p = root / "genome.toml"
+    p.write_text(p.read_text().replace(
+        "emitters = []",
+        'emitters = [["/nonexistent/genome-no-such-bin-xyz"], '
+        '["python3", "-c", "open(\'after_marker.txt\',\'w\').write(\'x\')"]]'))
+    r = run(root, "close", "--no-gate", ok=False)
+    assert "E040" in r.stdout and "failed to launch" in r.stdout, r.stdout
+    assert "Traceback" not in r.stderr, r.stderr
+    assert "lint" in r.stdout, r.stdout
+    assert (root / "after_marker.txt").is_file(), \
+        "close did not continue past the failed emitter"
+
+
+@case
 def gate_noop_is_e040(root: Path) -> None:
     """`gate = \"true\"`/`\"exit 0\"`/`\":\"` and non-argv values are E040 at close —
     a gate that gates nothing is a config defect, red even under --no-gate.

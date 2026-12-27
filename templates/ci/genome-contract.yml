@@ -3,7 +3,19 @@
 # `genome contract install-hook --target ci --apply`.
 #
 # This is the layer `git commit --no-verify` cannot skip: it inspects the PR
-# head commit's message and the protected-path diff on the runner.
+# head commit's message and the protected-path diff on the runner, and the
+# lint step below is ENFORCING (no --advisory, no || true) — a contract-code
+# finding fails the check.
+#
+# Threat boundary (honest): the `Contract-Ack:` trailer and the unkeyed
+# docs/kb/ADMITTED.jsonl approval chain are tamper-EVIDENT honesty
+# guardrails, not a cryptographic boundary — anyone who can push to the repo
+# can forge a trailer or append a well-formed approval row (the chain
+# detects breakage after the fact; it cannot prove who wrote a row). The
+# non-spoofable enforcement lives in two places a forger cannot reach:
+#   1. THIS workflow as a required status check on protected-path PRs;
+#   2. protected-branch review — add a CODEOWNERS entry for the protected
+#      paths so a human approves every contract-touching diff.
 name: genome-contract
 on:
   pull_request:
@@ -27,7 +39,7 @@ jobs:
           fi
       - name: Contract lint codes
         run: |
-          genome lint --code E037 E041 E043 E044 --advisory || true
+          genome lint --code E037 E041 E043 E044
       - name: Contract-Ack trailer on protected diff
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}

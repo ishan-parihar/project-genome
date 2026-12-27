@@ -188,7 +188,15 @@ def cmd_close(args) -> None:
             extra.append(f"E040 core.emitters entry {shlex.join(argv)!r} is a no-op — "
                          "it gates nothing; declare a real command or remove it")
             continue
-        r = subprocess.run(argv, shell=False, cwd=cfg.root, capture_output=True, text=True)
+        try:
+            r = subprocess.run(argv, shell=False, cwd=cfg.root, capture_output=True, text=True)
+        except OSError as e:
+            # a declared emitter that cannot even launch (missing binary,
+            # permission denied) is a config defect — E040, never a traceback
+            # that kills close before lint runs
+            extra.append(f"E040 core.emitters entry {shlex.join(argv)!r} failed "
+                         f"to launch: {argv[0]}: {e}")
+            continue
         print(f"emit   {shlex.join(argv)}: {'ok' if r.returncode == 0 else 'FAILED'}")
         red |= r.returncode != 0
     # `core.gate` is argv under the same contract as emitters. Resolved here, before
@@ -259,10 +267,15 @@ def cmd_close(args) -> None:
         print(f"secret {n} source(s), {len(hits)} hit(s)" + (" — " + "; ".join(hits) if hits else ""))
         red |= bool(hits)
     if gate_argv and not args.no_gate:
-        r = subprocess.run(gate_argv, shell=False, cwd=cfg.root, capture_output=True, text=True)
-        tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
-        print(f"gate   `{shlex.join(gate_argv)}`: {'ok' if r.returncode == 0 else 'FAILED'}" + ("".join(f"\n       {t}" for t in tail)))
-        red |= r.returncode != 0
+        try:
+            r = subprocess.run(gate_argv, shell=False, cwd=cfg.root, capture_output=True, text=True)
+        except OSError as e:
+            print(f"gate   `{shlex.join(gate_argv)}`: FAILED to launch: {gate_argv[0]}: {e}")
+            red = True
+        else:
+            tail = (r.stdout + r.stderr).strip().splitlines()[-3:]
+            print(f"gate   `{shlex.join(gate_argv)}`: {'ok' if r.returncode == 0 else 'FAILED'}" + ("".join(f"\n       {t}" for t in tail)))
+            red |= r.returncode != 0
     if cfg.get("card", "privacy") == "local":
         print("privacy local: no card or federation; the paths below hold private data, so commit them only to a repo that stays private")
     paths = [p for _, p in changed_paths(cfg)]

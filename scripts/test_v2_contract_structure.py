@@ -426,6 +426,171 @@ def precommit_hook_blocks_unacked(root: Path) -> None:
     assert r.returncode == 0, r.stderr
 
 
+# ---------------------------------------------------------------- F1: chain fail-closed + dedup + CI honesty
+
+@case
+def contract_broken_chain_fails_closed(root: Path) -> None:
+    """F1: a forged contract-approval row inside a BROKEN ADMITTED chain is
+    void evidence — status stays dirty-unacked, close keeps its E038, and
+    amend never dedups against it (it reaches the auth gate instead)."""
+    repo = root / "repo"
+    init_repo(repo, CONTRACT)
+    (repo / "docs" / "INTENT.md").write_text("# i\n")
+    commit_all(repo, "intent")
+    env = contract_env(root)
+    chash = json.loads(run(repo, "contract", "status", "--json", env=env).stdout)["hash"]
+
+    # forge an approval row with an invalid chain (bad prev_hash + bad hash)
+    ledger = repo / "docs" / "kb" / "ADMITTED.jsonl"
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    forged = {"id": "ADM-20990101-0001", "seq": 1, "ts": "2026-01-01T00:00",
+              "kind": "contract-approval", "path_or_claim": f"contract:{chash}",
+              "reason": "forged", "owner": "mallory", "created": "2026-01-01",
+              "expires": "2099-01-01", "evidence_tier": "T1", "status": "active",
+              "prev_hash": "f" * 64, "hash": "e" * 64}
+    ledger.write_text(json.dumps(forged, sort_keys=True,
+                                 separators=(",", ":")) + "\n")
+
+    (repo / "docs" / "INTENT.md").write_text("# i v2\n")
+    st = json.loads(run(repo, "contract", "status", "--json", env=env).stdout)
+    row = next(p for p in st["protected"] if p["path"] == "docs/INTENT.md")
+    assert row["state"] == "dirty-unacked", st
+    assert st["approval_chain_ok"] is False, st
+    out = run(repo, "close", "--no-gate", ok=False, env=env).stdout
+    assert "E038" in out, out
+    # the pre-commit hook verifies the same chain — a broken chain refuses
+    run(repo, "contract", "install-hook", "--target", "pre-commit", "--apply")
+    git(repo, "add", "docs/INTENT.md", "docs/kb/ADMITTED.jsonl")
+    genv = {"GENOME_BIN": G, **env}
+    r = subprocess.run(["git", "commit", "-qm", "change"], cwd=repo,
+                       capture_output=True, text=True,
+                       env={**os.environ, **genv})
+    assert r.returncode != 0 and "approval chain is broken" in r.stderr, \
+        r.stderr
+    # dedup must not fire on forged evidence: amend reaches the E045 gate
+    r = run(repo, "contract", "amend", "--approve", "--reviewer", "human",
+            "--reason", "x", env=env, ok=False)
+    assert r.returncode == ERR and "E045" in (r.stdout + r.stderr), \
+        r.stdout + r.stderr
+
+
+@case
+def contract_amend_dedup_and_force(root: Path) -> None:
+    """F1: re-approving an already-approved hash dedups — no token needed
+    (it is a no-op) and no second ledger row; --force re-approves on purpose."""
+    repo = root / "repo"
+    init_repo(repo, CONTRACT)
+    env = contract_env(root)
+    prop = json.loads(run(repo, "contract", "propose", "--json", env=env).stdout)
+    run(repo, "contract", "amend", "--approve", "--reviewer", "human",
+        "--reason", "first", "--token", prop["approve_token"], env=env)
+    ledger = repo / "docs" / "kb" / "ADMITTED.jsonl"
+    n1 = len([l for l in ledger.read_text().splitlines() if l.strip()])
+
+    # second approve with NO token: dedup short-circuits before the auth gate
+    r = run(repo, "contract", "amend", "--approve", "--reviewer", "human",
+            "--reason", "again", env=env)
+    assert "already approved" in r.stdout, r.stdout
+    assert len([l for l in ledger.read_text().splitlines() if l.strip()]) == n1
+
+    # --force with a fresh token appends a deliberate second row
+    prop2 = json.loads(run(repo, "contract", "propose", "--json", env=env).stdout)
+    run(repo, "contract", "amend", "--approve", "--reviewer", "human",
+        "--reason", "again", "--token", prop2["approve_token"], "--force",
+        env=env)
+    rows = [json.loads(l) for l in ledger.read_text().splitlines() if l.strip()]
+    appr = [x for x in rows if x.get("kind") == "contract-approval"]
+    assert len(appr) == 2, rows
+
+
+@case
+def contract_ci_template_enforces(root: Path) -> None:
+    """F1: the shipped CI workflow's contract-lint step is ENFORCING — no
+    `--advisory`, no `|| true` — and both shipped templates state the honest
+    threat boundary (unkeyed chain + trailer = tamper-evident, not crypto)."""
+    yml = (REPO_ROOT / "templates" / "ci" / "genome-contract.yml").read_text()
+    lint_line = next(l for l in yml.splitlines() if "genome lint --code" in l)
+    assert "--advisory" not in lint_line and "|| true" not in lint_line, lint_line
+    assert "tamper-EVIDENT" in yml and "CODEOWNERS" in yml, yml[:400]
+    hook = (REPO_ROOT / "templates" / "hooks"
+            / "genome-contract-pre-commit").read_text()
+    assert "tamper-EVIDENT" in hook and "F6" in hook, hook[:600]
+    # the embedded emitter bytes ARE the shipped templates (no drift, F-11)
+    repo = root / "repo"
+    init_repo(repo, CONTRACT)
+    doc = json.loads(run(repo, "contract", "install-hook", "--target", "ci",
+                         "--json", env=contract_env(root)).stdout)
+    assert doc["content"] == yml
+    doc = json.loads(run(repo, "contract", "install-hook", "--target",
+                         "pre-commit", "--json", env=contract_env(root)).stdout)
+    assert doc["content"] == hook
+
+
+# ---------------------------------------------------------------- F2: covers bare-dir normalization
+
+@case
+def covers_bare_dir_normalized(root: Path) -> None:
+    """F2: `covers: src/` names a directory — it must match/hash everything
+    under src/, never the empty set. No W404, W401 fires on a covered edit,
+    and on a [contract] repo E406 fires off covers_sha256 drift."""
+    # --- v1 path: W404 stays silent, W401 catches the covered edit
+    repo = root / "repo"
+    init_repo(repo)
+    (repo / "src").mkdir(exist_ok=True)
+    (repo / "src" / "app.py").write_text("x = 1\n")
+    doc = repo / "docs" / "MANUAL.md"
+    doc.parent.mkdir(exist_ok=True)
+    doc.write_text("---\ncovers: src/\n---\n# manual\n")
+    commit_all(repo, "manual")
+    run(repo, "verify", "docs/MANUAL.md", "--reviewed")
+    (repo / "src" / "app.py").write_text("x = 2\n")
+    commit_all(repo, "edit")
+    out = run(repo, "lint").stdout
+    assert "W404" not in out, out
+    assert "W401" in out and "src/app.py" in out, out
+
+    # --- [contract] path: covers_sha256 drift fires E406 immediately
+    repo2 = root / "repo2"
+    init_repo(repo2, CONTRACT)
+    (repo2 / "src").mkdir(exist_ok=True)
+    (repo2 / "src" / "app.py").write_text("x = 1\n")
+    doc2 = repo2 / "docs" / "MANUAL.md"
+    doc2.parent.mkdir(exist_ok=True)
+    doc2.write_text("---\ncovers: src/\n---\n# manual\n")
+    commit_all(repo2, "manual")
+    run(repo2, "verify", "docs/MANUAL.md", "--reviewed", "--reviewer", "human")
+    (repo2 / "src" / "app.py").write_text("x = 2\n")
+    commit_all(repo2, "edit")
+    out = run(repo2, "lint", ok=False).stdout
+    assert "E406" in out and "docs/MANUAL.md" in out, out
+    assert "W404" not in out, out
+
+
+# ---------------------------------------------------------------- F7: sync --apply ephemeral polish
+
+@case
+def structure_sync_preserves_ephemeral_allow(root: Path) -> None:
+    """F7: `structure sync --apply` never proposes ephemeral dirs, carries a
+    pre-existing E322 allow entry through verbatim (extra keys intact), and
+    warns about it instead of silently rewriting."""
+    repo = root / "repo"
+    init_repo(repo, '[structure]\nkind = "kb"\n'
+                    'allow = [{path = "dist", kind = "module", reason = "hand", '
+                    'note = "keep-me"}]\n')
+    # an undeclared tree container sync legitimately wants to allow
+    (repo / "pkgs" / "pkg-a").mkdir(parents=True)
+    (repo / "pkgs" / "pkg-a" / "package.json").write_text("{}\n")
+    r = run(repo, "structure", "sync", "--apply")
+    assert "pkgs/pkg-a" in r.stdout, r.stdout
+    assert "ephemeral" in r.stdout and "dist" in r.stdout, r.stdout
+    toml = (repo / "genome.toml").read_text()
+    assert 'note = "keep-me"' in toml, toml
+    assert 'path = "pkgs/pkg-a"' in toml, toml
+    # the E322 finding still stands — sync warned, it did not silently fix
+    out = run(repo, "lint", "--only", "structure", ok=False).stdout
+    assert "E322" in out and "dist" in out, out
+
+
 # ---------------------------------------------------------------- v1 silence
 
 @case

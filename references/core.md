@@ -245,6 +245,20 @@ by what they actually stop —
 `ci` → guard silent while lint/CI still fire. The only non-agent-spoofable layer is remote CI +
 branch protection, and this table says so.
 
+**Threat boundary, stated plainly:** the `Contract-Ack:` trailer and the `docs/kb/ADMITTED.jsonl`
+approval chain are *unkeyed* — a hash chain proves rows were not edited after the fact, but anyone
+who can write the repo can append a well-formed row or forge a trailer, so the pair is a
+tamper-*evident* honesty guardrail, not a cryptographic boundary (the chain now fails closed on
+breakage, which catches sloppy tampering, not a determined forger). Two more honest limits: the
+pre-commit hook's inline `python3 -c` matcher is a heuristic port of the `gmatch` dialect — the
+fast path, with `genome contract status`/`paths` the source of truth — and it never sees edits
+delivered outside git (a `python -c` or `sed -i` write staged later is still caught at commit,
+but the guard's PreToolUse step is regex-shaped and a determined `Bash` payload can slip its
+heuristic, F6). Non-spoofable enforcement therefore lives outside the repo's write access:
+protected-branch PR review (a CODEOWNERS entry on the protected paths) plus this repo's
+`genome-contract` CI workflow as a required check — which is why its lint step runs enforcing,
+never `--advisory || true`.
+
 ## Extensions — repo-local checks behind an explicit trust flag
 
 `[extensions]` names `.py` files inside the repo that may add findings the kernel does not own —
