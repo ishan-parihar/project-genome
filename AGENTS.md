@@ -90,7 +90,7 @@ byte parity with the vendored `scripts/genome`.
 
 | suite | what it proves | last measured |
 |---|---|---|
-| `scripts/test_genome.py` | TBD cases: the CLI against a scratch copy, never your project | 2026-12-27 |
+| `scripts/test_genome.py` | 110/110 cases: the CLI against a scratch copy, never your project | 2026-12-27 |
 | `scripts/test_v2_spine.py` | 11/11 cases: the kernel-v2 spine — presence-gating, honest gated dies vs live skill/domains handlers, admin aliases, argv emitters/gate E040, the new flags, and the G1 byte-identity harness | 2026-12-27 |
 | `scripts/test_v2_contract_structure.py` | 19/19 cases: `[contract]` protected surface + Contract-Ack and `[structure]` manifest↔tree drift, end to end | 2026-12-27 |
 | `scripts/test_v2_admit_trust.py` | 19/19 cases: the expiring ADMITTED ledger, receipts, and trust tiers — including the audit-row expiry exemption | 2026-12-27 |

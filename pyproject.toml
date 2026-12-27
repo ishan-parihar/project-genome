@@ -116,6 +116,11 @@ include = [
     # scripts/build.py, and the sdist ships the sources they are generated
     # from — same class of omission the scripts/ comment above documents.
     "domains/",
+    # templates/ holds the canonical copies of the contract pre-commit hook and
+    # CI workflow; test_v2_contract_structure.py asserts the embedded emitter
+    # bytes equal these files (F-11 drift check), so the sdist must ship them
+    # for its own suites to run — same omission class as scripts/docs/ above.
+    "templates/",
     "references/",
     "SKILL.md",
     "README.md",
