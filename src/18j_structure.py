@@ -521,13 +521,48 @@ def structure_units(cfg: Cfg) -> tuple[set[str], set[str], list[str], str]:
 
 # ---------------------------------------------------------------- tree set T
 
+def _structure_ignore_globs(cfg: Cfg) -> list[str]:
+    """Globs pruning the T walk: the repo's own [layout] ignore_globs plus
+    pack-contributed ones (SA4 §6.5 — the same additive union 18g applies).
+    Empty for a repo declaring neither, so v1/v2 repos without ignores keep
+    byte-identical T (G1). Never raises: a broken pack is an E336 finding,
+    not a structure crash — the _domain_pack_ignore_globs contract."""
+    out: list[str] = []
+    sec = cfg.sec.get("layout")
+    if isinstance(sec, dict):
+        for x in sec.get("ignore_globs") or []:
+            if isinstance(x, str) and x.strip() and x.strip() not in out:
+                out.append(x.strip())
+    fn = globals().get("_domain_pack_ignore_globs")
+    if fn:
+        try:
+            for x in fn(cfg):
+                if x not in out:
+                    out.append(x)
+        except Exception:
+            pass
+    return out
+
+
+def _structure_path_ignored(cfg: Cfg, globs: list[str], rel: str) -> bool:
+    """True when dir `rel` is ignored: the glob matches it or its whole
+    subtree (`dir/**` probes `dir/.`, the _layout_ignored trick)."""
+    for p in globs:
+        if gmatch(rel, p, cfg) or gmatch(rel + "/.", p, cfg):
+            return True
+    return False
+
+
 def _structure_tree_units(cfg: Cfg, deny: list[str] | None = None) -> set[str]:
     """Dirs at depth >= 1 holding a container manifest — the tree side of the
     bidirectional check. Walks the filesystem (tracked or not) so an
     uncommitted new package still counts. Ephemeral-denylist dirs are pruned
     outright: build output is never architecture, so `node_modules/x` or
-    `target/pkg` can never mint an E321."""
+    `target/pkg` can never mint an E321. [layout] ignore_globs (repo + packs)
+    prune the same way — a vendored or audit-archive container is material,
+    not a declared unit."""
     denyset = set(deny or _STRUCTURE_EPHEMERAL_BASE)
+    iglobs = _structure_ignore_globs(cfg)
     out = set()
     root = cfg.root
     stack = [(root, 0)]
@@ -546,6 +581,10 @@ def _structure_tree_units(cfg: Cfg, deny: list[str] | None = None) -> set[str]:
             if e.is_dir() and not e.name.startswith(".") \
                     and e.name not in HEAVY_DIRS and e.name != ".git" \
                     and e.name not in denyset:
+                rel = cfg.rel(e)
+                if rel and rel != "." \
+                        and _structure_path_ignored(cfg, iglobs, rel):
+                    continue
                 stack.append((e, depth + 1))
     return {u for u in out if u and u != "."}
 

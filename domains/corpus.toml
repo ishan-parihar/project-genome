@@ -5,7 +5,7 @@ schema = 1
 name = "corpus"
 version = 1
 description = "Text corpus repo: primary sources vs T2-capped commentary, edition-hash trust."
-detect = ["corpora/", "corpus.toml", "texts/"]
+detect = ["corpora/", "corpus.toml", "texts/", "docs/source/*.jsonl"]
 
 [layout]
 allowed_top_dirs = ["corpora", "texts", "commentary"]

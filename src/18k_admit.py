@@ -231,6 +231,31 @@ def _adm_active_covering(cfg: Cfg, target: str) -> list[dict]:
             and r.get("id") not in resolved and _adm_covers(r, target)]
 
 
+def _adm_suffix_note(cfg: Cfg) -> None:
+    """One-line stderr note when the ledger lands under an [ops] dir_suffixes
+    dir that does not allow `.jsonl` — the E306 the write is about to cause
+    (the pioneer-qf pilot surprise). Stderr keeps `--json` stdout pure."""
+    try:
+        suf = cfg.get("ops", "dir_suffixes", {})
+        if not isinstance(suf, dict):
+            return
+        ledger = _adm_cfg(cfg)["ledger"]
+        key = max((d for d in suf
+                   if ledger.startswith(str(d).rstrip("/") + "/")),
+                  key=len, default=None)
+        if key is None:
+            return
+        allowed = suf[key]
+        if allowed == "*" or (isinstance(allowed, list)
+                              and ".jsonl" in [str(x) for x in allowed]):
+            return
+        print(f"genome: note: {ledger} is .jsonl but [ops] dir_suffixes "
+              f"`{key}` does not allow it — add \".jsonl\" to that list or "
+              "the next lint fires E306", file=sys.stderr)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- CLI
 
 def _adm_load_input(args) -> dict:
@@ -296,6 +321,7 @@ def cmd_admit(args) -> None:
     if sub == "add":
         row = _adm_validate_add(_adm_load_input(args), cfg)
         written = _adm_append(cfg, row)
+        _adm_suffix_note(cfg)
         if getattr(args, "json", False):
             jprint({"ok": True, "row": written})
         else:
@@ -361,6 +387,7 @@ def _cmd_admit_resolve(cfg: Cfg, args) -> None:
         "created": today(), "expires": target.get("expires", today()),
         "evidence_tier": target.get("evidence_tier", "T2"), "status": "resolved",
     })
+    _adm_suffix_note(cfg)
     if getattr(args, "json", False):
         jprint({"ok": True, "resolved": rid, "row": row})
     else:
@@ -432,6 +459,8 @@ def _cmd_admit_migrate(cfg: Cfg, args, ac: dict) -> None:
              "evidence_tier": "T2", "status": "active"} for d in drafts]
     if getattr(args, "apply", False):
         written = [_adm_append(cfg, r) for r in rows]
+        if written:
+            _adm_suffix_note(cfg)
         if getattr(args, "json", False):
             jprint({"ok": True, "appended": len(written), "rows": written})
         else:

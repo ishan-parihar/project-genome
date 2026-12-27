@@ -24282,13 +24282,48 @@ def structure_units(cfg: Cfg) -> tuple[set[str], set[str], list[str], str]:
 
 # ---------------------------------------------------------------- tree set T
 
+def _structure_ignore_globs(cfg: Cfg) -> list[str]:
+    """Globs pruning the T walk: the repo's own [layout] ignore_globs plus
+    pack-contributed ones (SA4 §6.5 — the same additive union 18g applies).
+    Empty for a repo declaring neither, so v1/v2 repos without ignores keep
+    byte-identical T (G1). Never raises: a broken pack is an E336 finding,
+    not a structure crash — the _domain_pack_ignore_globs contract."""
+    out: list[str] = []
+    sec = cfg.sec.get("layout")
+    if isinstance(sec, dict):
+        for x in sec.get("ignore_globs") or []:
+            if isinstance(x, str) and x.strip() and x.strip() not in out:
+                out.append(x.strip())
+    fn = globals().get("_domain_pack_ignore_globs")
+    if fn:
+        try:
+            for x in fn(cfg):
+                if x not in out:
+                    out.append(x)
+        except Exception:
+            pass
+    return out
+
+
+def _structure_path_ignored(cfg: Cfg, globs: list[str], rel: str) -> bool:
+    """True when dir `rel` is ignored: the glob matches it or its whole
+    subtree (`dir/**` probes `dir/.`, the _layout_ignored trick)."""
+    for p in globs:
+        if gmatch(rel, p, cfg) or gmatch(rel + "/.", p, cfg):
+            return True
+    return False
+
+
 def _structure_tree_units(cfg: Cfg, deny: list[str] | None = None) -> set[str]:
     """Dirs at depth >= 1 holding a container manifest — the tree side of the
     bidirectional check. Walks the filesystem (tracked or not) so an
     uncommitted new package still counts. Ephemeral-denylist dirs are pruned
     outright: build output is never architecture, so `node_modules/x` or
-    `target/pkg` can never mint an E321."""
+    `target/pkg` can never mint an E321. [layout] ignore_globs (repo + packs)
+    prune the same way — a vendored or audit-archive container is material,
+    not a declared unit."""
     denyset = set(deny or _STRUCTURE_EPHEMERAL_BASE)
+    iglobs = _structure_ignore_globs(cfg)
     out = set()
     root = cfg.root
     stack = [(root, 0)]
@@ -24307,6 +24342,10 @@ def _structure_tree_units(cfg: Cfg, deny: list[str] | None = None) -> set[str]:
             if e.is_dir() and not e.name.startswith(".") \
                     and e.name not in HEAVY_DIRS and e.name != ".git" \
                     and e.name not in denyset:
+                rel = cfg.rel(e)
+                if rel and rel != "." \
+                        and _structure_path_ignored(cfg, iglobs, rel):
+                    continue
                 stack.append((e, depth + 1))
     return {u for u in out if u and u != "."}
 
@@ -24899,6 +24938,31 @@ def _adm_active_covering(cfg: Cfg, target: str) -> list[dict]:
             and r.get("id") not in resolved and _adm_covers(r, target)]
 
 
+def _adm_suffix_note(cfg: Cfg) -> None:
+    """One-line stderr note when the ledger lands under an [ops] dir_suffixes
+    dir that does not allow `.jsonl` — the E306 the write is about to cause
+    (the pioneer-qf pilot surprise). Stderr keeps `--json` stdout pure."""
+    try:
+        suf = cfg.get("ops", "dir_suffixes", {})
+        if not isinstance(suf, dict):
+            return
+        ledger = _adm_cfg(cfg)["ledger"]
+        key = max((d for d in suf
+                   if ledger.startswith(str(d).rstrip("/") + "/")),
+                  key=len, default=None)
+        if key is None:
+            return
+        allowed = suf[key]
+        if allowed == "*" or (isinstance(allowed, list)
+                              and ".jsonl" in [str(x) for x in allowed]):
+            return
+        print(f"genome: note: {ledger} is .jsonl but [ops] dir_suffixes "
+              f"`{key}` does not allow it — add \".jsonl\" to that list or "
+              "the next lint fires E306", file=sys.stderr)
+    except Exception:
+        pass
+
+
 # ---------------------------------------------------------------- CLI
 
 def _adm_load_input(args) -> dict:
@@ -24964,6 +25028,7 @@ def cmd_admit(args) -> None:
     if sub == "add":
         row = _adm_validate_add(_adm_load_input(args), cfg)
         written = _adm_append(cfg, row)
+        _adm_suffix_note(cfg)
         if getattr(args, "json", False):
             jprint({"ok": True, "row": written})
         else:
@@ -25029,6 +25094,7 @@ def _cmd_admit_resolve(cfg: Cfg, args) -> None:
         "created": today(), "expires": target.get("expires", today()),
         "evidence_tier": target.get("evidence_tier", "T2"), "status": "resolved",
     })
+    _adm_suffix_note(cfg)
     if getattr(args, "json", False):
         jprint({"ok": True, "resolved": rid, "row": row})
     else:
@@ -25100,6 +25166,8 @@ def _cmd_admit_migrate(cfg: Cfg, args, ac: dict) -> None:
              "evidence_tier": "T2", "status": "active"} for d in drafts]
     if getattr(args, "apply", False):
         written = [_adm_append(cfg, r) for r in rows]
+        if written:
+            _adm_suffix_note(cfg)
         if getattr(args, "json", False):
             jprint({"ok": True, "appended": len(written), "rows": written})
         else:
@@ -27195,11 +27263,11 @@ GENOME_HOOK_SCRIPT = "#!/usr/bin/env bash\n# genome-hook \u2014 the canonical, f
 
 # Generated by scripts/build.py from domains/*.toml; edit those files, not this block.
 DOMAINS = {
-    'corpus': '# domains/corpus.toml — declarative domain pack (SA4 §6.1 schema, §6.7 content).\n# Primary texts vs commentary are a hard boundary: commentary_globs caps\n# commentary at T2 forever — interpretation is never verified text (§5.4).\nschema = 1\nname = "corpus"\nversion = 1\ndescription = "Text corpus repo: primary sources vs T2-capped commentary, edition-hash trust."\ndetect = ["corpora/", "corpus.toml", "texts/"]\n\n[layout]\nallowed_top_dirs = ["corpora", "texts", "commentary"]\n\n[structure]\nkind = "corpus"\nmanifest = "corpus.toml"\nunits = ["corpora/", "texts/"]\n\n[receipts]\ngate_cmd = ""\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = false\nedition_hash_required = true\ncommentary_globs = ["corpora/*/commentary/**", "texts/*/commentary/**"]\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
-    'empirical': '# domains/empirical.toml — declarative domain pack (SA4 §6.1 schema, §6.6 content).\n# T0 receipts need a prereg_sha256 match (§5.3); replicate_cmd stays empty by\n# default — T0 is unreachable until the repo declares one. Honest, not broken.\nschema = 1\nname = "empirical"\nversion = 1\ndescription = "Empirical research repo: experiments/studies manifests, prereg-gated trust."\ndetect = ["experiments/", "studies/", "docs/kb/PREREG.md"]\n\n[layout]\nallowed_top_dirs = ["studies", "experiments", "data", "results"]\n\n[structure]\nkind = "empirical"\nmanifest = "experiments/*.toml"\nunits = ["studies/"]\n\n[receipts]\ngate_cmd = ""\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = true\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
+    'corpus': '# domains/corpus.toml — declarative domain pack (SA4 §6.1 schema, §6.7 content).\n# Primary texts vs commentary are a hard boundary: commentary_globs caps\n# commentary at T2 forever — interpretation is never verified text (§5.4).\nschema = 1\nname = "corpus"\nversion = 1\ndescription = "Text corpus repo: primary sources vs T2-capped commentary, edition-hash trust."\ndetect = ["corpora/", "corpus.toml", "texts/", "docs/source/*.jsonl"]\n\n[layout]\nallowed_top_dirs = ["corpora", "texts", "commentary"]\n\n[structure]\nkind = "corpus"\nmanifest = "corpus.toml"\nunits = ["corpora/", "texts/"]\n\n[receipts]\ngate_cmd = ""\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = false\nedition_hash_required = true\ncommentary_globs = ["corpora/*/commentary/**", "texts/*/commentary/**"]\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
+    'empirical': '# domains/empirical.toml — declarative domain pack (SA4 §6.1 schema, §6.6 content).\n# T0 receipts need a prereg_sha256 match (§5.3); replicate_cmd stays empty by\n# default — T0 is unreachable until the repo declares one. Honest, not broken.\nschema = 1\nname = "empirical"\nversion = 1\ndescription = "Empirical research repo: experiments/studies manifests, prereg-gated trust."\ndetect = ["experiments/", "studies/", "docs/kb/PREREG.md", "prereg/"]\n\n[layout]\nallowed_top_dirs = ["studies", "experiments", "data", "results"]\n\n[structure]\nkind = "empirical"\nmanifest = "experiments/*.toml"\nunits = ["studies/"]\n\n[receipts]\ngate_cmd = ""\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = true\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
     'lean': '# domains/lean.toml — declarative domain pack (SA4 §6.1 schema, §6.5 content).\n# .lake/ is EPHEMERAL: it joins ignore_globs, never allowed_top_dirs — a\n# build artifact dir is not declared topology (E322 guard).\nschema = 1\nname = "lean"\nversion = 1\ndescription = "Lean 4 project: lakefile manifests, lake build gate, zero-sorry trust."\ndetect = ["lakefile.toml", "lakefile.lean", "lake-manifest.json"]\n\n[layout]\nkind = "library"\nallowed_top_files = ["lakefile.toml", "lakefile.lean", "lake-manifest.json", "lean-toolchain"]\nignore_globs = [".lake/**"]\n\n[structure]\nkind = "lean"\nmanifest = "lakefile.toml"\nunits = []\n\n[receipts]\ngate_cmd = "lake build"\naudit_cmd = "lake env lean --run Audit.lean"\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = true\nprereg_required = false\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
     'python': '# domains/python.toml — declarative domain pack (SA4 §6.1 schema, §6.3 content).\nschema = 1\nname = "python"\nversion = 1\ndescription = "Python project: pyproject/setup/requirements probes, pytest gate."\ndetect = ["pyproject.toml", "setup.py", "setup.cfg", "requirements*.txt"]\n\n[layout]\nkind = "python"\n\n[structure]\nkind = "python"\nmanifest = "pyproject.toml"\nunits = []\n\n[receipts]\ngate_cmd = "pytest -q"\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = false\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
-    'rust': '# domains/rust.toml — declarative domain pack (SA4 §6.1 schema, §6.2 content).\n# Packs suggest, never override: every section here is a fallback that\n# genome.toml\'s own [layout]/[structure]/[receipts]/[trust] keys beat per-key.\nschema = 1\nname = "rust"\nversion = 1\ndescription = "Rust workspace: Cargo.toml members, cargo gate, standard software trust."\ndetect = ["Cargo.toml"]\n\n[layout]\nkind = "rust-workspace"\nallowed_top_dirs = ["crates", "src", "tests", "benches", "examples", "xtask"]\nallowed_top_files = ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml"]\nallowed_nested_globs = ["crates/*"]\n\n[structure]\nkind = "rust"\nmanifest = "Cargo.toml"\nunits = []\n\n[receipts]\ngate_cmd = "cargo test --locked"\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = false\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
+    'rust': '# domains/rust.toml — declarative domain pack (SA4 §6.1 schema, §6.2 content).\n# Packs suggest, never override: every section here is a fallback that\n# genome.toml\'s own [layout]/[structure]/[receipts]/[trust] keys beat per-key.\nschema = 1\nname = "rust"\nversion = 1\ndescription = "Rust workspace: Cargo.toml members, cargo gate, standard software trust."\ndetect = ["Cargo.toml"]\n\n[layout]\nkind = "rust-workspace"\nallowed_top_dirs = ["crates", "src", "tests", "benches", "examples", "xtask"]\nallowed_top_files = ["Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml"]\nallowed_nested_globs = ["crates/*"]\n# Non-workspace container dirs are vendored/audit material, never declared\n# architecture: [structure] prunes them from the tree-unit walk the same way\n# 18g prunes them from layout (SA4 §6.5 additive union).\nignore_globs = ["vendor/**", "research/audits/**"]\n\n[structure]\nkind = "rust"\nmanifest = "Cargo.toml"\nunits = []\n\n[receipts]\ngate_cmd = "cargo test --locked"\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = false\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
     'ts-web': '# domains/ts-web.toml — declarative domain pack (SA4 §6.1 schema, §6.4 content).\n# The detect probe is a conjunction: package.json AND a tsconfig*.json must\n# both be present (mirrors _layout_detect_kind, src/18g_layout.py) — a\n# package.json-only repo is JavaScript, not TypeScript web.\nschema = 1\nname = "ts-web"\nversion = 1\ndescription = "TypeScript web app: package.json + tsconfig, npm gate, workspace sub-trees."\ndetect = ["package.json&tsconfig*.json"]\n\n[layout]\nkind = "ts-next"\n\n[structure]\nkind = "ts"\nmanifest = "package.json"\nunits = ["src", "app", "pages", "components", "lib", "packages", "apps", "routes", "features"]\n\n[receipts]\ngate_cmd = "npm test"\naudit_cmd = ""\nreplicate_cmd = ""\n\n[trust]\nzero_sorry = false\nprereg_required = false\nedition_hash_required = false\ncommentary_globs = []\n\n# advisory / v2.1 consumer — merged into domains_effective() but\n# no v2.0 module reads it yet; it documents intent, it does not enforce.\n[docs]\nrequired = []\n\n# advisory / v2.1 consumer — same: schema-validated,\n# surfaced by domains_effective(), consumed by no v2.0 module.\n[memory]\nbank_suffix = ""\n',
 }
 
